@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Printer, PaperSize, PrinterConfigItem } from '../types';
-import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
-import { GripVertical, Trash2, Plus, X, Settings, CheckCircle, Monitor, Wifi, RefreshCw, FileText, FileImage, ChevronRight } from 'lucide-react';
+import { GripVertical, Trash2, Plus, X, Settings, CheckCircle, Monitor, Wifi, RefreshCw, FileText, FileImage, ChevronRight, ChevronDown, AlertCircle } from 'lucide-react';
 import { syncPrinterConfigs } from '../utils/supabase';
 
 interface PrinterConfigProps {
@@ -487,89 +486,8 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
     await syncConfigsToDatabase(newConfigs);
   };
 
-  // COMPLETELY FIXED: Proper drag and drop system
-  const handleDragStart = (start: any) => {
-    setDraggedItem(start.draggableId);
-  };
-
-  const handleDragEnd = async (result: any) => {
-    setDraggedItem(null);
-    
-    const { destination, source, draggableId } = result;
-
-    // If dropped outside a droppable area or in same position
-    if (!destination || (
-      destination.droppableId === source.droppableId &&
-      destination.index === source.index
-    )) {
-      return;
-    }
-
-    const sourceSize = source.droppableId as PaperSize;
-    const destSize = destination.droppableId as PaperSize;
-    
-    // Extract printer name from draggableId (format: "size-printerName")
-    const printerName = draggableId.replace(`${sourceSize}-`, '');
-
-    // Create new configs array
-    let newConfigs = [...configs];
-
-    // Find source config
-    let sourceConfigIndex = newConfigs.findIndex(c => c.paperSize === sourceSize);
-    if (sourceConfigIndex === -1) {
-      return; // Source config should exist
-    }
-
-    // Find or create destination config
-    let destConfigIndex = newConfigs.findIndex(c => c.paperSize === destSize);
-    if (destConfigIndex === -1) {
-      newConfigs.push({ paperSize: destSize, printers: [] });
-      destConfigIndex = newConfigs.length - 1;
-    }
-
-    if (sourceSize === destSize) {
-      // Reordering within same container
-      const printers = Array.from(newConfigs[sourceConfigIndex].printers);
-      const [removed] = printers.splice(source.index, 1);
-      printers.splice(destination.index, 0, removed);
-      
-      newConfigs[sourceConfigIndex] = {
-        ...newConfigs[sourceConfigIndex],
-        printers: printers
-      };
-    } else {
-      // Moving between different containers
-      const sourcePrinters = Array.from(newConfigs[sourceConfigIndex].printers);
-      const destPrinters = Array.from(newConfigs[destConfigIndex].printers);
-      
-      // Remove from source
-      sourcePrinters.splice(source.index, 1);
-      
-      // Add to destination if not already there
-      if (!destPrinters.includes(printerName)) {
-        destPrinters.splice(destination.index, 0, printerName);
-      }
-      
-      // Update both configs
-      newConfigs[sourceConfigIndex] = {
-        ...newConfigs[sourceConfigIndex],
-        printers: sourcePrinters
-      };
-      
-      newConfigs[destConfigIndex] = {
-        ...newConfigs[destConfigIndex],
-        printers: destPrinters
-      };
-    }
-
-    // Remove empty configs
-    newConfigs = newConfigs.filter(config => config.printers.length > 0);
-
-    onConfigUpdate(newConfigs);
-    
-    // 🔥 NEW: Sync to database after drag and drop
-    await syncConfigsToDatabase(newConfigs);
-  };
+  // COMPLETELY FIXED: Drag and drop removed in favor of a stable UI.
+  // The UI is now much simpler and native, avoiding React 18 StrictMode crashes.
 
   // Get paper size description
   const getPaperSizeDescription = (size: string) => {
@@ -1022,179 +940,135 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
         </div>
       )}
 
-      {/* Drag & Drop System */}
-      <DragDropContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 flex-1">
-          {displayPaperSizes.map((size) => {
-            const sizeConfig = getConfigForSize(size);
-            return (
-              <div 
-                key={size} 
-                className="card p-4 hover:shadow-xl transition-all duration-300 border-2 border-transparent hover:border-blue-200 dark:hover:border-blue-700 flex flex-col h-full min-h-[300px]"
-              >
-                {/* Card Header */}
-                <div className="flex justify-between items-start mb-4 flex-shrink-0">
-                  <div className="flex items-center min-w-0 flex-1">
-                    <div className="w-8 h-8 bg-gradient-to-r from-blue-500 to-indigo-500 rounded-lg flex items-center justify-center shadow-soft mr-2 flex-shrink-0">
-                      <span className="text-white font-bold text-xs">{size.length > 4 ? size.substring(0, 4) : size}</span>
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="font-bold text-gray-900 dark:text-white text-sm truncate" title={size}>
-                        {size} {availablePaperSizes.find(s => s.key === size)?.description ? `(${getPaperSizeDescription(size)})` : ''}
-                      </h3>
-                      <p className="text-xs text-gray-600 dark:text-gray-400">
-                        {sizeConfig.printers.length} printer{sizeConfig.printers.length !== 1 ? 's' : ''}
-                      </p>
-                    </div>
+      {/* Stable Native UI System (Replaces Buggy Drag & Drop) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 flex-1">
+        {displayPaperSizes.map((size) => {
+          const sizeConfig = getConfigForSize(size);
+          return (
+            <div 
+              key={size} 
+              className="card p-4 hover:shadow-xl transition-all duration-300 border-2 border-transparent hover:border-blue-200 dark:hover:border-blue-700 flex flex-col h-full min-h-[300px]"
+            >
+              {/* Card Header */}
+              <div className="flex justify-between items-start mb-4 flex-shrink-0">
+                <div className="flex items-center min-w-0 flex-1">
+                  <div className="w-8 h-8 bg-gradient-to-r from-blue-500 to-indigo-500 rounded-lg flex items-center justify-center shadow-soft mr-2 flex-shrink-0">
+                    <span className="text-white font-bold text-xs">{size.length > 4 ? size.substring(0, 4) : size}</span>
                   </div>
-                  
-                  {!DEFAULT_PAPER_SIZES.includes(size) && (
-                    <button
-                      onClick={() => handleRemoveSize(size)}
-                      className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-all duration-200 flex-shrink-0 ml-2"
-                      title="Remove custom size"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-bold text-gray-900 dark:text-white text-sm truncate" title={size}>
+                      {size} {availablePaperSizes.find(s => s.key === size)?.description ? `(${getPaperSizeDescription(size)})` : ''}
+                    </h3>
+                    <p className="text-xs text-gray-600 dark:text-gray-400">
+                      {sizeConfig.printers.length} printer{sizeConfig.printers.length !== 1 ? 's' : ''}
+                    </p>
+                  </div>
                 </div>
                 
-                {/* Droppable Area */}
-                <Droppable droppableId={size}>
-                  {(provided, snapshot) => (
-                    <div
-                      ref={provided.innerRef}
-                      {...provided.droppableProps}
-                      style={{ minHeight: 120 }}
-                      className={`flex-1 flex flex-col p-2 rounded-lg border-2 border-dashed ${
-                        snapshot.isDraggingOver 
-                          ? 'border-blue-400 bg-blue-50 dark:bg-blue-900/30' 
-                          : 'border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700'
-                      }`}
-                    >
-                      {sizeConfig.printers.length === 0 && !snapshot.isDraggingOver && (
-                        <div className="text-center py-4 flex-1 flex flex-col justify-center">
-                          <Wifi className="h-6 w-6 mx-auto mb-2 text-gray-400" />
-                          <p className="font-medium text-xs text-gray-500 dark:text-gray-400">No printers</p>
-                          <p className="text-xs text-gray-400 dark:text-gray-500">Drag printers here</p>
-                        </div>
-                      )}
-                      {snapshot.isDraggingOver && sizeConfig.printers.length === 0 && (
-                        <div className="text-center py-4 flex-1 flex flex-col justify-center">
-                          <p className="font-medium text-xs text-blue-600 dark:text-blue-400">Drop here</p>
-                        </div>
-                      )}
-                      <div className="space-y-2 flex-1">
-                        {sizeConfig.printers.map((printerName, printerIndex) => {
-                          const printer = printers.find(p => p.name === printerName);
-                          return (
-                            <Draggable 
-                              key={`${size}-${printerName}`} 
-                              draggableId={`${size}-${printerName}`} 
-                              index={printerIndex}
-                            >
-                              {(draggableProvided, draggableSnapshot) => (
-                                <div
-                                  ref={draggableProvided.innerRef}
-                                  {...draggableProvided.draggableProps}
-                                  style={draggableProvided.draggableProps.style}
-                                  className={`flex items-center justify-between p-2 rounded-lg ${
-                                    draggableSnapshot.isDragging 
-                                      ? 'bg-white dark:bg-gray-800 shadow-2xl border-2 border-blue-400' 
-                                      : 'bg-white dark:bg-gray-800 hover:shadow-md border border-gray-200 dark:border-gray-600'
-                                  }`}
-                                >
-                                <div className="flex items-center flex-1 min-w-0">
-                                  <span 
-                                    {...draggableProvided.dragHandleProps} 
-                                    className="mr-2 cursor-grab active:cursor-grabbing flex-shrink-0 p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
-                                  >
-                                    <GripVertical className="h-3 w-3 text-gray-400" />
-                                  </span>
-                                  
-                                  <div className="flex items-center flex-1 min-w-0">
-                                    <div className={`w-2 h-2 rounded-full mr-2 flex-shrink-0 ${
-                                      printer?.status === 'Ready' ? 'bg-green-500' : 'bg-yellow-500'
-                                    }`}></div>
-                                    <div className="flex-1 min-w-0">
-                                      <p className="font-medium text-gray-900 dark:text-white text-xs truncate" title={printerName}>
-                                        {printerName}
-                                      </p>
-                                      <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                                        {printer?.status || 'Unknown'}
-                                        {printer?.default && ' • Default'}
-                                      </p>
-                                    </div>
-                                  </div>
-                                </div>
-                                    
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      testPrinter(printerName, size);
-                                    }}
-                                    disabled={testingPrinter === `${size}-${printerName}`}
-                                    className="p-1 text-blue-500 hover:text-blue-700 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-all duration-200 ml-1 flex-shrink-0"
-                                    title={`Test printer with ${size} paper`}
-                                  >
-                                    {testingPrinter === `${size}-${printerName}` ? (
-                                      <RefreshCw className="h-3 w-3 animate-spin" />
-                                    ) : (
-                                      <RefreshCw className="h-3 w-3" />
-                                    )}
-                                  </button>
-                                  
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleRemovePrinter(size, printerName);
-                                    }}
-                                    className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-all duration-200 ml-1 flex-shrink-0"
-                                    title="Remove printer"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </Draggable>
-                        );
-                      })}
-                      </div>
-                      {provided.placeholder}
-                    </div>
-                  )}
-                </Droppable>
-                
-                {/* Test result message */}
-                {sizeConfig.printers.map(printerName => {
-                  const testKey = `${size}-${printerName}`;
-                  return testResults[testKey] && (
-                    <div key={`result-${testKey}`} className={`mt-1 text-xs p-2 rounded ${
-                      testResults[testKey].success 
-                        ? 'bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-300' 
-                        : 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300'
-                    }`}>
-                      {testResults[testKey].success ? (
-                        <div className="flex items-center">
-                          <CheckCircle className="h-3 w-3 mr-1" />
-                          {testResults[testKey].message || `Test print successful with ${size}!`}
-                        </div>
-                      ) : (
-                        <div className="flex items-center">
-                          <AlertCircle className="h-3 w-3 mr-1" />
-                          {testResults[testKey].error || 'Test print failed'}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
+                {!DEFAULT_PAPER_SIZES.includes(size as PaperSize) && (
+                  <button
+                    onClick={() => handleRemoveSize(size as PaperSize)}
+                    className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-all duration-200 flex-shrink-0 ml-2"
+                    title="Remove custom size"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
               </div>
-            );
-          })}
-        </div>
-      </DragDropContext>
+              
+              {/* Printers List */}
+              <div className="flex-1 flex flex-col p-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
+                {sizeConfig.printers.length === 0 && (
+                  <div className="text-center py-4 flex-1 flex flex-col justify-center">
+                    <Wifi className="h-6 w-6 mx-auto mb-2 text-gray-400" />
+                    <p className="font-medium text-xs text-gray-500 dark:text-gray-400">No printers</p>
+                    <p className="text-xs text-gray-400 dark:text-gray-500">Assign a printer below</p>
+                  </div>
+                )}
+                <div className="space-y-2 flex-1">
+                  {sizeConfig.printers.map((printerName) => {
+                    const printer = printers.find(p => p.name === printerName);
+                    return (
+                      <div
+                        key={`${size}-${printerName}`} 
+                        className="flex items-center justify-between p-2 rounded-lg bg-white dark:bg-gray-700 hover:shadow-md border border-gray-200 dark:border-gray-600 transition-all duration-200"
+                      >
+                        <div className="flex items-center flex-1 min-w-0">
+                          <div className={`w-2 h-2 rounded-full mr-2 flex-shrink-0 ${
+                            printer?.status === 'Ready' ? 'bg-green-500' : 'bg-yellow-500'
+                          }`}></div>
+                          <div className="flex-1 min-w-0">
+                            <p className="font-medium text-gray-900 dark:text-white text-xs truncate" title={printerName}>
+                              {printerName}
+                            </p>
+                            <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                              {printer?.status || 'Unknown'}
+                              {printer?.default && ' • Default'}
+                            </p>
+                          </div>
+                        </div>
+                            
+                        <div className="flex items-center gap-1">
+
+                          
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRemovePrinter(size as PaperSize, printerName);
+                            }}
+                            className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-all duration-200 ml-1 flex-shrink-0"
+                            title="Remove printer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                
+                {/* Inline Add Printer */}
+                <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
+                  <select 
+                    className="w-full text-xs bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded p-2 focus:outline-none focus:border-blue-500 text-gray-700 dark:text-gray-200 cursor-pointer"
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        const printerToAdd = e.target.value;
+                        const newConfigs = [...configs];
+                        let configIndex = newConfigs.findIndex(c => c.paperSize === size);
+                        if (configIndex === -1) {
+                          newConfigs.push({ paperSize: size as PaperSize, printers: [printerToAdd] });
+                        } else {
+                          if (!newConfigs[configIndex].printers.includes(printerToAdd)) {
+                            newConfigs[configIndex] = {
+                              ...newConfigs[configIndex],
+                              printers: [...newConfigs[configIndex].printers, printerToAdd]
+                            };
+                          }
+                        }
+                        onConfigUpdate(newConfigs);
+                        syncConfigsToDatabase(newConfigs);
+                      }
+                    }}
+                  >
+                    <option value="" disabled hidden>+ Assign Printer...</option>
+                    {printers.filter(p => !sizeConfig.printers.includes(p.name)).length === 0 ? (
+                      <option disabled>No printers available</option>
+                    ) : (
+                      printers.filter(p => !sizeConfig.printers.includes(p.name)).map(p => (
+                        <option key={p.name} value={p.name}>{p.name}</option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              </div>
+                
+
+              </div>
+          );
+        })}
+      </div>
 
       {/* Real-time Status */}
       <div className="card p-4 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200 dark:border-blue-800 shadow-large">

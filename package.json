@@ -1,7 +1,7 @@
 {
   "name": "printget-shop-manager",
   "private": true,
-  "version": "1.1.33",
+  "version": "1.1.34",
   "description": "PrintGet Shop Manager — desktop app for print shop partners",
   "author": "PrintGet",
   "repository": "https://github.com/air8800/desktop-app-legacy-build-windows-7-8",
@@ -130,8 +130,7 @@
       "legalTrademarks": "PrintGet Shop Manager",
       "requestedExecutionLevel": "asInvoker"
     },
-    "squirrelWindows": {
-    },
+    "squirrelWindows": {},
     "mac": {
       "category": "public.app-category.business",
       "icon": "build/icons/icon.png",
