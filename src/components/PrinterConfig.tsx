@@ -131,17 +131,18 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
   };
 
   // 🔥 ENHANCED: Test printer function with paper size
-  const testPrinter = async (printerName: string) => {
+  const testPrinter = async (printerName: string, size: string) => {
     if (!window.electron) {
       alert('Print functionality is only available in the desktop app');
       return;
     }
 
-    setTestingPrinter(printerName);
+    const testKey = `${size}-${printerName}`;
+    setTestingPrinter(testKey);
 
     try {
-      console.log('🧪 Testing printer with paper size:', { printerName, paperSize: selectedSize });
-      const result = await window.electron.testPrint(printerName, selectedSize);
+      console.log('🧪 Testing printer with paper size:', { printerName, paperSize: size });
+      const result = await window.electron.testPrint(printerName, size);
       
       console.log('🧪 Test result:', result);
       
@@ -150,7 +151,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
         const event = new CustomEvent('show-notification', {
           detail: {
             type: 'success',
-            message: `Test print sent to ${printerName} with ${selectedSize} paper successfully!`
+            message: `Test print sent to ${printerName} with ${size} paper successfully!`
           }
         });
         window.dispatchEvent(event);
@@ -167,9 +168,9 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
       
       setTestResults(prev => ({
         ...prev,
-        [printerName]: {
+        [testKey]: {
           success: result.success,
-          message: result.success ? `Test print successful with ${selectedSize} paper!` : undefined,
+          message: result.success ? `Test print successful with ${size} paper!` : undefined,
           error: result.error
         }
       }));
@@ -178,7 +179,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
       
       setTestResults(prev => ({
         ...prev,
-        [printerName]: {
+        [testKey]: {
           success: false,
           error: error instanceof Error ? error.message : 'Unknown error'
         }
@@ -1131,13 +1132,13 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                                   <button
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      testPrinter(printerName);
+                                      testPrinter(printerName, size);
                                     }}
-                                    disabled={testingPrinter === printerName}
+                                    disabled={testingPrinter === `${size}-${printerName}`}
                                     className="p-1 text-blue-500 hover:text-blue-700 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-all duration-200 ml-1 flex-shrink-0"
                                     title={`Test printer with ${size} paper`}
                                   >
-                                    {testingPrinter === printerName ? (
+                                    {testingPrinter === `${size}-${printerName}` ? (
                                       <RefreshCw className="h-3 w-3 animate-spin" />
                                     ) : (
                                       <RefreshCw className="h-3 w-3" />
@@ -1167,27 +1168,28 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                 </Droppable>
                 
                 {/* Test result message */}
-                {sizeConfig.printers.map(printerName => (
-                  testResults[printerName] && (
-                    <div key={`result-${printerName}`} className={`mt-1 text-xs p-2 rounded ${
-                      testResults[printerName].success 
+                {sizeConfig.printers.map(printerName => {
+                  const testKey = `${size}-${printerName}`;
+                  return testResults[testKey] && (
+                    <div key={`result-${testKey}`} className={`mt-1 text-xs p-2 rounded ${
+                      testResults[testKey].success 
                         ? 'bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-300' 
                         : 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300'
                     }`}>
-                      {testResults[printerName].success ? (
+                      {testResults[testKey].success ? (
                         <div className="flex items-center">
                           <CheckCircle className="h-3 w-3 mr-1" />
-                          {testResults[printerName].message || `Test print successful with ${size}!`}
+                          {testResults[testKey].message || `Test print successful with ${size}!`}
                         </div>
                       ) : (
                         <div className="flex items-center">
                           <AlertCircle className="h-3 w-3 mr-1" />
-                          {testResults[printerName].error || 'Test print failed'}
+                          {testResults[testKey].error || 'Test print failed'}
                         </div>
                       )}
                     </div>
                   )
-                ))}
+                })}
               </div>
             );
           })}
