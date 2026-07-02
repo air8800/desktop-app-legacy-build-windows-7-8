@@ -177,6 +177,11 @@ const Login: React.FC<LoginProps> = ({
                   isSubmitting={isLoading}
                   error={error}
                   onStepChange={setOnboardingStep}
+                  onCancel={() => {
+                    setPhase('welcome');
+                    setCodeSent(false);
+                    setError('');
+                  }}
                 />
               )}
               {phase === 'complete' && (

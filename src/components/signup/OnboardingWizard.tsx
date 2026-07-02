@@ -28,6 +28,7 @@ interface OnboardingWizardProps {
   isSubmitting: boolean;
   error?: string;
   onStepChange?: (step: number) => void;
+  onCancel?: () => void;
 }
 
 const STEPS = 4;
@@ -39,6 +40,7 @@ const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   isSubmitting,
   error,
   onStepChange,
+  onCancel,
 }) => {
   const [step, setStep] = useState(0);
   const [direction, setDirection] = useState<'forward' | 'back'>('forward');
@@ -143,7 +145,7 @@ const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       </div>
 
       <div className="onboarding-wizard__actions">
-        {step > 0 && (
+        {step > 0 ? (
           <button
             type="button"
             onClick={goBack}
@@ -153,7 +155,17 @@ const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             <ArrowLeft className="h-5 w-5" />
             Back
           </button>
-        )}
+        ) : onCancel ? (
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={isSubmitting}
+            className="onboarding-wizard__btn onboarding-wizard__btn--back"
+          >
+            <ArrowLeft className="h-5 w-5" />
+            Back
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={goNext}
