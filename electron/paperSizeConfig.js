@@ -174,7 +174,7 @@ const addCustomPaperSize = (customSize) => {
     PAPER_SIZES[customSize.key] = {
       ...customSize,
       windowsName: customSize.windowsName || customSize.name,
-      macosName: customSize.macosName || \`custom-\${customSize.key}\`,
+      macosName: customSize.macosName || `custom-${customSize.key}`,
       linuxName: customSize.linuxName || customSize.name,
       printerCode: customSize.printerCode || '',
       isCustom: true

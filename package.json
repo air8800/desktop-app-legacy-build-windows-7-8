@@ -20,11 +20,13 @@
     "dist:x64": "npm run build && electron-builder --win --x64",
     "dist:ia32": "npm run build && electron-builder --win --ia32",
     "dist:dir": "npm run build && electron-builder --win --x64 --dir",
-    "electron:build": "npm run dist"
+    "electron:build": "npm run dist",
+    "postinstall": "node scripts/patch-baileys.js"
   },
   "dependencies": {
     "@hello-pangea/dnd": "^16.5.0",
     "@supabase/supabase-js": "^2.39.0",
+    "@whiskeysockets/baileys": "^6.7.9",
     "electron-is-dev": "^2.0.0",
     "electron-squirrel-startup": "^1.0.1",
     "electron-store": "^8.1.0",
@@ -33,10 +35,15 @@
     "node-fetch": "^2.7.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^3.11.174",
+    "pino": "^8.21.0",
     "qrcode": "^1.5.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.21.1"
+  },
+  "overrides": {
+    "pino": "^8.21.0",
+    "lru-cache": "^7.14.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.9.1",

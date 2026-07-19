@@ -418,7 +418,7 @@
   }
 
   .status-cancelled {
-    @apply status-indicator bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300;
+    @apply status-indicator bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300;
   }
 
   /* Animations */

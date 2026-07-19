@@ -3,7 +3,7 @@ import JobList from '../components/JobList';
 import StatsCards from '../components/StatsCards';
 // import AveragePrintTimeStats from '../components/AveragePrintTimeStats'; // Removed from main view, used in Sidebar only
 import { PrintJob } from '../types';
-import { supabase, getPrintJobs, subscribeToNewJobs, updatePrintJob, requestNotificationPermission, testConnection } from '../utils/supabase';
+import { supabase, getPrintJobs, subscribeToNewJobs, updatePrintJob, requestNotificationPermission, testConnection, upsertPrintJob, getCostConfigs } from '../utils/supabase';
 import { NOTIFICATION_ICON_URL } from '../utils/assetUrl';
 import { Activity, FileText, RefreshCw, Wifi, WifiOff } from 'lucide-react';
 
@@ -20,6 +20,13 @@ const Dashboard: React.FC = () => {
   const [queueTrigger, setQueueTrigger] = useState(0); // Trigger for sequential queue
   const [appVersion, setAppVersion] = useState<string>('');
 
+  const [shopIdState, setShopIdState] = useState<string | null>(localStorage.getItem('shop-id'));
+  const [waJobs, setWaJobs] = useState<PrintJob[]>([]);
+  const syncedWaJobsRef = useRef<Set<string>>(new Set());
+  const waToSupabaseIdMapRef = useRef<Map<string, string>>(new Map());
+  const paymentSentRef = useRef<Map<string, string>>(new Map());
+
+
   // Refs for cleanup
   const subscriptionRef = useRef<any>(null);
   const pollingIntervalRef = useRef<any>(null);
@@ -29,6 +36,221 @@ const Dashboard: React.FC = () => {
 
   // Auto-print disabled flag - DEFAULT TO TRUE (disabled)
   const [autoProcessingDisabled, setAutoProcessingDisabled] = useState(true);
+
+
+  const processWaJobs = (newJobs: any[]) => {
+    console.log('[DASHBOARD-DEBUG] processWaJobs called with', newJobs?.length, 'jobs');
+    const activeWaJobs = newJobs.filter((j: any) => j.status === 'READY' || j.status === 'CONFIGURING');
+    
+    activeWaJobs.forEach(async (wj: any) => {
+      const currentShopId = shopIdState || localStorage.getItem('shop-id');
+      if (!currentShopId) return;
+
+      let sbId = waToSupabaseIdMapRef.current.get(wj.id);
+      if (!syncedWaJobsRef.current.has(wj.id) || (!sbId && syncedWaJobsRef.current.has(wj.id))) {
+        try {
+          syncedWaJobsRef.current.add(wj.id);
+
+          let isTrustedCustomer = false;
+          if (wj.phoneNumber && wj.phoneNumber !== 'Resolving...' && wj.phoneNumber !== 'Hidden Number') {
+            const cleanPhone = wj.phoneNumber.replace(/\D/g, '').slice(-10);
+            try {
+              const { data: customers } = await supabase
+                .from('customers')
+                .select('id, phone')
+                .eq('shop_id', currentShopId);
+                
+              if (customers) {
+                isTrustedCustomer = customers.some((c: any) => c.phone && c.phone.replace(/\D/g, '').slice(-10) === cleanPhone);
+              }
+            } catch (err) {
+              console.error('Error checking customer phone:', err);
+            }
+          }
+
+          const result = await upsertPrintJob({
+            id: wj.id,
+            shop_id: currentShopId,
+            filename: wj.fileName,
+            file_url: '__whatsapp__',
+            copies: wj.settings?.copies || 1,
+            paper_size: (wj.settings?.size && wj.settings.size !== 4 && wj.settings.size !== '4') ? String(wj.settings.size) : 'A4',
+            color_mode: (wj.settings?.color === 'color' || wj.settings?.color === 'Color') ? 'Color' : 'BW',
+            print_type: (wj.settings?.sides === 'double' || wj.settings?.sides === 'Double') ? 'Double' : 'Single',
+            pages_per_sheet: wj.settings?.pages_per_sheet || 1,
+            customer_name: wj.sender,
+            customer_phone: wj.phoneNumber || 'WhatsApp Contact',
+            total_cost: 0,
+            payment_status: isTrustedCustomer ? 'paid' : 'pending',
+            job_status: 'pending',
+            has_edits: wj.status === 'CONFIGURING' || wj.settings?.needsEdit,
+            order_identification: 'ON_PAGE'
+          });
+
+          if (result.error) {
+            console.error(`❌ Failed to create Supabase job for ${wj.id}:`, result.error);
+            syncedWaJobsRef.current.delete(wj.id);
+          } else {
+            console.log(`✅ Synced WhatsApp job ${wj.id} to Supabase`);
+            if (result.data?.id) {
+              waToSupabaseIdMapRef.current.set(wj.id, result.data.id);
+              sbId = result.data.id;
+            }
+            
+            // Wait a tiny bit just in case
+            await new Promise(r => setTimeout(r, 100));
+          }
+        } catch (err) {
+          console.error(`Error syncing WhatsApp job ${wj.id}:`, err);
+          syncedWaJobsRef.current.delete(wj.id);
+        }
+      }
+
+      console.log(`[DASHBOARD-DEBUG] Job ${wj.id} (Status: ${wj.status}) -> sbId: ${sbId}`);
+      if (sbId) {
+        const isReadyForPayment = wj.status === 'READY' && !wj.settings?.needsEdit;
+        try { window.electron?.sendWaMessage(wj.senderJid, `[DEBUG] processWaJobs step 1: isReady=${isReadyForPayment}, sbId=${sbId}`).catch(()=>{}); } catch(e){}
+
+        
+        const currentSettings = JSON.stringify({ s: wj.settings || {}, c: wj.filesCount, p: wj.totalPages });
+        console.log(`[DASHBOARD-DEBUG] Job ${wj.id} isReadyForPayment: ${isReadyForPayment}, currentSettings: ${currentSettings}, previous: ${paymentSentRef.current.get(wj.id)}`);
+        if (isReadyForPayment && paymentSentRef.current.get(wj.id) !== currentSettings) {
+          paymentSentRef.current.set(wj.id, currentSettings);
+          
+          (async () => {
+            try {
+              let paperSize = 'A4';
+              if (wj.settings?.size && wj.settings.size !== 4 && wj.settings.size !== '4') {
+                paperSize = String(wj.settings.size);
+              }
+              const colorMode = (wj.settings?.color === 'color' || wj.settings?.color === 'Color') ? 'Color' : 'BW';
+              const sides = (wj.settings?.sides === 'double' || wj.settings?.sides === 'Double') ? 'Double' : 'Single';
+              const totalPages = wj.totalPages || 1;
+              
+              let basePrice = 2;
+              try { window.electron?.sendWaMessage(wj.senderJid, `[DEBUG] processWaJobs step 2: Fetching configs...`).catch(()=>{}); } catch(e){}
+const { data: configs } = await getCostConfigs(currentShopId);
+              if (configs && configs.length > 0) {
+                let config = configs.find((c: any) => 
+                  c.paper_size === paperSize &&
+                  c.color_mode === colorMode &&
+                  c.print_type === sides
+                );
+                if (!config) config = configs[0];
+                basePrice = config.base_price || 2;
+              }
+              
+              const copies = parseInt(wj.settings?.copies) || 1;
+              const calculatedCost = wj.total_cost || (basePrice * totalPages * copies);
+              
+              // PhonePe requires a minimum payment of Rs 1 (100 paise)
+              let finalCost = calculatedCost;
+              if (finalCost > 0 && finalCost < 1) {
+                finalCost = 1; 
+              }
+
+              await updatePrintJob(sbId, {
+                copies,
+                paper_size: paperSize,
+                color_mode: colorMode,
+                print_type: sides,
+                pages_per_sheet: wj.settings?.pages_per_sheet || 1,
+                has_edits: false,
+                total_cost: finalCost
+              });
+
+              if (finalCost > 0) {
+                console.log(`[PhonePe] Job ${sbId} calculated cost: Rs ${finalCost.toFixed(2)}`);
+                if (window.electron?.sendWaMessage && wj.senderJid) {
+                  const redirectUrl = `https://printget.in/api/wa-pay?jobId=${sbId}&t=${Date.now()}`;
+                  const filesCount = wj.filesCount || 1;
+                  const layoutText = wj.settings?.pages_per_sheet > 1 ? wj.settings.pages_per_sheet + ' Pages/Sheet' : 'Normal';
+                  const needsEdit = wj.settings?.needsEdit === true;
+                  const editNote = needsEdit ? "Note: The shop has been informed that you need edits for your file.\n\n" : "";
+                  const msg = `${editNote}Calculation Complete: Rs ${finalCost.toFixed(2)}\n\nOrder Summary:\n- Files: ${filesCount}\n- Pages: ${totalPages * copies}\n- Settings: ${colorMode}, ${layoutText}, ${sides}, ${paperSize}\n\nSecure Payment Link:\n${redirectUrl}\n\nJob ID: ${wj.id.split('-')[0].toUpperCase()}\n\nAfter payment, you can check the live status of your print on the success page.`;
+                  console.log('[DASHBOARD-DEBUG] ABOUT TO SEND WA MESSAGE:', wj.senderJid);
+                  const result = await window.electron.sendWaMessage(wj.senderJid, msg).catch((e: any) => {
+                      console.error('[DASHBOARD-DEBUG] FAILED TO SEND WA MESSAGE:', e);
+                      try { window.electron.sendWaMessage(wj.senderJid, '[DEBUG] sendWaMessage failed: ' + String(e)).catch(()=>{}) } catch(err){}
+                      return false;
+                  });
+                  console.log('[DASHBOARD-DEBUG] WA MESSAGE SEND RESULT:', result);
+                }
+              } else {
+                if (window.electron?.sendWaMessage && wj.senderJid) {
+                  const msg = `✅ Calculation Complete: Rs 0.00\nYour print has been queued for free printing!`;
+                  await window.electron.sendWaMessage(wj.senderJid, msg).catch(console.error);
+                }
+              }
+            } catch (e: any) {
+              console.error('[PhonePe] Payment cost calculation error in Dashboard:', e);
+              if (window.electron?.sendWaMessage && wj.senderJid) {
+                  window.electron.sendWaMessage(wj.senderJid, `[DEBUG] Calculation Error Caught: ${e.message || String(e)}`).catch(() => {});
+              }
+            }
+          })();
+        }
+      }
+    });
+
+    const pendingWaJobs = activeWaJobs.filter((wj: any) => !syncedWaJobsRef.current.has(wj.id));
+    const convertedWaJobs: PrintJob[] = pendingWaJobs.map((wj: any) => ({
+      id: wj.id,
+      shop_id: shopIdState || localStorage.getItem('shop-id') || '',
+      filename: wj.fileName,
+      file_url: '__whatsapp__',
+      copies: wj.settings?.copies || 1,
+      paper_size: (wj.settings?.size && wj.settings.size !== 4 && wj.settings.size !== '4') ? String(wj.settings.size) : 'A4',
+      color_mode: (wj.settings?.color === 'color' || wj.settings?.color === 'Color') ? 'Color' : 'BW',
+      print_type: (wj.settings?.sides === 'double' || wj.settings?.sides === 'Double') ? 'Double' : 'Single',
+      pages_per_sheet: wj.settings?.pages_per_sheet || 1,
+      customer_name: wj.sender,
+      customer_phone: wj.phoneNumber || 'WhatsApp Contact',
+      total_cost: 0,
+      payment_status: 'pending',
+      job_status: 'pending',
+      has_edits: wj.status === 'CONFIGURING' || wj.settings?.needsEdit,
+      order_identification: 'ON_PAGE',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    }));
+
+    setWaJobs(convertedWaJobs);
+  };
+
+  useEffect(() => {
+    if (shopIdState && waJobs.length > 0) {
+      processWaJobs(waJobs);
+    }
+  }, [shopIdState, waJobs]);
+
+  // Sync shop config to whatsapp bot so it can generate magic links correctly
+  useEffect(() => {
+    if (window.electron?.whatsappSetShopConfig && shopIdState) {
+      window.electron.whatsappSetShopConfig({
+        shopId: shopIdState,
+        printers: [],
+        costs: []
+      }).catch(console.error);
+    }
+  }, [shopIdState]);
+
+  useEffect(() => {
+    let unsubscribeWhatsapp: (() => void) | undefined;
+    if (window.electron?.onWhatsappJobs) {
+      if (window.electron.whatsappGetJobs) {
+        window.electron.whatsappGetJobs().then((res: any) => {
+          if (res && res.jobs) {
+            processWaJobs(res.jobs);
+          }
+        }).catch(console.error);
+      }
+      unsubscribeWhatsapp = window.electron.onWhatsappJobs(processWaJobs);
+    }
+    return () => {
+      if (unsubscribeWhatsapp) unsubscribeWhatsapp();
+    };
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -533,14 +755,11 @@ const Dashboard: React.FC = () => {
               .limit(1);
             if (shops && shops.length > 0) {
               shopId = shops[0].id;
-              localStorage.setItem('shop-id', shopId);
+              localStorage.setItem('shop-id', shopId); setShopIdState(shopId);
               console.log('✅ Recovered shop-id from Supabase session:', shopId);
             }
           }
-        } catch (recoverErr) {
-          console.error('❌ Failed to recover shop-id:', recoverErr);
-        }
-      }
+        } catch (recoverErr) { console.error('❌ Failed to recover shop-id:', recoverErr); } } else { setShopIdState(shopId); }
 
       if (!shopId) {
         console.warn('No shop ID found, cannot load jobs');
@@ -894,7 +1113,7 @@ const Dashboard: React.FC = () => {
       <div className="content-max-space animate-slide-up">
         <div className="space-y-6 h-full">
           {/* Stats Cards - Restored as per user request */}
-          <StatsCards jobs={jobs} />
+          <StatsCards jobs={[...waJobs, ...jobs]} />
 
           {/* Job List with Full Height */}
           <div className="flex-1">

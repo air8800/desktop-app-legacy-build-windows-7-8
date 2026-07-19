@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { PrintJob, JobFilters } from '../types';
+import { PrintJob, JobFilters, RecipePage } from '../types';
 import { Clock, Check, AlertTriangle, Search, Download, Eye, User, FileText, Calendar, Printer, ExternalLink, Trash2, RefreshCw, CheckCircle, X, Hash, Banknote } from 'lucide-react';
 import { formatPickupOrderLabel, getJobDisplayLabel, jobMatchesSearch, buildOrderMarkPayload } from '../utils/orderIdentification';
 import PdfPreview from './PdfPreview';
 import Modal from './Modal';
 import ConfirmationModal from './ConfirmationModal';
+import { PdfThumbnail } from './PdfThumbnail';
 import ActionMenu, {
   createViewDetailsAction,
   createDeleteAction,
@@ -20,12 +21,14 @@ import { truncateFilename, isPdfFile } from '../utils/fileUtils';
 import DownloadManager from './DownloadManager';
 import DownloadIndicator from './DownloadIndicator';
 
+
 interface JobListProps {
   jobs: PrintJob[];
   onMarkPrinted: (jobId: string, details?: { processingTime?: number }) => void;
   onPrintStarted?: (jobId: string, printerName: string, settings: any) => void;
   /** Called after a successful Supabase update so the dashboard list stays in sync (realtime is INSERT-only today). */
   onJobUpdated?: (jobId: string, updates: Partial<PrintJob>) => void;
+  downloadedFilePaths?: Map<string, string>;
 }
 
 // Elapsed Timer component - shows counting up from a start time
@@ -44,7 +47,7 @@ const ElapsedTimer: React.FC<{ startTime: number }> = ({ startTime }) => {
   return <span>{mins}:{secs.toString().padStart(2, '0')}</span>;
 };
 
-const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, onJobUpdated }) => {
+const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, onJobUpdated, downloadedFilePaths }) => {
   const [filters, setFilters] = useState<JobFilters>({
     status: 'all',
     paymentStatus: 'all',
@@ -152,21 +155,38 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       >
         <div className="flex flex-col gap-4">
           <div className="flex items-start gap-3">
-            <div className={`w-12 h-12 rounded-lg flex items-center justify-center flex-shrink-0 ${isThisJobPrinting ? 'bg-green-100 dark:bg-green-900/30' : 'bg-gradient-to-r from-blue-100 to-indigo-100 dark:from-blue-900 dark:to-indigo-900'}`}>
-              {isThisJobPrinting ? <Printer className="h-6 w-6 text-green-600 dark:text-green-400 animate-pulse" /> : <FileText className="h-6 w-6 text-blue-600 dark:text-blue-400" />}
-            </div>
+            {isThisJobPrinting ? (
+              <div className="w-14 h-14 rounded-lg flex items-center justify-center flex-shrink-0 bg-green-100 dark:bg-green-900/30 border border-green-200 dark:border-green-700">
+                <Printer className="h-6 w-6 text-green-600 dark:text-green-400 animate-pulse" />
+              </div>
+            ) : (
+              <div className="w-14 h-14 rounded-lg flex items-center justify-center flex-shrink-0 bg-gradient-to-r from-blue-100 to-indigo-100 dark:from-blue-900 dark:to-indigo-900 cursor-pointer overflow-hidden" onClick={() => isPdfFile(job.filename) && handlePreviewPdf(job)}>
+                {isPdfFile(job.filename) && (downloadedFilePaths?.get(job.id) || job.file_url) ? (
+                  <PdfThumbnail 
+                    fileUrl={downloadedFilePaths?.get(job.id) || job.file_url} 
+                    className="w-full h-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700/50"
+                    canvasClassName={`w-full h-full ${job.shop_id === 'whatsapp-local' ? 'object-contain p-0.5' : 'object-cover'}`}
+                  />
+                ) : (
+                  <FileText className="h-6 w-6 text-blue-600 dark:text-blue-400" />
+                )}
+              </div>
+            )}
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
                 <h3 className="font-semibold text-gray-900 dark:text-white truncate">
                   {truncateFilename(job.filename, 40)}
                 </h3>
                 <DownloadIndicator
-                  status={downloadStates.get(job.id)?.status as any || 'idle'}
+                  status={
+                    job.file_url === '__whatsapp__' ? 'completed' 
+                    : (downloadStates.get(job.id)?.status as any || 'idle')
+                  }
                   progress={downloadStates.get(job.id)?.progress || 0}
                   onClick={(e) => handleIndicatorClick(e, job)}
                 />
               </div>
-              <div className="flex flex-wrap items-center gap-4 mt-1 text-sm text-gray-600 dark:text-gray-400">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-sm text-gray-600 dark:text-gray-400">
                 <div className="flex items-center font-semibold text-blue-700 dark:text-blue-300">
                   <Hash className="h-3 w-3 mr-1" />
                   {getJobDisplayLabel(job)}
@@ -175,12 +195,14 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                   <Calendar className="h-3 w-3 mr-1" />
                   {formatDate(job.created_at)}
                 </div>
-                {job.customer_phone && (
-                  <div className="flex items-center">
-                    📞 {job.customer_phone}
-                  </div>
-                )}
               </div>
+              {/* Phone number on its own line so it's always visible */}
+              {job.customer_phone && (
+                <div className="flex items-center gap-1 mt-1 text-sm font-semibold text-gray-800 dark:text-gray-200">
+                  <span>📞</span>
+                  <span>{job.customer_phone}</span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -204,7 +226,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             <div className="text-center">
               <p className="text-gray-500 dark:text-gray-400">Layout</p>
               <p className="font-semibold text-gray-900 dark:text-white">
-                {job.pages_per_sheet === 1 ? '1-up' : `${job.pages_per_sheet}-up`}
+                {job.pages_per_sheet === 1 ? '1-up' : `${job.pages_per_sheet || 1}-up`}
               </p>
             </div>
             <div className="text-center">
@@ -215,7 +237,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-4 border-t border-gray-100 dark:border-gray-700">
             <div className="flex flex-wrap gap-2">
-              <span className={`status-indicator ${isThisJobCancelling ? 'bg-orange-100 dark:bg-orange-900/50 text-orange-800 dark:text-orange-200' : isThisJobPrinting ? 'bg-green-100 dark:bg-green-900/50 text-green-800 dark:text-green-200' : getStatusColor(isCancelled || isFailed ? 'cancelled' : job.job_status)}`}>
+              <span className={`status-indicator ${isThisJobCancelling ? 'bg-yellow-100 dark:bg-yellow-900/50 text-yellow-800 dark:text-yellow-200' : isThisJobPrinting ? 'bg-green-100 dark:bg-green-900/50 text-green-800 dark:text-green-200' : getStatusColor(isCancelled || isFailed ? 'cancelled' : job.job_status)}`}>
                 {isThisJobCancelling ? '⏳' : isThisJobPrinting ? phaseEmoji : getStatusIcon(isCancelled || isFailed ? 'cancelled' : job.job_status)}
                 {isThisJobCancelling ? 'Cancelling...' : isThisJobPrinting ? phaseStatusText : isCancelled ? 'Cancelled' : isFailed ? 'Payment Failed' : job.job_status.charAt(0).toUpperCase() + job.job_status.slice(1)}
               </span>
@@ -233,7 +255,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                 </span>
               )}
               {isCancelled && !isThisJobCancelling && !isThisJobPrinting && (
-                <span className="status-indicator bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-xs">
+                <span className="status-indicator bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 text-xs">
                   {job.updated_at && (
                     <>{new Date(job.updated_at).toLocaleDateString([], { day: 'numeric', month: 'short' })}{' '}
                       {new Date(job.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -247,6 +269,11 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               >
                 Payment {job.payment_status.charAt(0).toUpperCase() + job.payment_status.slice(1)}
               </span>
+              {job.has_edits && !job.processed_file_url && job.job_status === 'pending' && (
+                <span className="status-indicator bg-yellow-100 dark:bg-yellow-900/50 text-yellow-800 dark:text-yellow-200" title="This job was marked as needing manual edits via WhatsApp poll">
+                  ✏️ Edit Needed
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -523,7 +550,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       case 'pending':
         return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300';
       case 'failed':
-        return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300';
+        return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-300';
       default:
         return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300';
     }
@@ -1055,7 +1082,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
     // Check if file is already downloaded locally
     const downloadState = downloadStates.get(job.id);
-    const localFilePath = downloadState?.status === 'completed' ? downloadState.filePath : undefined;
+    const localFilePath = downloadedFilePaths?.get(job.id) || (downloadState?.status === 'completed' ? downloadState.filePath : undefined);
     const isDownloading = downloadState?.status === 'downloading';
 
     // NEW: Trigger download if file needs processing but isn't downloaded yet
@@ -1110,6 +1137,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       targetUrl = job.file_url || '';
     }
 
+    if (targetUrl === '__whatsapp__') {
+      const event = new CustomEvent('show-notification', {
+        detail: {
+          type: 'error',
+          message: 'WhatsApp file is still downloading or not available yet. Please try again in a moment.'
+        }
+      });
+      window.dispatchEvent(event);
+      return;
+    }
+
     // 4. Set states and open modal
     const renderStart = performance.now();
     console.log('⚡ [UI] Opening Preview Modal (Delay: ' + (renderStart - clickTime).toFixed(2) + 'ms)');
@@ -1150,7 +1188,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         const downloadState = downloadStates.get(job.id);
 
         if (downloadState?.status === 'completed' && downloadState.filePath) {
-          localFilePath = downloadState.filePath;
+          let path = downloadedFilePaths?.get(job.id) || downloadState?.filePath;
+          if (!path && job.file_url === '__whatsapp__') {
+            alert('File is still downloading or not available.');
+            return;
+          }
+          if (!path) {
+            // Wait 500ms before checking again
+            await new Promise(resolve => setTimeout(resolve, 500));
+            continue;
+          }
+          localFilePath = path;
           console.log('📁 [BG] File download completed:', localFilePath);
           break;
         }
@@ -1235,6 +1283,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       printType: string;
       nupPages: number;
       nupOrientation: string;
+      excludedPages?: number[];
     }) => {
       // Remove from cancelled if it was previously cancelled
       setCancelledJobIds(prev => {
@@ -1297,8 +1346,65 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
         // Call the print function with correct parameter order
         // USE PROCESSED FILE PATH IF AVAILABLE (for edits to apply)
-        const fileToPrint = job.processed_file_path || job.file_url;
-        console.log('🖨️ Printing file:', fileToPrint, job.processed_file_path ? '(Processed with edits)' : '(Original)');
+        const downloadState = downloadStates.get(job.id);
+        const localFilePath = downloadedFilePaths?.get(job.id) || (downloadState?.status === 'completed' ? downloadState.filePath : undefined);
+        let fileToPrint = job.processed_file_path || localFilePath || job.file_url;
+        
+        // Handle excluded pages and custom transformations by generating a temporary processed PDF
+        const hasExclusions = printOptions.excludedPages && printOptions.excludedPages.length > 0;
+        const checkTransform = (setting: any, defaultValue: any) => {
+          if (!setting) return false;
+          if (typeof setting === 'object' && 'global' in setting) {
+            if (setting.global !== defaultValue) return true;
+            if (setting.overrides && Object.keys(setting.overrides).length > 0) return true;
+            return false;
+          }
+          return setting !== defaultValue;
+        };
+
+        const hasTransformations = 
+          checkTransform(printOptions.contentScale, 1.0) || 
+          checkTransform(printOptions.contentRotation, 0) ||
+          checkTransform(printOptions.contentOffsetX, 0) ||
+          checkTransform(printOptions.contentOffsetY, 0) ||
+          checkTransform(printOptions.contentCrop, null);
+
+        if (hasExclusions || hasTransformations) {
+          console.log(`✂️ Applying PDF transformations/exclusions:`, {
+            exclusions: printOptions.excludedPages?.length,
+            scale: printOptions.contentScale,
+            rotation: printOptions.contentRotation,
+            offsetX: printOptions.contentOffsetX,
+            offsetY: printOptions.contentOffsetY,
+            crop: printOptions.contentCrop
+          });
+          if (window.electron?.processPdfWithRecipe && (job.processed_file_path || localFilePath)) {
+            try {
+              const recipe = { 
+                excludedPages: printOptions.excludedPages,
+                contentScale: printOptions.contentScale,
+                contentRotation: printOptions.contentRotation,
+                contentOffsetX: printOptions.contentOffsetX,
+                contentOffsetY: printOptions.contentOffsetY,
+                contentCrop: printOptions.contentCrop
+              };
+              // We must use a local file for processPdfWithRecipe
+              const processResult = await window.electron.processPdfWithRecipe(job.processed_file_path || localFilePath!, recipe);
+              if (processResult && processResult.success && processResult.processedPath) {
+                fileToPrint = processResult.processedPath;
+                console.log('✅ Applied exclusions, new file path:', fileToPrint);
+              } else {
+                console.warn('⚠️ Transformations processing failed:', processResult?.error);
+              }
+            } catch (e) {
+              console.error('❌ Error processing transformations:', e);
+            }
+          } else {
+            console.warn('⚠️ Cannot apply transformations: Electron API missing or no local file available.');
+          }
+        }
+
+        console.log('🖨️ Printing file:', fileToPrint, fileToPrint !== job.file_url ? '(Processed)' : '(Original)');
 
         const result = await window.electron.downloadAndPrintFile(
           fileToPrint,
@@ -1427,22 +1533,21 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     // Phase 0c - Snapshot what's already been done by background queues.
     const hasProcessed = !!originalJob.processed_file_path;
     const initialDlState = downloadStates.get(originalJob.id);
-    let localFilePath: string | undefined =
-      initialDlState?.status === 'completed' ? initialDlState.filePath : undefined;
+    let filePathToUse = downloadedFilePaths?.get(originalJob.id) || initialDlState?.filePath;
 
     // Cached-file fallback (file may be on disk but no `download-update` was
     // delivered to this renderer). Same trick runBackgroundRecipe uses.
-    if (!localFilePath && !hasProcessed && window.electron.downloadGetPath) {
+    if (!filePathToUse && !hasProcessed && window.electron.downloadGetPath) {
       try {
         const r = await window.electron.downloadGetPath(originalJob.id);
-        if (r.success && r.filePath) localFilePath = r.filePath;
+        if (r.success && r.filePath) filePathToUse = r.filePath;
       } catch {
         // ignore
       }
     }
 
     const needsRecipe = !!(originalJob.has_edits && originalJob.recipe && !hasProcessed);
-    const needsDownload = !hasProcessed && !localFilePath;
+    const needsDownload = !hasProcessed && !filePathToUse;
 
     // Common setup: clear cancelled, mark printing-started, update Supabase, etc.
     setCancelledJobIds(prev => {
@@ -1503,8 +1608,9 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           if (isCancelled()) throw new Error('cancelled');
 
           const state = downloadStates.get(originalJob.id);
-          if (state?.status === 'completed' && state.filePath) {
-            localFilePath = state.filePath;
+          const thePath = downloadedFilePaths?.get(originalJob.id) || state?.filePath;
+          if (thePath) {
+            filePathToUse = thePath;
             break;
           }
           if (state?.status === 'error') {
@@ -1811,6 +1917,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       setShowDownloadManager(true);
     } else {
       // Idle or error -> Start download
+      if (job.file_url === '__whatsapp__') {
+        alert('This is a local WhatsApp file. It does not need downloading.');
+        return;
+      }
       console.log('Starting download for:', job.filename);
       window.electron?.downloadStart?.(job.id, job.file_url, job.filename);
     }
@@ -1988,8 +2098,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         >
           <div className="space-y-4">
             <div className="flex items-center gap-3 mb-4">
-              <div className="w-12 h-12 bg-gradient-to-r from-blue-100 to-indigo-100 dark:from-blue-900 dark:to-indigo-900 rounded-lg flex items-center justify-center">
-                <FileText className="h-6 w-6 text-blue-600 dark:text-blue-400" />
+              <div className="w-12 h-12 bg-gradient-to-r from-blue-100 to-indigo-100 dark:from-blue-900 dark:to-indigo-900 rounded-lg flex items-center justify-center overflow-hidden">
+                {isPdfFile(selectedJob.filename) && (downloadedFilePaths?.get(selectedJob.id) || selectedJob.file_url) ? (
+                  <PdfThumbnail 
+                    fileUrl={downloadedFilePaths?.get(selectedJob.id) || selectedJob.file_url} 
+                    fallbackClassName="h-6 w-6 text-blue-600 dark:text-blue-400"
+                    className="w-full h-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700/50"
+                    canvasClassName={`w-full h-full ${selectedJob.shop_id === 'whatsapp-local' ? 'object-contain p-1' : 'object-cover'}`}
+                  />
+                ) : (
+                  <FileText className="h-6 w-6 text-blue-600 dark:text-blue-400" />
+                )}
               </div>
               <div>
                 <h3 className="font-bold text-lg text-gray-900 dark:text-white break-anywhere">
@@ -2034,10 +2153,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                 <div className="bg-gray-50 dark:bg-gray-700 p-3 rounded-lg">
                   <div className="flex justify-between mb-2">
                     <span className="text-gray-600 dark:text-gray-400">Status:</span>
-                    <span className={`${getStatusColor(selectedJob.job_status)}`}>
-                      {getStatusIcon(selectedJob.job_status)}
-                      <span className="ml-1">{selectedJob.job_status.charAt(0).toUpperCase() + selectedJob.job_status.slice(1)}</span>
-                    </span>
+                    <div className="flex gap-2">
+                      {selectedJob.has_edits && !selectedJob.processed_file_url && selectedJob.job_status === 'pending' && (
+                        <span className="inline-block px-2 py-0.5 rounded-full text-xs bg-yellow-100 dark:bg-yellow-900/50 text-yellow-800 dark:text-yellow-200 font-medium">
+                          ✏️ Edit Needed
+                        </span>
+                      )}
+                      <span className={`${getStatusColor(selectedJob.job_status)}`}>
+                        {getStatusIcon(selectedJob.job_status)}
+                        <span className="ml-1">{selectedJob.job_status.charAt(0).toUpperCase() + selectedJob.job_status.slice(1)}</span>
+                      </span>
+                    </div>
                   </div>
                   <div className="flex justify-between items-start gap-2">
                     <span className="text-gray-600 dark:text-gray-400 shrink-0">Payment:</span>

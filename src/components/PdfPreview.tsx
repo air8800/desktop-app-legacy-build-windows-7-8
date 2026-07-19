@@ -13,10 +13,14 @@ import {
   getSheetStartPage,
   getSheetPages,
   getSheetFromPage,
-  calculateNupLayout
+  calculateNupLayout,
+  mapPaperCropToSourceCrop,
+  mapSourceCropToPaperCrop
 } from '../utils/pdfTransformations';
 import { getCachedPrinters, getDefaultPrinter } from '../utils/printerCache';
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Printer, Download, FileText, AlertTriangle, RefreshCw, Maximize, Minimize, Settings, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Printer, Download, FileText, AlertTriangle, RefreshCw, Maximize, Minimize, Settings, X, RotateCcw, RotateCw } from 'lucide-react';
+import { CropOverlay, CropRect } from './CropOverlay';
+import { PageSetting } from '../types';
 
 interface PdfPreviewProps {
   fileUrl: string;
@@ -37,6 +41,11 @@ interface PdfPreviewProps {
     printType: string;
     nupPages: number;
     nupOrientation: string;
+    excludedPages?: number[];
+    contentScale?: number;
+    contentRotation?: number;
+    contentOffsetX?: number;
+    contentOffsetY?: number;
   }) => Promise<void>;
   onClose?: () => void;
   isProcessing?: boolean; // New prop to control external processing state
@@ -67,6 +76,8 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const renderTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const enhancementTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const renderVersionRef = useRef(0); // Track render version to prevent stale renders
+  const thumbnailSidebarRef = useRef<HTMLDivElement>(null);
+  const activeThumbnailRef = useRef<HTMLDivElement>(null);
 
   // PDF state - simplified to only track sheet number
   const [currentSheet, setCurrentSheet] = useState(1);
@@ -90,14 +101,55 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const [copies, setCopies] = useState(jobData?.copies || 1);
   const [colorMode, setColorMode] = useState<'BW' | 'Color'>(jobData?.color_mode || 'BW');
   const [printType, setPrintType] = useState<'Single' | 'Double'>(jobData?.print_type || 'Single');
-  const [nupPages, setNupPages] = useState(jobData?.pages_per_sheet || 1);
-  const [nupOrientation, setNupOrientation] = useState<'portrait' | 'landscape'>('landscape'); // Always landscape for N-up
+  const [nupPages, setNupPages] = useState<number>(jobData?.pages_per_sheet || 1); // 1, 2, 4, 6, 9
+  const [nupOrientation, setNupOrientation] = useState<'portrait' | 'landscape'>('landscape');
+  
+  // Custom transformations (Global vs Page Overrides)
+  const [contentScale, setContentScale] = useState<PageSetting<number>>({ global: 1.0, overrides: {} });
+  const [contentRotation, setContentRotation] = useState<PageSetting<number>>({ global: 0, overrides: {} });
+  const [contentOffsetX, setContentOffsetX] = useState<PageSetting<number>>({ global: 0, overrides: {} });
+  const [contentOffsetY, setContentOffsetY] = useState<PageSetting<number>>({ global: 0, overrides: {} });
+  const [contentCrop, setContentCrop] = useState<PageSetting<CropRect | null>>({ global: null, overrides: {} });
+  const [editMode, setEditMode] = useState<'all' | 'current'>('all');
+  const [isCropMode, setIsCropMode] = useState<boolean>(false);
+  const [initialCropBeforeEdit, setInitialCropBeforeEdit] = useState<CropRect | null>(null);
+  const [cropOverlayInitialCrop, setCropOverlayInitialCrop] = useState<CropRect | null>(null);
+  const cropOverlayCurrentCropRef = useRef<CropRect | null>(null);
   const [marginSetting, setMarginSetting] = useState<'off' | 'low' | 'normal'>(jobData?.margin || 'normal');
+
+  // Drag state
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartRef = useRef({ x: 0, y: 0, initialOffsetX: 0, initialOffsetY: 0 });
+
+  // Helper to update a PageSetting based on editMode
+  const updateSetting = <T,>(
+    setter: React.Dispatch<React.SetStateAction<PageSetting<T>>>,
+    value: T | ((prevValue: T) => T),
+    sheetToOverride: number
+  ) => {
+    setter(prev => {
+      // Evaluate function if value is a setter callback
+      const newValue = typeof value === 'function' 
+        ? (value as Function)(editMode === 'all' ? prev.global : (prev.overrides[sheetToOverride] ?? prev.global)) 
+        : value;
+
+      if (editMode === 'all') {
+        return { global: newValue, overrides: {} };
+      } else {
+        return { ...prev, overrides: { ...prev.overrides, [sheetToOverride]: newValue } };
+      }
+    });
+  };
 
   // UI state
   const [availablePrinters, setAvailablePrinters] = useState<Array<{ name: string, status: string, default: boolean }>>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
+
+  // Thumbnail sidebar state
+  const [thumbnails, setThumbnails] = useState<Map<number, string>>(new Map()); // pageNum -> data URL
+  const [thumbnailsGenerating, setThumbnailsGenerating] = useState(false);
+  const [excludedPages, setExcludedPages] = useState<Set<number>>(new Set());
 
   // Available paper sizes
   const paperSizes = [
@@ -111,8 +163,76 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
 
 
   // Derived values - calculate on demand, no separate state
-  const totalSheets = totalPages > 0 ? calculateTotalSheets(totalPages, nupPages) : 0;
-  const currentPage = nupPages > 1 ? getSheetStartPage(currentSheet, nupPages) : currentSheet;
+  const excludedPagesArray = Array.from(excludedPages);
+  const totalSheets = totalPages > 0 ? calculateTotalSheets(totalPages, nupPages, excludedPagesArray) : 0;
+  const currentPage = nupPages > 1 ? getSheetStartPage(currentSheet, nupPages, totalPages, excludedPagesArray) : currentSheet;
+
+  // Generate page thumbnails — uses the same renderSinglePageOnPaper pipeline
+  // as the main preview so orientation, rotation, scale, and paper fit all match.
+  useEffect(() => {
+    if (totalPages === 0 || isLoading || error || isProcessing) return;
+
+    // Re-generate whenever any setting that affects appearance changes
+    let cancelled = false;
+    setThumbnailsGenerating(true);
+    setThumbnails(new Map()); // clear stale thumbs immediately
+
+    const generateThumbnails = async () => {
+      const THUMB_SCALE = 0.20; // Small scale for thumbnails
+      const marginFactor = marginSetting === 'off' ? 1.0 : marginSetting === 'low' ? 0.97 : 0.92;
+      const newThumbs = new Map<number, string>();
+
+      for (let p = 1; p <= totalPages; p++) {
+        if (cancelled) break;
+        try {
+          const offscreen = document.createElement('canvas');
+          // Use the SAME render function as the main view so thumbnails are pixel-accurate
+          await renderSinglePageOnPaper(
+            fileUrl,
+            p,
+            offscreen,
+            paperSize as PaperSizeKey,
+            THUMB_SCALE,
+            1.0,           // devicePixelRatio – low for thumbnails
+            false,         // preventStyleResize
+            marginFactor,
+            contentScale,
+            contentRotation,
+            contentOffsetX,
+            contentOffsetY,
+            contentCrop
+          );
+          const dataUrl = offscreen.toDataURL('image/jpeg', 0.65);
+          newThumbs.set(p, dataUrl);
+          // Stream thumbnails progressively
+          if (p % 3 === 0 || p === totalPages) {
+            setThumbnails(new Map(newThumbs));
+          }
+        } catch (e) {
+          console.warn(`Thumbnail gen failed for page ${p}:`, e);
+        }
+      }
+
+      if (!cancelled) {
+        setThumbnails(new Map(newThumbs));
+        setThumbnailsGenerating(false);
+      }
+    };
+
+    generateThumbnails();
+
+    return () => { cancelled = true; };
+  }, [totalPages, isLoading, error, fileUrl, isProcessing, paperSize, contentScale, contentRotation, contentOffsetX, contentOffsetY, contentCrop, marginSetting]);
+
+  // Scroll the active thumbnail into view when page changes
+  useEffect(() => {
+    if (activeThumbnailRef.current) {
+      activeThumbnailRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }
+  }, [currentSheet]);
 
   // Load PDF and printers on mount
   useEffect(() => {
@@ -123,6 +243,11 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
     }
 
     loadPrinters(); // Always load printers
+
+    // Reset thumbnails when a new file is loaded
+    setThumbnails(new Map());
+    setThumbnailsGenerating(false);
+    setExcludedPages(new Set());
 
     // Decouple PDF loading from mount to ensure instant modal appearance
     if (!isProcessing) {
@@ -183,7 +308,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
         setIsEnhancing(false);
       }
     };
-  }, [currentSheet, scale, isLoading, error, fileUrl, totalPages, colorMode, printType, nupPages, nupOrientation, paperSize, optimalScale, isProcessing, marginSetting]);
+  }, [currentSheet, scale, isLoading, error, fileUrl, totalPages, colorMode, printType, nupPages, nupOrientation, paperSize, optimalScale, isProcessing, marginSetting, contentScale, contentRotation, contentOffsetX, contentOffsetY, isCropMode ? null : contentCrop, isCropMode, excludedPages]);
   // Handle N-up mode change
   const handleNupChange = (newNupPages: number) => {
     setNupPages(newNupPages);
@@ -301,7 +426,14 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           'landscape',
           renderScale,
           totalPages,
-          true // preventStyleResize: TRUE - we handle style manually above
+          true, // preventStyleResize: TRUE - we handle style manually above
+          0.92,
+          contentScale,
+          contentRotation,
+          contentOffsetX,
+          contentOffsetY,
+          excludedPagesArray,
+          isCropMode ? undefined : contentCrop
         );
       } else {
         // Render single page fitted onto paper-sized canvas
@@ -314,7 +446,12 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           renderScale,
           renderQuality,
           true, // preventStyleResize: TRUE
-          marginFactor
+          marginFactor,
+          contentScale,
+          contentRotation,
+          contentOffsetX,
+          contentOffsetY,
+          isCropMode ? undefined : contentCrop
         );
       }
 
@@ -575,6 +712,20 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       console.log('⏱️ [PDF TIMING] Download completed at +', (downloadEndTime - loadStartTime).toFixed(2), 'ms');
       console.log('⏱️ [PDF TIMING] Download duration:', (downloadEndTime - downloadStartTime).toFixed(2), 'ms');
 
+      // Auto-detect landscape PDF and set default rotation to 90 degrees
+      try {
+        const firstPageDims = await getScaledPageDimensions(fileUrl, 1, 1.0);
+        if (firstPageDims.width > firstPageDims.height) {
+          console.log('🔄 Detected landscape PDF, defaulting rotation to 90°');
+          setContentRotation({ global: 90, overrides: {} });
+        } else {
+          setContentRotation({ global: 0, overrides: {} });
+        }
+      } catch (e) {
+        console.warn('Failed to detect page dimensions for auto-rotation default', e);
+        setContentRotation({ global: 0, overrides: {} });
+      }
+
       // Note: We NO LONGER calculate scale here manually.
       // We rely on setContainerDims / useEffect to trigger it once layout is stable.
       // This prevents the race condition.
@@ -686,7 +837,13 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
         colorMode: colorMode,
         printType: printType,
         nupPages: nupPages,
-        nupOrientation: 'landscape' as const // Always landscape for proper side-by-side layout
+        nupOrientation: 'landscape' as const, // Always landscape for proper side-by-side layout
+        contentScale: contentScale,
+        contentRotation: contentRotation,
+        excludedPages: Array.from(excludedPages),
+        contentOffsetX: contentOffsetX,
+        contentOffsetY: contentOffsetY,
+        contentCrop: contentCrop
       };
 
       console.log('🖨️ PdfPreview: Printing with options:', printOptions);
@@ -865,10 +1022,202 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
 
       {/* SIMPLIFIED Main content area */}
       <div className="flex flex-1 overflow-hidden">
+
+        {/* ── Thumbnail Sidebar ── */}
+        {totalPages > 0 && !isLoading && !error && (() => {
+          // Grayscale is the only CSS-level transform needed — rotation and scale
+          // are already baked into the thumbnail images by renderSinglePageOnPaper.
+          const thumbFilter = colorMode === 'BW' ? 'grayscale(1)' : 'none';
+
+          return (
+            <div
+              ref={thumbnailSidebarRef}
+              className="w-[88px] flex-shrink-0 bg-gray-50 dark:bg-gray-900 border-r border-gray-200 dark:border-gray-700 overflow-y-auto flex flex-col items-center py-2 gap-2 relative"
+              style={{ scrollbarWidth: 'thin' }}
+            >
+              {/* Regenerating indicator */}
+              {thumbnailsGenerating && (
+                <div className="sticky top-0 z-10 w-full flex justify-center py-1 bg-blue-50 dark:bg-blue-900/30 border-b border-blue-200 dark:border-blue-700">
+                  <div className="flex items-center gap-1 text-[9px] text-blue-600 dark:text-blue-400 font-medium">
+                    <div className="w-2.5 h-2.5 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+                    Updating...
+                  </div>
+                </div>
+              )}
+
+              {/* Clear exclusions button */}
+              {excludedPages.size > 0 && (
+                <div className="sticky top-0 z-20 w-full px-1 pt-1 pb-2 bg-gray-50/90 dark:bg-gray-900/90 backdrop-blur-sm border-b border-gray-200 dark:border-gray-700">
+                  <button
+                    onClick={() => setExcludedPages(new Set())}
+                    className="w-full py-1 px-2 flex items-center justify-center gap-1 text-[10px] font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 rounded transition-colors"
+                  >
+                    <svg viewBox="0 0 24 24" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M3 6h18"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                    </svg>
+                    Clear All
+                  </button>
+                </div>
+              )}
+
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => {
+                const targetSheet = getSheetFromPage(pageNum, nupPages, totalPages, excludedPagesArray);
+                const isActive = currentSheet === targetSheet;
+                const thumbUrl = thumbnails.get(pageNum);
+                const isExcluded = excludedPages.has(pageNum);
+
+                const toggleExclusion = (e: React.MouseEvent) => {
+                  e.stopPropagation();
+                  setExcludedPages(prev => {
+                    const next = new Set(prev);
+                    if (next.has(pageNum)) next.delete(pageNum);
+                    else next.add(pageNum);
+                    return next;
+                  });
+                };
+
+                return (
+                  <div
+                    key={pageNum}
+                    ref={isActive ? activeThumbnailRef : undefined}
+                    onClick={() => {
+                      setCurrentSheet(targetSheet);
+                    }}
+                    className={`relative w-[72px] flex-shrink-0 flex flex-col items-center cursor-pointer rounded-lg p-1 transition-all duration-150 group ${
+                      isActive && !isExcluded
+                        ? 'ring-2 ring-blue-500 bg-blue-50 dark:bg-blue-900/30'
+                        : 'hover:bg-gray-100 dark:hover:bg-gray-700/60'
+                    }`}
+                  >
+                    {/* Thumbnail image */}
+                    <div
+                      className={`relative w-[60px] rounded overflow-hidden bg-white shadow-sm border transition-all duration-200 flex items-center justify-center ${
+                        isActive && !isExcluded
+                          ? 'border-blue-400'
+                          : 'border-gray-200 dark:border-gray-600'
+                      }`}
+                      style={{ height: '85px' }}
+                    >
+                      {thumbUrl ? (
+                        <img
+                          src={thumbUrl}
+                          alt={`Page ${pageNum}`}
+                          draggable={false}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            objectFit: 'contain',
+                            display: 'block',
+                            opacity: isExcluded ? 0.28 : 1,
+                            filter: thumbFilter,
+                            transition: 'opacity 0.2s ease, filter 0.2s ease',
+                          }}
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-gray-100 dark:bg-gray-800">
+                          <div className="w-4 h-4 border-2 border-gray-300 dark:border-gray-600 border-t-blue-500 rounded-full animate-spin" />
+                        </div>
+                      )}
+
+                      {/* Not Printed Overlay */}
+                      {isExcluded && (
+                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                          <span className="bg-gray-800/80 dark:bg-black/80 text-white text-[9px] font-semibold px-2 py-0.5 rounded shadow-sm tracking-wide uppercase">
+                            Skipped
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Toggle button — top-right dot, appears all the time */}
+                      <button
+                        onClick={toggleExclusion}
+                        title={isExcluded ? 'Click to include page' : 'Click to skip this page'}
+                        className={`absolute top-1 right-1 w-4 h-4 rounded-full flex items-center justify-center transition-all duration-150 z-10 ${
+                          isExcluded
+                            ? 'opacity-100 bg-gray-400/80 dark:bg-gray-500/80 hover:bg-gray-500/90'
+                            : 'opacity-100 bg-gray-800/50 dark:bg-gray-200/50 hover:bg-gray-800/70 dark:hover:bg-gray-200/70'
+                        }`}
+                      >
+                        {isExcluded ? (
+                          /* Show a small + to re-add */
+                          <svg viewBox="0 0 10 10" className="w-2.5 h-2.5 text-white" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                            <line x1="5" y1="2" x2="5" y2="8" />
+                            <line x1="2" y1="5" x2="8" y2="5" />
+                          </svg>
+                        ) : (
+                          /* Show a small - to exclude */
+                          <svg viewBox="0 0 10 10" className="w-2.5 h-2.5 text-white" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                            <line x1="2" y1="5" x2="8" y2="5" />
+                          </svg>
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Page number */}
+                    <span
+                      className={`mt-1 text-[10px] font-medium leading-none transition-colors ${
+                        isExcluded
+                          ? 'text-gray-400 dark:text-gray-600 line-through'
+                          : isActive
+                            ? 'text-blue-600 dark:text-blue-400'
+                            : 'text-gray-500 dark:text-gray-400'
+                      }`}
+                    >
+                      {pageNum}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
+
         {/* PDF Viewer - Takes most of the space */}
         <div
-          className="flex-1 overflow-auto bg-gray-100 dark:bg-gray-700 flex items-center justify-center p-4 relative"
+          className={`flex-1 overflow-auto bg-gray-100 dark:bg-gray-700 flex items-center justify-center p-4 relative ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
           ref={viewerRef}
+          onPointerDown={(e) => {
+            if (isCropMode) return; // Disable drag when cropping
+            
+            // Allow middle click (button 1) to pan, OR if edit mode is active and we click on canvas
+            if (e.button !== 0) return; // Only left click
+            // Don't start drag if clicking on interactive elements or if not loaded
+            if (isLoading || error) return;
+            
+            setIsDragging(true);
+            dragStartRef.current = {
+              x: e.clientX,
+              y: e.clientY,
+              initialOffsetX: contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global,
+              initialOffsetY: contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global
+            };
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            if (!isDragging) return;
+            
+            const dx = e.clientX - dragStartRef.current.x;
+            const dy = e.clientY - dragStartRef.current.y;
+            
+            // Convert pixel movement to PDF point offset
+            const newOffsetX = dragStartRef.current.initialOffsetX + (dx / scale);
+            const newOffsetY = dragStartRef.current.initialOffsetY + (dy / scale);
+            
+            updateSetting(setContentOffsetX, newOffsetX, currentSheet);
+            updateSetting(setContentOffsetY, newOffsetY, currentSheet);
+          }}
+          onPointerUp={(e) => {
+            if (isDragging) {
+              setIsDragging(false);
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+          }}
+          onPointerCancel={(e) => {
+            if (isDragging) {
+              setIsDragging(false);
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+          }}
         >
           {/* Loading overlay - shown while PDF is loading */}
           {isLoading && (
@@ -885,7 +1234,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             <div className="absolute inset-0 flex items-center justify-center bg-white dark:bg-gray-800 z-20">
               <div className="flex flex-col items-center max-w-md">
                 <div className="w-16 h-16 bg-red-100 dark:bg-red-900/30 rounded-full flex items-center justify-center mb-4">
-                  <FileText className="h-8 w-8 text-red-600 dark:text-red-400" />
+                  <FileText className="h-8 w-8 text-red-600 dark:red-400" />
                 </div>
                 <h3 className="text-lg font-medium text-red-600 dark:text-red-400 mb-2">Error Loading PDF</h3>
                 <p className="text-gray-600 dark:text-gray-400 text-center mb-4">{error}</p>
@@ -919,16 +1268,6 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                 <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
                   {!isLayoutReady ? 'Preparing layout...' : 'Loading preview...'}
                 </span>
-              </div>
-            </div>
-          )}
-
-          {/* Processing overlay - shown when edits are being applied */}
-          {isProcessing && (
-            <div className="absolute inset-0 flex items-center justify-center bg-white dark:bg-gray-800 z-30">
-              <div className="flex flex-col items-center">
-                <div className="w-16 h-16 border-4 border-blue-200 dark:border-blue-800 border-t-blue-600 rounded-full animate-spin mb-4"></div>
-                <p className="text-gray-600 dark:text-gray-400 text-lg font-medium">Applying edits...</p>
               </div>
             </div>
           )}
@@ -970,6 +1309,16 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             className={`shadow-xl bg-white rounded-lg overflow-hidden relative transition-all duration-700 ease-[cubic-bezier(0.25,1,0.5,1)] transform ${isLayoutReady ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-8 scale-95'}`}
           >
             <canvas ref={canvasRef} className="block" />
+            {isCropMode && (
+              <CropOverlay
+                initialCrop={cropOverlayInitialCrop}
+                onCropChange={(crop) => {
+                  cropOverlayCurrentCropRef.current = crop;
+                }}
+                onApply={() => {}}
+                onClose={() => {}}
+              />
+            )}
           </div>
         </div>
 
@@ -994,7 +1343,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                 <option value="">Choose Printer</option>
                 {availablePrinters.map((printer) => (
                   <option key={printer.name} value={printer.name}>
-                    {printer.name}{printer.isVirtual ? ' (Virtual)' : ''} {printer.default ? '(Default)' : ''}
+                    {printer.name} {printer.default ? '(Default)' : ''}
                   </option>
                 ))}
               </select>
@@ -1023,10 +1372,10 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
                 Layout (N-up):
               </label>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="flex gap-2">
                 <button
                   onClick={() => handleNupChange(1)}
-                  className={`px-3 py-2 text-sm rounded-lg border transition-colors ${nupPages === 1
+                  className={`flex-1 px-2 py-2 text-sm rounded-lg border transition-colors ${nupPages === 1
                     ? 'bg-blue-600 text-white border-blue-600'
                     : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
                     }`}
@@ -1035,22 +1384,292 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                 </button>
                 <button
                   onClick={() => handleNupChange(2)}
-                  className={`px-3 py-2 text-sm rounded-lg border transition-colors ${nupPages === 2
+                  className={`flex-1 px-2 py-2 text-sm rounded-lg border transition-colors ${nupPages === 2
                     ? 'bg-blue-600 text-white border-blue-600'
                     : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
                     }`}
                 >
-                  2-up
+                  Booklet
                 </button>
+                <div className="flex-1 relative">
+                  <select
+                    value={nupPages > 2 ? nupPages : ''}
+                    onChange={(e) => handleNupChange(parseInt(e.target.value))}
+                    className={`w-full px-2 py-2 text-sm rounded-lg border transition-colors appearance-none text-center cursor-pointer ${nupPages > 2
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                      }`}
+                  >
+                    <option value="" disabled hidden>{nupPages > 2 ? `Micro ${nupPages}` : 'Micro'}</option>
+                    <option value="4" className="text-gray-900 bg-white">Micro 4</option>
+                    <option value="6" className="text-gray-900 bg-white">Micro 6</option>
+                    <option value="9" className="text-gray-900 bg-white">Micro 9</option>
+                  </select>
+                </div>
               </div>
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                {nupPages === 1 ? 'One page per sheet' : `${nupPages} pages side-by-side (landscape)`}
+                {nupPages === 1 ? 'One page per sheet' : `${nupPages} pages side-by-side`}
               </p>
               {nupPages > 1 && totalPages > 0 && (
                 <p className="text-xs text-blue-600 dark:text-blue-400 mt-1">
                   {totalSheets} sheet{totalSheets !== 1 ? 's' : ''} total
                 </p>
               )}
+            </div>
+
+            {/* Editing Mode Master Toggle */}
+            <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
+              <div className="flex items-center justify-between mb-3">
+                <label className="text-sm font-semibold text-gray-900 dark:text-white">Page Settings</label>
+                <button
+                  onClick={() => {
+                    setContentScale({ global: 1.0, overrides: {} });
+                    setContentRotation({ global: 0, overrides: {} });
+                    setContentOffsetX({ global: 0, overrides: {} });
+                    setContentOffsetY({ global: 0, overrides: {} });
+                    setContentCrop({ global: null, overrides: {} });
+                  }}
+                  className="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 font-medium transition-colors"
+                >
+                  Clear All Edits
+                </button>
+              </div>
+              
+              <div className="flex bg-gray-100 dark:bg-gray-800 p-1 rounded-lg">
+                <button
+                  onClick={() => setEditMode('all')}
+                  className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-all ${
+                    editMode === 'all' 
+                      ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm' 
+                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                  }`}
+                >
+                  Apply to All Pages
+                </button>
+                <button
+                  onClick={() => setEditMode('current')}
+                  className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-all ${
+                    editMode === 'current' 
+                      ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm' 
+                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                  }`}
+                >
+                  Current Page Only
+                </button>
+              </div>
+            </div>
+
+            {/* Custom Scale & Rotation */}
+            <div className="space-y-4 pt-4 border-t border-gray-200 dark:border-gray-700">
+              {/* Scale Slider */}
+              <div>
+                <div className="flex justify-between items-center mb-2">
+                  <span className="text-sm text-gray-600 dark:text-gray-400">Content Scale:</span>
+                  <span className="text-sm font-medium text-blue-600 dark:text-blue-400">
+                    {Math.round((contentScale.overrides[currentSheet] ?? contentScale.global) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0.5"
+                  max="2.0"
+                  step="0.05"
+                  value={contentScale.overrides[currentSheet] ?? contentScale.global}
+                  onChange={(e) => updateSetting(setContentScale, parseFloat(e.target.value), currentSheet)}
+                  className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                />
+              </div>
+
+              {/* Position Reset (only show if offset exists) */}
+              {((contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global) !== 0 || 
+                 (contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global) !== 0) && (
+                <div className="flex justify-between items-center mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
+                  <span className="text-sm text-gray-500 dark:text-gray-400">Custom Position</span>
+                  <button
+                    onClick={() => {
+                      updateSetting(setContentOffsetX, 0, currentSheet);
+                      updateSetting(setContentOffsetY, 0, currentSheet);
+                    }}
+                    className="px-2 py-1 text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded transition-colors"
+                  >
+                    Reset Center
+                  </button>
+                </div>
+              )}
+
+              {/* Crop Controls */}
+              <div className="flex flex-col gap-2 mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
+                <div className="flex justify-between items-center">
+                  <span className="text-sm text-gray-500 dark:text-gray-400">Crop Content</span>
+                  {!isCropMode && (
+                    <div className="flex gap-2">
+                      {(contentCrop.overrides[currentSheet] ?? contentCrop.global) && (
+                        <button
+                          onClick={() => updateSetting(setContentCrop, null, currentSheet)}
+                          className="px-2 py-1 text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 rounded transition-colors"
+                        >
+                          Clear Crop
+                        </button>
+                      )}
+                      <button
+                        onClick={async () => {
+                          if (nupPages > 1) {
+                            alert("Please switch back to Normal view to apply a crop.");
+                            return;
+                          }
+                          const currentCrop = contentCrop.overrides[currentSheet] ?? contentCrop.global;
+                          setInitialCropBeforeEdit(currentCrop);
+                          
+                          if (currentCrop) {
+                            try {
+                              const pCrop = await mapSourceCropToPaperCrop(
+                                fileUrl, currentSheet,
+                                PAPER_SIZES[paperSize as PaperSizeKey],
+                                currentCrop,
+                                contentRotation.overrides[currentSheet] ?? contentRotation.global ?? 0,
+                                marginSetting === 'off' ? 1.0 : marginSetting === 'low' ? 0.97 : 0.92,
+                                contentScale.overrides[currentSheet] ?? contentScale.global,
+                                contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global,
+                                contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global
+                              );
+                              setCropOverlayInitialCrop(pCrop);
+                              cropOverlayCurrentCropRef.current = pCrop;
+                            } catch (e) {
+                              console.error(e);
+                              const defaultCrop = { x: 0.1, y: 0.1, width: 0.8, height: 0.8 };
+                              setCropOverlayInitialCrop(defaultCrop);
+                              cropOverlayCurrentCropRef.current = defaultCrop;
+                            }
+                          } else {
+                            const defaultCrop = { x: 0.1, y: 0.1, width: 0.8, height: 0.8 };
+                            setCropOverlayInitialCrop(defaultCrop);
+                            cropOverlayCurrentCropRef.current = defaultCrop;
+                          }
+                          
+                          setIsCropMode(true);
+                        }}
+                        className="px-2 py-1 text-xs font-medium rounded transition-colors text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50"
+                      >
+                        {(contentCrop.overrides[currentSheet] ?? contentCrop.global) ? 'Edit Crop' : 'Set Crop'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                
+                {isCropMode && (
+                  <div className="flex justify-end gap-2 mt-1">
+                    <button
+                      onClick={() => {
+                        updateSetting(setContentCrop, initialCropBeforeEdit, currentSheet);
+                        setIsCropMode(false);
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={async () => {
+                        const currentCrop = cropOverlayCurrentCropRef.current;
+                        if (currentCrop) {
+                          try {
+                            const sourceCrop = await mapPaperCropToSourceCrop(
+                                fileUrl, currentSheet,
+                                PAPER_SIZES[paperSize as PaperSizeKey],
+                                currentCrop,
+                                contentRotation.overrides[currentSheet] ?? contentRotation.global ?? 0,
+                                marginSetting === 'off' ? 1.0 : marginSetting === 'low' ? 0.97 : 0.92,
+                                contentScale.overrides[currentSheet] ?? contentScale.global,
+                                contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global,
+                                contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global
+                            );
+                            updateSetting(setContentCrop, sourceCrop, currentSheet);
+                          } catch (e) {
+                            console.error(e);
+                          }
+                        }
+                        setIsCropMode(false);
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors shadow-sm"
+                    >
+                      Apply Crop
+                    </button>
+                  </div>
+                )}
+              </div>
+
+
+              <div className="space-y-2">
+                <div className="flex justify-between items-center">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    Rotation:
+                  </label>
+                  {/* Current angle label + reset */}
+                  <button
+                    onClick={() => updateSetting(setContentRotation, 0, currentSheet)}
+                    className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-semibold"
+                    title="Reset to 0°"
+                  >
+                    {contentRotation.overrides[currentSheet] ?? contentRotation.global}°
+                  </button>
+                </div>
+
+                {/* 4-preset orientation picker — every angle is one click away */}
+                <div className="grid grid-cols-4 gap-1">
+                  {([0, 90, 180, 270] as const).map((angle) => {
+                    const isActive = (contentRotation.overrides[currentSheet] ?? contentRotation.global) === angle;
+                    // Small page icon rotated to preview each orientation
+                    const labels: Record<number, string> = {
+                      0: '0°',
+                      90: '90°',
+                      180: '180°',
+                      270: '270°',
+                    };
+                    return (
+                      <button
+                        key={angle}
+                        onClick={() => updateSetting(setContentRotation, angle, currentSheet)}
+                        title={`Rotate ${angle}°`}
+                        className={`flex flex-col items-center justify-center gap-0.5 py-2 rounded-lg border text-[10px] font-semibold transition-all ${
+                          isActive
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-md'
+                            : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                        }`}
+                      >
+                        {/* Mini page icon rotated to show orientation */}
+                        <div
+                          className="relative w-4 h-5 flex-shrink-0"
+                          style={{ transform: `rotate(${angle}deg)`, transition: 'transform 0.2s' }}
+                        >
+                          <div className={`absolute inset-0 rounded-sm border-2 ${isActive ? 'border-white/70' : 'border-gray-400 dark:border-gray-500'}`} />
+                          {/* A small "line" to show top of page */}
+                          <div className={`absolute top-[3px] left-[2px] right-[2px] h-[1.5px] rounded-full ${isActive ? 'bg-white/70' : 'bg-gray-400 dark:border-gray-500'}`} />
+                        </div>
+                        <span>{labels[angle]}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Fine-control incremental arrows */}
+                <div className="flex gap-1 mt-1">
+                  <button
+                    onClick={() => updateSetting(setContentRotation, (prev: number) => (prev - 90 + 360) % 360, currentSheet)}
+                    className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors text-gray-600 dark:text-gray-400"
+                    title="Rotate 90° counterclockwise"
+                  >
+                    <RotateCcw size={13} />
+                    −90°
+                  </button>
+                  <button
+                    onClick={() => updateSetting(setContentRotation, (prev: number) => (prev + 90) % 360, currentSheet)}
+                    className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors text-gray-600 dark:text-gray-400"
+                    title="Rotate 90° clockwise"
+                  >
+                    <RotateCw size={13} />
+                    +90°
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* Copies */}

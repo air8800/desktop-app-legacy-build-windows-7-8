@@ -42,7 +42,7 @@ function getPaperSize(size) {
 /**
  * Calculate transformation matrix for rotation/scale/centering
  */
-function calculateTransformMatrix(rotation, scale, crop, origW, origH, pageW, pageH, pageX = 0, pageY = 0) {
+function calculateTransformMatrix(rotation, scale, crop, origW, origH, pageW, pageH, pageX = 0, pageY = 0, offsetX = 0, offsetY = 0) {
     // 1. Center of content (User Crop or Full Image)
     let cx = origW / 2;
     let cy = origH / 2;
@@ -84,8 +84,9 @@ function calculateTransformMatrix(rotation, scale, crop, origW, origH, pageW, pa
     const tx = pageX + pageW / 2;
     const ty = pageY + pageH / 2;
 
-    const e = tx - (a * cx + c * cy);
-    const f = ty - (b * cx + d * cy);
+    // Apply offset (note: PDF Y axis is bottom-up, so we invert offsetY if we want screen-space drag behavior, or if the UI sends Y as down-positive, we subtract. UI offset Y means "move content down" which means subtract in PDF Y.)
+    const e = tx - (a * cx + c * cy) + offsetX;
+    const f = ty - (b * cx + d * cy) - offsetY;
 
     const fmt = (n) => Number(n.toFixed(4));
     return [fmt(a), fmt(b), fmt(c), fmt(d), fmt(e), fmt(f)];
@@ -105,15 +106,17 @@ function applyPageTransforms(page, recipePage, doc) {
 
     const rotation = transforms.rotation || 0;
     const scale = (transforms.scale || 100) / 100;
+    const offsetX = transforms.offsetX || 0;
+    const offsetY = transforms.offsetY || 0;
     const crop = transforms.crop;
 
     console.log(`📄 Applying Transforms (In-Place) to Page ${recipePage.pageNumber}:`, {
-        rotation, scale, crop
+        rotation, scale, offsetX, offsetY, crop
     });
 
     // Calculate Matrix
     // We pass origW/H as pageW/H because we are transforming WITHIN the original page boundaries.
-    const matrix = calculateTransformMatrix(rotation, scale, crop, origW, origH, origW, origH, pageX, pageY);
+    const matrix = calculateTransformMatrix(rotation, scale, crop, origW, origH, origW, origH, pageX, pageY, offsetX, offsetY);
 
     const ops = [];
 
@@ -175,6 +178,69 @@ async function processPdfWithRecipe(pdfBytes, recipe) {
                     const page = doc.getPage(idx);
                     applyPageTransforms(page, recipePage, doc);
                 }
+            }
+        }
+
+        // Apply transformations if there are any settings (global or overrides)
+        const checkTransform = (setting, defaultValue) => {
+            if (!setting) return false;
+            if (typeof setting === 'object' && 'global' in setting) {
+                if (setting.global !== defaultValue) return true;
+                if (setting.overrides && Object.keys(setting.overrides).length > 0) return true;
+                return false;
+            }
+            return setting !== defaultValue;
+        };
+
+        const hasTransformations = recipe && (
+            checkTransform(recipe.contentScale, 1.0) ||
+            checkTransform(recipe.contentRotation, 0) ||
+            checkTransform(recipe.contentOffsetX, 0) ||
+            checkTransform(recipe.contentOffsetY, 0) ||
+            checkTransform(recipe.contentCrop, null)
+        );
+
+        if (hasTransformations) {
+            console.log('🔄 Applying recipe transformations');
+
+            const currentPages = doc.getPages();
+            for (let i = 0; i < currentPages.length; i++) {
+                const pageNum = i + 1;
+                const page = currentPages[i];
+                
+                const getPageSetting = (setting, defaultValue) => {
+                    if (!setting) return defaultValue;
+                    if (typeof setting === 'object' && 'global' in setting) {
+                        return setting.overrides && setting.overrides[pageNum] !== undefined 
+                            ? setting.overrides[pageNum] 
+                            : setting.global;
+                    }
+                    return setting;
+                };
+
+                const recipePage = {
+                    pageNumber: pageNum,
+                    transforms: {
+                        rotation: getPageSetting(recipe.contentRotation, 0),
+                        scale: getPageSetting(recipe.contentScale, 1.0) * 100,
+                        offsetX: getPageSetting(recipe.contentOffsetX, 0),
+                        offsetY: getPageSetting(recipe.contentOffsetY, 0),
+                        crop: getPageSetting(recipe.contentCrop, null)
+                    }
+                };
+                applyPageTransforms(page, recipePage, doc);
+            }
+        }
+
+        // Remove excluded pages (must remove from highest index to lowest)
+        if (recipe && recipe.excludedPages && Array.isArray(recipe.excludedPages)) {
+            const pagesToRemove = recipe.excludedPages
+                .map(p => p - 1)
+                .filter(p => p >= 0 && p < pageCount)
+                .sort((a, b) => b - a); // descending order
+                
+            for (const idx of pagesToRemove) {
+                doc.removePage(idx);
             }
         }
 

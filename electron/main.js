@@ -104,6 +104,9 @@ let downloadManager;
 try { downloadManager = require('./downloadManager'); console.log('✅ downloadManager loaded'); }
 catch (e) { console.error('❌ downloadManager failed:', e.message); }
 
+const WhatsAppBot = require('./whatsappBot');
+let whatsappBot = null;
+
 console.log('📦 All modules loaded, initializing app...');
 
 const execPromise = util.promisify(exec);
@@ -202,6 +205,28 @@ const { openOAuthSignInWindow, closeOAuthWindow } = require('./oauthWindow');
 // Initialize the store for persistent data
 const store = new Store();
 
+// WhatsApp IPC Handler
+ipcMain.handle('send-whatsapp-message', async (_event, senderJid, message) => {
+  try {
+    if (whatsappBot && whatsappBot.sock) {
+      await whatsappBot.sock.sendMessage(senderJid, { text: message });
+      return { success: true };
+    }
+    return { success: false, error: 'WhatsApp bot not connected' };
+  } catch (error) {
+    console.error('Error sending WhatsApp message:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('whatsapp-set-shop-config', async (_event, config) => {
+  if (whatsappBot) {
+    whatsappBot.shopConfig = config;
+    return { success: true };
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
 // Auth session IPC handlers
 ipcMain.handle('auth-get-session', async () => {
   try {
@@ -276,6 +301,57 @@ ipcMain.handle('stop-oauth-redirect', async () => {
   stopOAuthCallbackServer();
   closeOAuthWindow();
   return { success: true };
+});
+
+// WhatsApp Bot IPC handlers
+ipcMain.handle('whatsapp-connect', async () => {
+  if (whatsappBot) {
+      await whatsappBot.connect();
+  }
+  return { success: true };
+});
+
+ipcMain.handle('whatsapp-disconnect', async () => {
+  if (whatsappBot) {
+      await whatsappBot.disconnect();
+  }
+  return { success: true };
+});
+
+ipcMain.handle('whatsapp-status', async () => {
+  if (whatsappBot) {
+      return { success: true, status: whatsappBot.getStatus() };
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
+ipcMain.handle('whatsapp-get-jobs', async () => {
+  if (whatsappBot) {
+      return { success: true, jobs: whatsappBot.getJobs() };
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
+ipcMain.handle('whatsapp-clear-jobs', async () => {
+  if (whatsappBot) {
+      whatsappBot.clearJobs();
+      return { success: true };
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
+ipcMain.handle('read-local-file', async (event, filePath) => {
+  try {
+    const fs = require('fs');
+    if (!fs.existsSync(filePath)) {
+      return { success: false, error: 'File not found' };
+    }
+    const buffer = fs.readFileSync(filePath);
+    // Convert to base64 so it can be easily transported over IPC
+    return { success: true, data: buffer.toString('base64') };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
 });
 
 ipcMain.handle('open-oauth-sign-in', async (_event, startUrl) => {
@@ -390,6 +466,9 @@ function createWindow() {
   });
 
   mainWindow.loadURL(startUrl);
+  mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
+      console.log('[RENDERER]', message);
+  });
 
   configurePopupWindowHandlers(mainWindow);
   hardenBrowserWindow(mainWindow, {
@@ -499,8 +578,39 @@ app.whenReady().then(() => {
 
   console.log('✅ [PROTOCOL] local-pdf:// protocol registered');
 
+  whatsappBot = new WhatsAppBot(app.getPath('userData'), (eventName, data) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(eventName, data);
+    }
+  });
+
   createWindow();
 
+  ipcMain.handle('get-pdf-page-count', async (event, filePath) => {
+      try {
+          const fs = require('fs');
+          const { PDFDocument } = require('pdf-lib');
+          const buffer = fs.readFileSync(filePath);
+          const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+          return pdfDoc.getPageCount();
+      } catch (e) {
+          console.error('Error counting PDF pages', e);
+          return 1;
+      }
+  });
+
+  ipcMain.handle('send-wa-message', async (event, jid, text) => {
+      try {
+          if (typeof whatsappBot !== "undefined" && whatsappBot && whatsappBot.sock) {
+              await whatsappBot.sendMessageWithTyping(jid, { text });
+              return true;
+          }
+          return false;
+      } catch (e) {
+          console.error('Error sending WA message via IPC', e);
+          return false;
+      }
+  });
   // ============================================================
   // AUTO-UPDATER — Full IPC-driven (sends events to renderer UI)
   // ============================================================
@@ -511,7 +621,7 @@ app.whenReady().then(() => {
       }
     };
 
-    // Use native autoUpdater pointed DIRECTLY to GitHub releases (bypasses broken proxies)
+    // Start Auto-Updater if packaged DIRECTLY to GitHub releases (bypasses broken proxies)
     const feed = 'https://github.com/air8800/desktop-app-legacy-build-windows-7-8/releases/latest/download';
     autoUpdater.setFeedURL({ url: feed });
 
@@ -1279,6 +1389,9 @@ ipcMain.handle('mark-job-printed', async (event, jobId) => {
     if (downloadManager) {
       downloadManager.markAsPrinted(jobId);
     }
+    if (whatsappBot) {
+      whatsappBot.markJobPrinted(jobId);
+    }
     return { success: true, jobId };
   } catch (error) {
     console.error('Error marking job as printed:', error);
@@ -1388,6 +1501,19 @@ ipcMain.handle('read-local-pdf', async (event, filePath) => {
   } catch (error) {
     console.error('❌ [MAIN] Failed to read local PDF:', error);
     return { success: false, error: error.message };
+  }
+});
+
+// ============================================================================
+// SYSTEM UTILITIES
+// ============================================================================
+ipcMain.handle('open-path', async (event, filePath) => {
+  try {
+    const { shell } = require('electron');
+    return await shell.openPath(filePath);
+  } catch (error) {
+    console.error('Error opening path:', error);
+    return error.message;
   }
 });
 

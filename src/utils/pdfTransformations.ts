@@ -1,55 +1,60 @@
 import { getCachedPdfDocument } from './pdfUtils';
+import { PageSetting } from '../types';
 
 // Paper size dimensions in points (1 point = 1/72 inch)
 export const PAPER_SIZES = {
-  A3: { width: 842, height: 1191, label: 'A3 (297 × 420 mm)' },
-  A4: { width: 595, height: 842, label: 'A4 (210 × 297 mm)' },
-  A5: { width: 420, height: 595, label: 'A5 (148 × 210 mm)' },
-  Letter: { width: 612, height: 792, label: 'Letter (8.5 × 11 inches)' },
-  Legal: { width: 612, height: 1008, label: 'Legal (8.5 × 14 inches)' },
-  Executive: { width: 522, height: 756, label: 'Executive (7.25 × 10.5 inches)' }
+  A3: { width: 842, height: 1191, label: 'A3 (297 Ã— 420 mm)' },
+  A4: { width: 595, height: 842, label: 'A4 (210 Ã— 297 mm)' },
+  A5: { width: 420, height: 595, label: 'A5 (148 Ã— 210 mm)' },
+  Letter: { width: 612, height: 792, label: 'Letter (8.5 Ã— 11 inches)' },
+  Legal: { width: 612, height: 1008, label: 'Legal (8.5 Ã— 14 inches)' },
+  Executive: { width: 522, height: 756, label: 'Executive (7.25 Ã— 10.5 inches)' }
 } as const;
 
 export type PaperSizeKey = keyof typeof PAPER_SIZES;
 
 /**
- * Calculate total number of sheets for N-up printing
+ * Get the list of pages that are actually active (not excluded)
  */
-export const calculateTotalSheets = (totalPages: number, nupPages: number): number => {
-  if (nupPages <= 1) return totalPages;
-  return Math.ceil(totalPages / nupPages);
+export const getEffectivePages = (totalPages: number, excludedPages: number[] = []): number[] => {
+  const excludedSet = new Set(excludedPages);
+  return Array.from({ length: totalPages }, (_, i) => i + 1).filter(p => !excludedSet.has(p));
 };
 
 /**
- * Get the starting page number for a given sheet
+ * Calculate total number of sheets for N-up printing
  */
-export const getSheetStartPage = (sheetNumber: number, nupPages: number): number => {
-  return (sheetNumber - 1) * nupPages + 1;
+export const calculateTotalSheets = (totalPages: number, nupPages: number, excludedPages: number[] = []): number => {
+  const activeCount = totalPages - excludedPages.length;
+  if (nupPages <= 1) return activeCount;
+  return Math.ceil(activeCount / nupPages);
 };
 
 /**
  * Get all page numbers that should appear on a given sheet
  */
-export const getSheetPages = (sheetNumber: number, nupPages: number, totalPages: number): number[] => {
-  const startPage = getSheetStartPage(sheetNumber, nupPages);
-  const pages: number[] = [];
+export const getSheetPages = (sheetNumber: number, nupPages: number, totalPages: number, excludedPages: number[] = []): number[] => {
+  const effectivePages = getEffectivePages(totalPages, excludedPages);
+  const startIndex = (sheetNumber - 1) * nupPages;
+  return effectivePages.slice(startIndex, Math.min(startIndex + nupPages, effectivePages.length));
+};
 
-  for (let i = 0; i < nupPages; i++) {
-    const pageNum = startPage + i;
-    if (pageNum <= totalPages) {
-      pages.push(pageNum);
-    }
-  }
-
-  return pages;
+/**
+ * Get the starting page number for a given sheet
+ */
+export const getSheetStartPage = (sheetNumber: number, nupPages: number, totalPages: number, excludedPages: number[] = []): number => {
+  const pages = getSheetPages(sheetNumber, nupPages, totalPages, excludedPages);
+  return pages.length > 0 ? pages[0] : 1;
 };
 
 /**
  * Get which sheet contains a given page number
  */
-export const getSheetFromPage = (pageNumber: number, nupPages: number): number => {
-  if (nupPages <= 1) return pageNumber;
-  return Math.ceil(pageNumber / nupPages);
+export const getSheetFromPage = (pageNumber: number, nupPages: number, totalPages: number, excludedPages: number[] = []): number => {
+  const effectivePages = getEffectivePages(totalPages, excludedPages);
+  const index = effectivePages.indexOf(pageNumber);
+  if (index === -1) return 1;
+  return Math.floor(index / nupPages) + 1;
 };
 
 /**
@@ -152,7 +157,7 @@ export const renderHighQualityPdfPage = async (
   preventStyleResize: boolean = false
 ): Promise<void> => {
   try {
-    console.log('🖼️ Rendering single page:', { pageNumber, scale });
+    console.log('ðŸ–¼ï¸ Rendering single page:', { pageNumber, scale });
 
     const pdfDocument = await getCachedPdfDocument(fileUrl);
 
@@ -200,7 +205,7 @@ export const renderHighQualityPdfPage = async (
 
     await page.render(renderContext).promise;
 
-    console.log('✨ High-quality PDF page rendered:', {
+    console.log('âœ¨ High-quality PDF page rendered:', {
       pageNumber,
       scale: scale.toFixed(2),
       dpr: devicePixelRatio,
@@ -225,10 +230,17 @@ export const renderNupPreview = async (
   orientation: 'portrait' | 'landscape',
   scale: number = 1.0,
   totalPdfPages: number,
-  preventStyleResize: boolean = false
+  preventStyleResize: boolean = false,
+  marginFactor: number = 0.95,
+  contentScale?: PageSetting<number>,
+  contentRotation?: PageSetting<number>,
+  contentOffsetX?: PageSetting<number>,
+  contentOffsetY?: PageSetting<number>,
+  excludedPages: number[] = [],
+  contentCrop?: PageSetting<{ x: number, y: number, width: number, height: number } | null>
 ): Promise<void> => {
   try {
-    console.log('🔧 Starting N-up render:', { sheetNumber, nupPages, orientation, paperSize });
+    console.log('ðŸ”§ Starting N-up render:', { sheetNumber, nupPages, orientation, paperSize });
 
     const layout = calculateNupLayout(paperSize, nupPages, orientation);
     const context = canvas.getContext('2d');
@@ -264,13 +276,13 @@ export const renderNupPreview = async (
     context.strokeRect(0, 0, canvas.width, canvas.height);
 
     // Load PDF document
-    console.log('📄 Loading PDF document...');
+    console.log('ðŸ“„ Loading PDF document...');
     const pdfDocument = await getCachedPdfDocument(fileUrl);
-    console.log(`📚 PDF loaded: ${totalPdfPages} pages total`);
+    console.log(`ðŸ“š PDF loaded: ${totalPdfPages} pages total`);
 
-    // Get the pages that should appear on this sheet
-    const pagesToRender = getSheetPages(sheetNumber, nupPages, totalPdfPages);
-    console.log(`🎯 Rendering sheet ${sheetNumber} with pages:`, pagesToRender);
+    // Get the pages that should appear on this sheet, respecting exclusions
+    const pagesToRender = getSheetPages(sheetNumber, nupPages, totalPdfPages, excludedPages);
+    console.log(`ðŸŽ¯ Rendering sheet ${sheetNumber} with pages:`, pagesToRender);
 
     // Render each page in the N-up grid
     let pageIndex = 0;
@@ -279,14 +291,14 @@ export const renderNupPreview = async (
       for (let col = 0; col < layout.columns; col++) {
         // Stop if we've rendered all pages for this sheet
         if (pageIndex >= pagesToRender.length) {
-          console.log(`✋ Stopping at page index ${pageIndex} - all sheet pages rendered`);
+          console.log(`âœ‹ Stopping at page index ${pageIndex} - all sheet pages rendered`);
           break outerLoop;
         }
 
         const currentPage = pagesToRender[pageIndex];
 
         try {
-          console.log(`🎨 Rendering page ${currentPage} at position [${row}, ${col}]`);
+          console.log(`ðŸŽ¨ Rendering page ${currentPage} at position [${row}, ${col}]`);
 
           // Calculate position for this cell
           const x = (layout.margin + col * (layout.cellWidth + layout.gap)) * displayScale;
@@ -295,13 +307,49 @@ export const renderNupPreview = async (
           // Get the page
           const page = await pdfDocument.getPage(currentPage);
 
-          // Calculate scale to fit in cell while maintaining aspect ratio
-          const pageViewport = page.getViewport({ scale: 1.0 });
-          const scaleX = (layout.cellWidth * displayScale) / pageViewport.width;
-          const scaleY = (layout.cellHeight * displayScale) / pageViewport.height;
-          const pageScale = Math.min(scaleX, scaleY) * 0.95; // 95% to leave small margin
+          // Extract page-specific settings or fallback to globals
+          const pScale = contentScale?.overrides?.[currentPage] ?? contentScale?.global ?? 1.0;
+          const pRotation = contentRotation?.overrides?.[currentPage] ?? contentRotation?.global ?? 0;
+          const pOffsetX = contentOffsetX?.overrides?.[currentPage] ?? contentOffsetX?.global ?? 0;
+          const pOffsetY = contentOffsetY?.overrides?.[currentPage] ?? contentOffsetY?.global ?? 0;
+          const pCrop = contentCrop?.overrides?.[currentPage] ?? contentCrop?.global ?? null;
 
-          const scaledViewport = page.getViewport({ scale: pageScale });
+          // Calculate scale to fit in cell while maintaining aspect ratio
+          const absoluteRotation = (page.rotate + pRotation) % 360;
+          const baseViewport = page.getViewport({ scale: 1.0, rotation: absoluteRotation });
+          
+          let effectiveW = baseViewport.width;
+          let effectiveH = baseViewport.height;
+          let pdfCrop = null;
+
+          if (pCrop) {
+            let cx = pCrop.x, cy = pCrop.y, cw = pCrop.width, ch = pCrop.height;
+            
+            if (absoluteRotation === 90) {
+              cx = 1 - pCrop.y - pCrop.height;
+              cy = pCrop.x;
+              cw = pCrop.height;
+              ch = pCrop.width;
+            } else if (absoluteRotation === 180) {
+              cx = 1 - pCrop.x - pCrop.width;
+              cy = 1 - pCrop.y - pCrop.height;
+            } else if (absoluteRotation === 270) {
+              cx = pCrop.y;
+              cy = 1 - pCrop.x - pCrop.width;
+              cw = pCrop.height;
+              ch = pCrop.width;
+            }
+
+            pdfCrop = { x: cx, y: cy, w: cw, h: ch };
+            effectiveW = cw * baseViewport.width;
+            effectiveH = ch * baseViewport.height;
+          }
+
+          const scaleX = (layout.cellWidth * displayScale) / effectiveW;
+          const scaleY = (layout.cellHeight * displayScale) / effectiveH;
+          const pageScale = Math.min(scaleX, scaleY) * marginFactor * pScale;
+
+          const scaledViewport = page.getViewport({ scale: pageScale, rotation: absoluteRotation });
 
           // Create temporary canvas for this page
           const tempCanvas = document.createElement('canvas');
@@ -310,7 +358,7 @@ export const renderNupPreview = async (
 
           const tempContext = tempCanvas.getContext('2d');
           if (!tempContext) {
-            console.warn(`⚠️ Could not get context for page ${currentPage}`);
+            console.warn(`âš ï¸ Could not get context for page ${currentPage}`);
             pageIndex++;
             continue;
           }
@@ -329,15 +377,32 @@ export const renderNupPreview = async (
             annotationMode: 0
           }).promise;
 
+          let sourceX = 0;
+          let sourceY = 0;
+          let sourceW = tempCanvas.width;
+          let sourceH = tempCanvas.height;
+
+          if (pdfCrop) {
+            sourceX = pdfCrop.x * tempCanvas.width;
+            sourceY = pdfCrop.y * tempCanvas.height;
+            sourceW = pdfCrop.w * tempCanvas.width;
+            sourceH = pdfCrop.h * tempCanvas.height;
+          }
+
           // Calculate centered position in cell
-          const offsetX = x + ((layout.cellWidth * displayScale - scaledViewport.width) / 2);
-          const offsetY = y + ((layout.cellHeight * displayScale - scaledViewport.height) / 2);
+          const drawW = effectiveW * pageScale;
+          const drawH = effectiveH * pageScale;
+          const offsetX = x + ((layout.cellWidth * displayScale - drawW) / 2);
+          const offsetY = y + ((layout.cellHeight * displayScale - drawH) / 2);
+
+          const finalOffsetX = offsetX + (pOffsetX * displayScale);
+          const finalOffsetY = offsetY + (pOffsetY * displayScale);
 
           // Draw the rendered page onto main canvas
           context.save();
           context.imageSmoothingEnabled = true;
           context.imageSmoothingQuality = 'high';
-          context.drawImage(tempCanvas, offsetX, offsetY);
+          context.drawImage(tempCanvas, sourceX, sourceY, sourceW, sourceH, finalOffsetX, finalOffsetY, drawW, drawH);
           context.restore();
 
           // Draw cell border
@@ -347,18 +412,18 @@ export const renderNupPreview = async (
           context.strokeRect(x, y, layout.cellWidth * displayScale, layout.cellHeight * displayScale);
           context.restore();
 
-          console.log(`✅ Page ${currentPage} rendered successfully`);
+          console.log(`âœ… Page ${currentPage} rendered successfully`);
 
           pageIndex++;
         } catch (pageError) {
-          console.error(`❌ Error rendering page ${currentPage}:`, pageError);
+          console.error(`âŒ Error rendering page ${currentPage}:`, pageError);
           pageIndex++;
           continue;
         }
       }
     }
 
-    console.log('✨ N-up layout rendered:', {
+    console.log('âœ¨ N-up layout rendered:', {
       nupPages,
       orientation,
       paperSize,
@@ -460,7 +525,12 @@ export const renderSinglePageOnPaper = async (
   scale: number = 1.0,
   devicePixelRatio: number = window.devicePixelRatio || 1,
   preventStyleResize: boolean = false,
-  marginFactor: number = 0.92
+  marginFactor: number = 0.92,
+  contentScale: PageSetting<number>,
+  contentRotation: PageSetting<number>,
+  contentOffsetX: PageSetting<number>,
+  contentOffsetY: PageSetting<number>,
+  contentCrop?: PageSetting<{ x: number, y: number, width: number, height: number } | null>
 ): Promise<void> => {
   try {
     const paper = PAPER_SIZES[paperSize];
@@ -471,50 +541,61 @@ export const renderSinglePageOnPaper = async (
       throw new Error(`Invalid page number ${pageNumber}. Document has ${pdfDocument.numPages} pages.`);
     }
 
+    const pScale = contentScale?.overrides?.[pageNumber] ?? contentScale?.global ?? 1.0;
+    const pRotation = contentRotation?.overrides?.[pageNumber] ?? contentRotation?.global ?? 0;
+    const pOffsetX = contentOffsetX?.overrides?.[pageNumber] ?? contentOffsetX?.global ?? 0;
+    const pOffsetY = contentOffsetY?.overrides?.[pageNumber] ?? contentOffsetY?.global ?? 0;
+    const pCrop = contentCrop?.overrides?.[pageNumber] ?? contentCrop?.global ?? null;
+
     const page = await pdfDocument.getPage(pageNumber);
-    const baseViewport = page.getViewport({ scale: 1.0 });
+    const absoluteRotation = (page.rotate + pRotation) % 360;
+    const baseViewport = page.getViewport({ scale: 1.0, rotation: absoluteRotation });
 
-    // Determine effective content dimensions
-    let contentW = baseViewport.width;
-    let contentH = baseViewport.height;
+    // Determine effective content dimensions at absoluteRotation
+    const contentW = baseViewport.width;
+    const contentH = baseViewport.height;
 
-    const contentIsLandscape = contentW > contentH;
-    const paperIsPortrait = paper.width < paper.height;
-
-    // Decide if we should auto-rotate content for optimal space usage
-    // If content is landscape and paper is portrait, rotating 90° uses more paper area
-    let shouldAutoRotate = false;
-    if (contentIsLandscape && paperIsPortrait) {
-      // Check if rotating gives better area usage
-      const fitScaleNormal = Math.min(paper.width / contentW, paper.height / contentH);
-      const fitScaleRotated = Math.min(paper.width / contentH, paper.height / contentW);
-      shouldAutoRotate = fitScaleRotated > fitScaleNormal;
-    } else if (!contentIsLandscape && !paperIsPortrait) {
-      // Portrait content on landscape paper
-      const fitScaleNormal = Math.min(paper.width / contentW, paper.height / contentH);
-      const fitScaleRotated = Math.min(paper.width / contentH, paper.height / contentW);
-      shouldAutoRotate = fitScaleRotated > fitScaleNormal;
-    }
-
-    // After potential rotation, determine the effective content dimensions for fitting
     let effectiveW = contentW;
     let effectiveH = contentH;
-    if (shouldAutoRotate) {
-      [effectiveW, effectiveH] = [effectiveH, effectiveW];
+    let pdfCrop = null;
+    
+    if (pCrop) {
+      // pCrop is now sourceCrop (relative to unrotated, unscaled original page).
+      // We map it to pdfCrop (relative to the absoluteRotation rotated page).
+      let cx = pCrop.x, cy = pCrop.y, cw = pCrop.width, ch = pCrop.height;
+      
+      if (absoluteRotation === 90) {
+        cx = 1 - pCrop.y - pCrop.height;
+        cy = pCrop.x;
+        cw = pCrop.height;
+        ch = pCrop.width;
+      } else if (absoluteRotation === 180) {
+        cx = 1 - pCrop.x - pCrop.width;
+        cy = 1 - pCrop.y - pCrop.height;
+      } else if (absoluteRotation === 270) {
+        cx = pCrop.y;
+        cy = 1 - pCrop.x - pCrop.width;
+        cw = pCrop.height;
+        ch = pCrop.width;
+      }
+
+      pdfCrop = { x: cx, y: cy, w: cw, h: ch };
+      effectiveW = cw * contentW;
+      effectiveH = ch * contentH;
     }
 
-    // Calculate fit-to-page scale (allow both up and down scaling)
-    // marginFactor controls how much of the paper area is used (1.0 = edge-to-edge, 0.92 = 4% margin each side)
+    // Scale content to fit within the paper canvas, maintaining aspect ratio.
     const fitScaleX = (paper.width * marginFactor) / effectiveW;
     const fitScaleY = (paper.height * marginFactor) / effectiveH;
-    const fitScale = Math.min(fitScaleX, fitScaleY);
+    const fitScale = Math.min(fitScaleX, fitScaleY) * pScale;
 
-    console.log('📄 renderSinglePageOnPaper:', {
+    console.log('ðŸ“„ renderSinglePageOnPaper:', {
       pageNumber,
       paperSize,
+      pageRotate: page.rotate,
+      absoluteRotation,
       paperDims: `${paper.width}x${paper.height}`,
       contentDims: `${contentW.toFixed(0)}x${contentH.toFixed(0)}`,
-      shouldAutoRotate,
       fitScale: fitScale.toFixed(3),
       viewScale: scale.toFixed(3)
     });
@@ -544,19 +625,12 @@ export const renderSinglePageOnPaper = async (
     ctx.lineWidth = 1 * displayScale;
     ctx.strokeRect(0.5, 0.5, canvas.width - 1, canvas.height - 1);
 
-    // Render the PDF page to a temp canvas at the fit scale
-    const pdfRenderScale = fitScale * qualityMultiplier;
-    let renderViewport;
-    if (shouldAutoRotate) {
-      // Rotate the viewport 90° for auto-rotation
-      renderViewport = page.getViewport({ scale: fitScale * qualityMultiplier, rotation: 90 });
-    } else {
-      renderViewport = page.getViewport({ scale: fitScale * qualityMultiplier });
-    }
+    // Render the PDF page
+    const finalViewport = page.getViewport({ scale: fitScale * qualityMultiplier, rotation: absoluteRotation });
 
     const tempCanvas = document.createElement('canvas');
-    tempCanvas.width = renderViewport.width;
-    tempCanvas.height = renderViewport.height;
+    tempCanvas.width = finalViewport.width;
+    tempCanvas.height = finalViewport.height;
 
     const tempCtx = tempCanvas.getContext('2d');
     if (!tempCtx) throw new Error('Could not get temp canvas context');
@@ -566,26 +640,12 @@ export const renderSinglePageOnPaper = async (
 
     await page.render({
       canvasContext: tempCtx,
-      viewport: renderViewport,
+      viewport: finalViewport,
       intent: 'display',
       annotationMode: 0
     }).promise;
 
-    // Center the rendered content on the paper canvas
-    // The content was rendered at fitScale (which includes the margin factor)
-    // We need to draw it on the paper canvas at the correct proportional size
-
-    // The rendered content dimensions in paper-space (points) are:
-    //   scaledContentW = effectiveW * fitScale  (in points, with margin applied)
-    //   scaledContentH = effectiveH * fitScale  (in points, with margin applied)
-    // On the canvas, these become:
-    //   drawW = scaledContentW * displayScale = effectiveW * fitScale * displayScale
-    //   drawH = scaledContentH * displayScale = effectiveH * fitScale * displayScale
-    // But tempCanvas was rendered at fitScale * qualityMultiplier, so we scale it to displayScale:
-    //   drawW = tempCanvas.width * (displayScale / pdfRenderScale)
-    //     BUT this equals effectiveW * scale * qualityMultiplier which CANCELS the margin
-    // FIX: Draw at the correct size that preserves the fitScale margin
-    const scaledContentW = effectiveW * fitScale; // content size in paper points (with margin)
+    const scaledContentW = effectiveW * fitScale; 
     const scaledContentH = effectiveH * fitScale;
     const drawW = scaledContentW * displayScale;
     const drawH = scaledContentH * displayScale;
@@ -593,22 +653,36 @@ export const renderSinglePageOnPaper = async (
     const offsetX = (canvas.width - drawW) / 2;
     const offsetY = (canvas.height - drawH) / 2;
 
+    const finalOffsetX = offsetX + (pOffsetX * displayScale);
+    const finalOffsetY = offsetY + (pOffsetY * displayScale);
+    
+    let sourceX = 0;
+    let sourceY = 0;
+    let sourceW = tempCanvas.width;
+    let sourceH = tempCanvas.height;
+    
+    if (pdfCrop) {
+      sourceX = pdfCrop.x * tempCanvas.width;
+      sourceY = pdfCrop.y * tempCanvas.height;
+      sourceW = pdfCrop.w * tempCanvas.width;
+      sourceH = pdfCrop.h * tempCanvas.height;
+    }
+
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(
       tempCanvas,
-      0, 0, tempCanvas.width, tempCanvas.height,
-      offsetX, offsetY,
+      sourceX, sourceY, sourceW, sourceH,
+      finalOffsetX, finalOffsetY,
       drawW, drawH
     );
 
-    console.log('✨ Paper preview rendered:', {
+    console.log('âœ¨ Paper preview rendered:', {
       pageNumber,
       paperSize,
       canvasSize: `${canvas.width}x${canvas.height}`,
-      contentOnPaper: `${Math.round(tempCanvas.width * (displayScale / pdfRenderScale))}x${Math.round(tempCanvas.height * (displayScale / pdfRenderScale))}`,
-      offset: `${Math.round(offsetX)},${Math.round(offsetY)}`,
-      autoRotated: shouldAutoRotate
+      contentOnPaper: `${Math.round(drawW)}x${Math.round(drawH)}`,
+      offset: `${Math.round(offsetX)},${Math.round(offsetY)}`
     });
 
   } catch (error) {
@@ -679,3 +753,108 @@ export const drawSettingsIndicators = (
 
   context.restore();
 };
+
+export async function mapPaperCropToSourceCrop(
+  fileUrl: string, pageNumber: number, paper: { width: number, height: number },
+  pCrop: { x: number, y: number, width: number, height: number },
+  pRotation: number, marginFactor: number,
+  pScale: number = 1.0, pOffsetX: number = 0, pOffsetY: number = 0
+) {
+  const pdfDocument = await getCachedPdfDocument(fileUrl);
+  const page = await pdfDocument.getPage(pageNumber);
+  
+  const absoluteRotation = (page.rotate + pRotation) % 360;
+  const baseViewport = page.getViewport({ scale: 1.0, rotation: absoluteRotation });
+  const contentW = baseViewport.width;
+  const contentH = baseViewport.height;
+
+  const fitScaleX = (paper.width * marginFactor) / contentW;
+  const fitScaleY = (paper.height * marginFactor) / contentH;
+  const fitScale = Math.min(fitScaleX, fitScaleY) * pScale;
+  
+  const drawW = contentW * fitScale;
+  const drawH = contentH * fitScale;
+  const offsetX = (paper.width - drawW) / 2 + pOffsetX;
+  const offsetY = (paper.height - drawH) / 2 + pOffsetY;
+
+  const boxX = pCrop.x * paper.width;
+  const boxY = pCrop.y * paper.height;
+  const boxW = pCrop.width * paper.width;
+  const boxH = pCrop.height * paper.height;
+
+  let cx = (boxX - offsetX) / drawW;
+  let cy = (boxY - offsetY) / drawH;
+  let cw = boxW / drawW;
+  let ch = boxH / drawH;
+
+  if (cx < 0) { cw += cx; cx = 0; }
+  if (cy < 0) { ch += cy; cy = 0; }
+  if (cx + cw > 1) { cw = 1 - cx; }
+  if (cy + ch > 1) { ch = 1 - cy; }
+  cw = Math.max(0.01, cw);
+  ch = Math.max(0.01, ch);
+
+  let sx = cx, sy = cy, sw = cw, sh = ch;
+  if (absoluteRotation === 90) {
+    sx = cy;
+    sy = 1 - cx - cw;
+    sw = ch;
+    sh = cw;
+  } else if (absoluteRotation === 180) {
+    sx = 1 - cx - cw;
+    sy = 1 - cy - ch;
+  } else if (absoluteRotation === 270) {
+    sx = 1 - cy - ch;
+    sy = cx;
+    sw = ch;
+    sh = cw;
+  }
+  return { x: sx, y: sy, width: sw, height: sh };
+}
+
+export async function mapSourceCropToPaperCrop(
+  fileUrl: string, pageNumber: number, paper: { width: number, height: number },
+  sourceCrop: { x: number, y: number, width: number, height: number },
+  pRotation: number, marginFactor: number,
+  pScale: number = 1.0, pOffsetX: number = 0, pOffsetY: number = 0
+) {
+  const pdfDocument = await getCachedPdfDocument(fileUrl);
+  const page = await pdfDocument.getPage(pageNumber);
+  const absoluteRotation = (page.rotate + pRotation) % 360;
+  
+  let cx = sourceCrop.x, cy = sourceCrop.y, cw = sourceCrop.width, ch = sourceCrop.height;
+  if (absoluteRotation === 90) {
+    cx = 1 - sourceCrop.y - sourceCrop.height;
+    cy = sourceCrop.x;
+    cw = sourceCrop.height;
+    ch = sourceCrop.width;
+  } else if (absoluteRotation === 180) {
+    cx = 1 - sourceCrop.x - sourceCrop.width;
+    cy = 1 - sourceCrop.y - sourceCrop.height;
+  } else if (absoluteRotation === 270) {
+    cx = sourceCrop.y;
+    cy = 1 - sourceCrop.x - sourceCrop.width;
+    cw = sourceCrop.height;
+    ch = sourceCrop.width;
+  }
+
+  const baseViewport = page.getViewport({ scale: 1.0, rotation: absoluteRotation });
+  const contentW = baseViewport.width;
+  const contentH = baseViewport.height;
+
+  const fitScaleX = (paper.width * marginFactor) / contentW;
+  const fitScaleY = (paper.height * marginFactor) / contentH;
+  const fitScale = Math.min(fitScaleX, fitScaleY) * pScale;
+  
+  const drawW = contentW * fitScale;
+  const drawH = contentH * fitScale;
+  const offsetX = (paper.width - drawW) / 2 + pOffsetX;
+  const offsetY = (paper.height - drawH) / 2 + pOffsetY;
+
+  return {
+    x: (offsetX + cx * drawW) / paper.width,
+    y: (offsetY + cy * drawH) / paper.height,
+    width: (cw * drawW) / paper.width,
+    height: (ch * drawH) / paper.height
+  };
+}

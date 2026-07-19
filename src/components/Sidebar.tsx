@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
-import { Printer, Home, Settings as SettingsIcon, ChevronLeft, ChevronRight, LogOut, User, Shield } from 'lucide-react';
+import { Printer, Home, Settings as SettingsIcon, ChevronLeft, ChevronRight, LogOut, User, Shield, MessageSquare, IndianRupee } from 'lucide-react';
 import PrintGetLogo from './PrintGetLogo';
 import SidebarStats from './SidebarStats';
 import UpdateBanner from './UpdateBanner';
@@ -145,6 +145,36 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggleSidebar, currentUser, o
             <SettingsIcon className="h-5 w-5 flex-shrink-0" />
             {isOpen && <span className="ml-3 font-medium">Settings</span>}
           </NavLink>
+
+            <NavLink
+              to="/connect"
+              onClick={handleNavClick}
+              className={({ isActive }) =>
+                `flex items-center rounded-lg transition-all duration-200 group ${isActive
+                  ? 'bg-gradient-primary text-white shadow-large'
+                  : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
+                } ${isOpen ? 'px-3 py-2.5' : 'p-3 justify-center'}`
+              }
+              title={!isOpen ? "Connect" : ""}
+            >
+              <MessageSquare className="h-5 w-5 flex-shrink-0" />
+              {isOpen && <span className="ml-3 font-medium">Connect</span>}
+            </NavLink>
+
+            <NavLink
+              to="/dues"
+              onClick={handleNavClick}
+              className={({ isActive }) =>
+                `flex items-center rounded-lg transition-all duration-200 group ${isActive
+                  ? 'bg-gradient-primary text-white shadow-large'
+                  : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
+                } ${isOpen ? 'px-3 py-2.5' : 'p-3 justify-center'}`
+              }
+              title={!isOpen ? "Dues" : ""}
+            >
+              <IndianRupee className="h-5 w-5 flex-shrink-0" />
+              {isOpen && <span className="ml-3 font-medium">Dues</span>}
+            </NavLink>
         </nav>
 
         {/* User Info - Only show when expanded */}

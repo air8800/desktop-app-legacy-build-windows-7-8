@@ -5,6 +5,8 @@ import AppShell from './layouts/AppShell';
 import Dashboard from './pages/Dashboard';
 import Printers from './pages/Printers';
 import Settings from './pages/Settings';
+import ConnectPage from './pages/ConnectPage';
+import DuesPage from './pages/DuesPage';
 import Login from './pages/Login';
 import AuthCallback from './pages/AuthCallback';
 
@@ -320,6 +322,8 @@ function App() {
               <Route index element={<Dashboard />} />
               <Route path="printers" element={<Printers />} />
               <Route path="settings" element={<Settings currentUser={currentUser} />} />
+              <Route path="connect" element={<ConnectPage />} />
+              <Route path="dues" element={<DuesPage />} />
               <Route path="about" element={<AboutPage />} />
               <Route path="contact" element={<ContactPage />} />
               <Route path="cookie-policy" element={<CookiePolicyPage />} />

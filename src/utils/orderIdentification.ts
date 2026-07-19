@@ -7,16 +7,17 @@ export function getPickupOrderNumber(job: Pick<PrintJob, 'shop_order_number' | '
   return job.id.slice(0, 8);
 }
 
-export function formatPickupOrderLabel(job: Pick<PrintJob, 'shop_order_number' | 'id'>): string {
-  return `ID - ${getPickupOrderNumber(job)}`;
+export function formatPickupOrderLabel(job: Pick<PrintJob, 'shop_order_number' | 'id' | 'file_url'>): string {
+  const num = getPickupOrderNumber(job);
+  return job.file_url === '__whatsapp__' ? `WA - ${num}` : `ID - ${num}`;
 }
 
-export function getJobDisplayLabel(job: Pick<PrintJob, 'shop_order_number' | 'id' | 'customer_name'>): string {
+export function getJobDisplayLabel(job: Pick<PrintJob, 'shop_order_number' | 'id' | 'customer_name' | 'file_url'>): string {
   return formatPickupOrderLabel(job);
 }
 
 export function jobMatchesSearch(
-  job: Pick<PrintJob, 'shop_order_number' | 'id' | 'customer_name' | 'filename' | 'customer_phone'>,
+  job: Pick<PrintJob, 'shop_order_number' | 'id' | 'customer_name' | 'filename' | 'customer_phone' | 'file_url'>,
   query: string
 ): boolean {
   const q = query.trim().toLowerCase();

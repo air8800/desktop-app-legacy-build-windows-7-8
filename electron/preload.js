@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld(
     openFileForPrinting: (fileUrl, filename) =>
       ipcRenderer.invoke("open-file-for-printing", fileUrl, filename),
 
+    openPath: (filePath) => ipcRenderer.invoke("open-path", filePath),
+
     cleanupPrintFiles: () => ipcRenderer.invoke("cleanup-print-files"),
 
     // Job management
@@ -60,6 +62,10 @@ contextBridge.exposeInMainWorld(
     // Recipe-based PDF processing
     processPdfWithRecipe: (pdfUrl, recipe) =>
       ipcRenderer.invoke("process-pdf-with-recipe", pdfUrl, recipe),
+
+    // WhatsApp Message
+    sendWhatsappMessage: (senderJid, message) =>
+      ipcRenderer.invoke("send-whatsapp-message", senderJid, message),
 
     // Expand short URLs
     expandUrl: (url) => ipcRenderer.invoke("expand-url", url),
@@ -102,11 +108,41 @@ contextBridge.exposeInMainWorld(
 
     // Read local PDF file as base64 data URL (for PDF.js compatibility)
     readLocalPdf: (filePath) => ipcRenderer.invoke("read-local-pdf", filePath),
+    readLocalFile: (filePath) => ipcRenderer.invoke("read-local-file", filePath),
 
     onDownloadUpdate: (callback) => {
       ipcRenderer.on("download-update", (event, data) => callback(data));
       return () => ipcRenderer.removeAllListeners("download-update");
     },
+
+    // WhatsApp Connect functions
+    whatsappConnect: () => ipcRenderer.invoke("whatsapp-connect"),
+    whatsappDisconnect: () => ipcRenderer.invoke("whatsapp-disconnect"),
+    whatsappStatus: () => ipcRenderer.invoke("whatsapp-status"),
+    whatsappGetJobs: () => ipcRenderer.invoke("whatsapp-get-jobs"),
+    whatsappClearJobs: () => ipcRenderer.invoke("whatsapp-clear-jobs"),
+    getJobCount: () => ipcRenderer.invoke('get-job-count'),
+    getWaJobs: () => ipcRenderer.invoke('get-wa-jobs'),
+    getPdfPageCount: (filePath) => ipcRenderer.invoke('get-pdf-page-count', filePath),
+    sendWaMessage: (jid, text) => ipcRenderer.invoke('send-wa-message', jid, text),
+    getWaLidMapping: () => ipcRenderer.invoke('get-wa-lid-mapping'),
+    
+    onWhatsappQR: (callback) => {
+      const handler = (event, qr) => callback(qr);
+      ipcRenderer.on("whatsapp-qr-update", handler);
+      return () => ipcRenderer.removeListener("whatsapp-qr-update", handler);
+    },
+    onWhatsappStatus: (callback) => {
+      const handler = (event, status) => callback(status);
+      ipcRenderer.on("whatsapp-status-update", handler);
+      return () => ipcRenderer.removeListener("whatsapp-status-update", handler);
+    },
+    onWhatsappJobs: (callback) => {
+      const handler = (event, jobs) => callback(jobs);
+      ipcRenderer.on("whatsapp-jobs-update", handler);
+      return () => ipcRenderer.removeListener("whatsapp-jobs-update", handler);
+    },
+    whatsappSetShopConfig: (config) => ipcRenderer.invoke("whatsapp-set-shop-config", config),
 
     // ── Auto-Updater bridge ──────────────────────────────────────────────────
     onUpdaterEvent: (callback) => {

@@ -1,0 +1,35 @@
+[
+  {
+    "name": "multi_replace_file_content",
+    "args": {
+      "Description": "Fix shopId reference error in Dashboard",
+      "Instruction": "Add shopId state and use it in the useEffect for processWaJobs.",
+      "ReplacementChunks": [
+        {
+          "AllowMultiple": false,
+          "EndLine": 25,
+          "ReplacementContent": "  const [queueTrigger, setQueueTrigger] = useState(0); // Trigger for sequential queue\n  const [appVersion, setAppVersion] = useState<string>('');\n  const [shopIdState, setShopIdState] = useState<string | null>(localStorage.getItem('shop-id'));\n  const [waJobs, setWaJobs] = useState<PrintJob[]>([]); // New state for local WhatsApp jobs",
+          "StartLine": 23,
+          "TargetContent": "  const [queueTrigger, setQueueTrigger] = useState(0); // Trigger for sequential queue\n  const [appVersion, setAppVersion] = useState<string>('');\n  const [waJobs, setWaJobs] = useState<PrintJob[]>([]); // New state for local WhatsApp jobs"
+        },
+        {
+          "AllowMultiple": false,
+          "EndLine": 132,
+          "ReplacementContent": "    // Re-trigger sync when shopId becomes available (fixes race condition on startup)\n    useEffect(() => {\n      if (shopIdState && waJobs.length > 0) {\n        processWaJobs(waJobs);\n      }\n    }, [shopIdState, waJobs]);",
+          "StartLine": 127,
+          "TargetContent": "    // Re-trigger sync when shopId becomes available (fixes race condition on startup)\n    useEffect(() => {\n      if (shopId && waJobs.length > 0) {\n        processWaJobs(waJobs);\n      }\n    }, [shopId, waJobs]);"
+        },
+        {
+          "AllowMultiple": false,
+          "EndLine": 803,
+          "ReplacementContent": "      if (!shopId) {\n        console.warn('⚠️ shop-id missing from localStorage — trying to recover from Supabase session...');\n        try {\n          const { data: { user } } = await supabase.auth.getUser();\n          if (user?.id) {\n            const { data: shops } = await supabase\n              .from('shops')\n              .select('id')\n              .eq('owner_id', user.id)\n              .eq('is_active', true)\n              .limit(1);\n            if (shops && shops.length > 0) {\n              shopId = shops[0].id;\n              localStorage.setItem('shop-id', shopId);\n              setShopIdState(shopId);\n              console.log('✅ Recovered shop-id from Supabase session:', shopId);\n            }\n          }\n        } catch (recoverErr) {\n          console.error('❌ Failed to recover shop-id:', recoverErr);\n        }\n      } else {\n         setShopIdState(shopId);\n      }",
+          "StartLine": 787,
+          "TargetContent": "      if (!shopId) {\n        console.warn('⚠️ shop-id missing from localStorage — trying to recover from Supabase session...');\n        try {\n          const { data: { user } } = await supabase.auth.getUser();\n          if (user?.id) {\n            const { data: shops } = await supabase\n              .from('shops')\n              .select('id')\n              .eq('owner_id', user.id)\n              .eq('is_active', true)\n              .limit(1);\n            if (shops && shops.length > 0) {\n              shopId = shops[0].id;\n              localStorage.setItem('shop-id', shopId);\n              console.log('✅ Recovered shop-id from Supabase session:', shopId);\n            }\n          }\n        } catch (recoverErr) {\n          console.error('❌ Failed to recover shop-id:', recoverErr);\n        }\n      }"
+        }
+      ],
+      "TargetFile": "d:\\desktop-app-legacy build windows 7,8\\src\\pages\\Dashboard.tsx",
+      "toolAction": "Fix shopId ReferenceError",
+      "toolSummary": "Fix ReferenceError"
+    }
+  }
+]

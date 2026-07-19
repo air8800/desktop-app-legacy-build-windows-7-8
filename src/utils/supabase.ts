@@ -246,6 +246,16 @@ export const createPrintJob = async (jobData: Partial<PrintJob>) => {
   return { data, error }
 }
 
+export const upsertPrintJob = async (jobData: Partial<PrintJob>) => {
+  const { data, error } = await supabase
+    .from('print_jobs')
+    .upsert(jobData, { onConflict: 'id' })
+    .select()
+    .single()
+
+  return { data, error }
+}
+
 export const getPrintJobs = async (shopId: string) => {
   const { data, error } = await supabase
     .from('print_jobs')
@@ -623,6 +633,45 @@ export const subscribeToAllJobChanges = (shopId: string, callback: (job: PrintJo
 // FILE STORAGE FUNCTIONS
 // ============================================================================
 
+export const uploadFileFromBase64 = async (base64Data: string, filename: string, shopId: string) => {
+  const fileExt = filename.split('.').pop()?.toLowerCase();
+  const mimeType = fileExt === 'pdf' ? 'application/pdf' : 'image/jpeg';
+  
+  // Convert base64 to Blob
+  const byteCharacters = atob(base64Data);
+  const byteArrays = [];
+  
+  for (let offset = 0; offset < byteCharacters.length; offset += 512) {
+    const slice = byteCharacters.slice(offset, offset + 512);
+    const byteNumbers = new Array(slice.length);
+    for (let i = 0; i < slice.length; i++) {
+      byteNumbers[i] = slice.charCodeAt(i);
+    }
+    const byteArray = new Uint8Array(byteNumbers);
+    byteArrays.push(byteArray);
+  }
+  
+  const blob = new Blob(byteArrays, { type: mimeType });
+  const uniqueFileName = `${shopId}/${Date.now()}_${filename.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
+
+  const { data, error } = await supabase.storage
+    .from('print-files')
+    .upload(uniqueFileName, blob, {
+      contentType: mimeType
+    });
+
+  if (error) {
+    console.error('File upload error:', error);
+    return { data: null, error };
+  }
+
+  const { data: { publicUrl } } = supabase.storage
+    .from('print-files')
+    .getPublicUrl(uniqueFileName);
+
+  return { data: { path: data.path, publicUrl }, error: null };
+}
+
 export const uploadFile = async (file: File, shopId: string) => {
   const fileName = `${shopId}/${Date.now()}_${file.name}`
 
@@ -939,6 +988,66 @@ export const forceSyncAllConfigurations = async (shopId: string) => {
     console.error('❌ Error in force sync:', error)
     return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }
   }
+}
+
+// ============================================================================
+// DUES / KHATA BOOK FUNCTIONS
+// ============================================================================
+
+export interface Customer {
+  id: string
+  shop_id: string
+  name: string
+  phone: string
+  total_due: number
+  created_at: string
+  updated_at: string
+}
+
+export interface LedgerEntry {
+  id: string
+  shop_id: string
+  customer_id: string
+  amount: number
+  type: 'CREDIT' | 'PAYMENT'
+  note?: string
+  created_at: string
+}
+
+export const getCustomers = async (shopId: string) => {
+  const { data, error } = await supabase
+    .from('customers')
+    .select('*')
+    .eq('shop_id', shopId)
+    .order('name', { ascending: true })
+  return { data, error }
+}
+
+export const createCustomer = async (customerData: Partial<Customer>) => {
+  const { data, error } = await supabase
+    .from('customers')
+    .insert(customerData)
+    .select()
+    .single()
+  return { data, error }
+}
+
+export const getCustomerLedger = async (customerId: string) => {
+  const { data, error } = await supabase
+    .from('ledger_entries')
+    .select('*')
+    .eq('customer_id', customerId)
+    .order('created_at', { ascending: false })
+  return { data, error }
+}
+
+export const createLedgerEntry = async (entryData: Partial<LedgerEntry>) => {
+  const { data, error } = await supabase
+    .from('ledger_entries')
+    .insert(entryData)
+    .select()
+    .single()
+  return { data, error }
 }
 
 // Export the configured supabase client as default

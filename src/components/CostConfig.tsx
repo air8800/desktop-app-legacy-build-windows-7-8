@@ -4,7 +4,7 @@ import { Plus, Trash2, IndianRupee, Calculator, AlertTriangle, TrendingUp, Targe
 import { syncCostConfigs } from '../utils/supabase';
 
 interface CostConfigProps {
-  customSizes: PaperSize[];
+  customSizes: any[];
   costConfigs: CostConfigItem[];
   onCostConfigUpdate: (configs: CostConfigItem[]) => void;
 }
@@ -31,7 +31,8 @@ const CostConfig: React.FC<CostConfigProps> = ({
   const [editingTierData, setEditingTierData] = useState<any>(null);
   const [isSyncing, setIsSyncing] = useState(false);
 
-  const allPaperSizes = [...DEFAULT_PAPER_SIZES, ...customSizes];
+  const customSizeKeys = customSizes.map((s: any) => typeof s === 'string' ? s : (s.key || s.name));
+  const allPaperSizes = [...DEFAULT_PAPER_SIZES, ...customSizeKeys];
 
   useEffect(() => {
     // Save configs to localStorage for persistence

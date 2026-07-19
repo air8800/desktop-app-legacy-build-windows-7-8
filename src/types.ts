@@ -1,5 +1,11 @@
 // Types for the application
 
+// Represents a setting that can be applied globally or overridden per-page
+export interface PageSetting<T> {
+  global: T;
+  overrides: Record<number, T>;
+}
+
 // Recipe types for PDF transformations from web app
 export interface RecipeTransforms {
   crop: { x: number; y: number; width: number; height: number } | null;
@@ -50,7 +56,6 @@ export interface PrintJob {
   color_mode: 'Color' | 'BW';
   print_type: 'Single' | 'Double';
   pages_per_sheet: number;
-  nup_orientation: 'portrait' | 'landscape';
   customer_name?: string | null;
   customer_email?: string;
   customer_phone?: string;

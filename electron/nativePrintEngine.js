@@ -270,7 +270,7 @@ const PAPER_SIZES = {
   'Executive': { width: 522, height: 756 }
 };
 
-const createNupLayout = async (pdfBytes, nupPages, targetPaperSize = 'A4', nupOrientation = 'portrait') => {
+const createNupLayout = async (pdfBytes, nupPages, targetPaperSize = 'A4', nupOrientation = 'portrait', contentScale = 1.0, contentRotation = 0) => {
   try {
     console.log(`📊 Creating ${nupPages}-up layout with pdf-lib (${nupOrientation})...`);
 
@@ -328,8 +328,6 @@ const createNupLayout = async (pdfBytes, nupPages, targetPaperSize = 'A4', nupOr
         const sourcePage = sourcePdf.getPages()[sourcePageIndex];
         const [embeddedPage] = await newPdf.embedPages([sourcePage]);
 
-        const pageRotation = sourcePage.getRotation().angle;
-
         const col = j % cols;
         const row = Math.floor(j / cols);
 
@@ -337,25 +335,31 @@ const createNupLayout = async (pdfBytes, nupPages, targetPaperSize = 'A4', nupOr
         const y = targetSize.height - (row + 1) * cellHeight;
 
         const sourceDims = embeddedPage.scale(1);
-
         let effectiveWidth = sourceDims.width;
         let effectiveHeight = sourceDims.height;
-
+        
+        let pageRotation = (sourcePage.getRotation().angle + contentRotation) % 360;
         if (pageRotation === 90 || pageRotation === 270) {
           [effectiveWidth, effectiveHeight] = [effectiveHeight, effectiveWidth];
         }
 
         const scaleX = cellWidth / effectiveWidth;
         const scaleY = cellHeight / effectiveHeight;
-        const scale = Math.min(scaleX, scaleY) * 0.95;
+        const scale = Math.min(scaleX, scaleY) * 0.95 * contentScale;
 
         const scaledWidth = sourceDims.width * scale;
         const scaledHeight = sourceDims.height * scale;
 
         let offsetX, offsetY;
-        if (pageRotation === 90 || pageRotation === 270) {
-          offsetX = (cellWidth - scaledHeight) / 2;
+        if (pageRotation === 90) {
+          offsetX = (cellWidth + scaledHeight) / 2;
           offsetY = (cellHeight - scaledWidth) / 2;
+        } else if (pageRotation === 270) {
+          offsetX = (cellWidth - scaledHeight) / 2;
+          offsetY = (cellHeight + scaledWidth) / 2;
+        } else if (pageRotation === 180) {
+          offsetX = (cellWidth + scaledWidth) / 2;
+          offsetY = (cellHeight + scaledHeight) / 2;
         } else {
           offsetX = (cellWidth - scaledWidth) / 2;
           offsetY = (cellHeight - scaledHeight) / 2;
@@ -365,7 +369,8 @@ const createNupLayout = async (pdfBytes, nupPages, targetPaperSize = 'A4', nupOr
           x: x + offsetX,
           y: y + offsetY,
           width: scaledWidth,
-          height: scaledHeight
+          height: scaledHeight,
+          rotate: degrees(pageRotation)
         });
       }
 
@@ -390,7 +395,7 @@ const createNupLayout = async (pdfBytes, nupPages, targetPaperSize = 'A4', nupOr
   }
 };
 
-const resizePdfToPaperSize = async (pdfBytes, targetPaperSize = 'A4', nupPages = 1) => {
+const resizePdfToPaperSize = async (pdfBytes, targetPaperSize = 'A4', nupPages = 1, contentScale = 1.0, contentRotation = 0) => {
   try {
     console.log(`📄 Resizing PDF to ${targetPaperSize} (nupPages: ${nupPages})...`);
 
@@ -449,7 +454,7 @@ const resizePdfToPaperSize = async (pdfBytes, targetPaperSize = 'A4', nupPages =
       // If dimensions differ by more than 1 point, or rotation isn't 0 (meaning we need to bake rotation)
       // We consider it needing processing.
       // NOTE: If rotation is 90, we WANT to process it to bake it upright for the printer.
-      if (widthDiff > 1 || heightDiff > 1 || pageRotation !== 0) {
+      if (widthDiff > 1 || heightDiff > 1 || pageRotation !== 0 || contentScale !== 1.0 || contentRotation !== 0) {
         needsProcessing = true;
         break;
       }
@@ -486,13 +491,17 @@ const resizePdfToPaperSize = async (pdfBytes, targetPaperSize = 'A4', nupPages =
       let finalTargetWidth = finalTargetSize.width;
       let finalTargetHeight = finalTargetSize.height;
 
-      if (sourceIsLandscape && targetIsPortrait) {
-        console.log('🔄 Visual Landscape on Portrait Paper: Auto-rotating content 90° (to 270°) to fit.');
-        // Do NOT swap target dimensions. Keep them Portrait.
-        // Force 270 degrees (Top-Left orientation, effectively 90 CW)
-        if (pageRotation === 0 || pageRotation === 180) {
-          pageRotation = 270;
+      if (contentRotation === 0) {
+        if (sourceIsLandscape && targetIsPortrait) {
+          console.log('🔄 Visual Landscape on Portrait Paper: Auto-rotating content 90° (to 270°) to fit.');
+          // Do NOT swap target dimensions. Keep them Portrait.
+          // Force 270 degrees (Top-Left orientation, effectively 90 CW)
+          if (pageRotation === 0 || pageRotation === 180) {
+            pageRotation = 270;
+          }
         }
+      } else {
+        pageRotation = (pageRotation + contentRotation) % 360;
       }
 
       const newPage = newPdf.addPage([finalTargetWidth, finalTargetHeight]);
@@ -511,7 +520,7 @@ const resizePdfToPaperSize = async (pdfBytes, targetPaperSize = 'A4', nupPages =
       const scaleX = finalTargetWidth / effectiveWidth;
       const scaleY = finalTargetHeight / effectiveHeight;
       // Fit-to-page: scale content to optimally fill the paper (both up and down)
-      const scale = Math.min(scaleX, scaleY);
+      const scale = Math.min(scaleX, scaleY) * contentScale;
 
       // Used to have safety margin (0.94), but user requested exact scale respect.
       // Now using exact calculated scale to fit content to page bounds.
@@ -595,10 +604,12 @@ const processPdf = async (inputPath, options = {}) => {
       nupOrientation = 'portrait',
       colorMode = 'BW',
       orderMark = null,
-      copies = 1
+      copies = 1,
+      contentScale = 1.0,
+      contentRotation = 0
     } = options;
 
-    console.log('🔄 Processing PDF with pdf-lib:', { paperSize, nupPages, nupOrientation, colorMode, copies });
+    console.log('🔄 Processing PDF with pdf-lib:', { paperSize, nupPages, nupOrientation, colorMode, copies, contentScale, contentRotation });
 
     let pdfBytes = fs.readFileSync(inputPath);
 
@@ -607,11 +618,11 @@ const processPdf = async (inputPath, options = {}) => {
     }
 
     if (nupPages > 1) {
-      pdfBytes = await createNupLayout(pdfBytes, nupPages, paperSize, nupOrientation);
+      pdfBytes = await createNupLayout(pdfBytes, nupPages, paperSize, nupOrientation, contentScale, contentRotation);
     }
 
     if (nupPages === 1) {
-      pdfBytes = await resizePdfToPaperSize(pdfBytes, paperSize, nupPages);
+      pdfBytes = await resizePdfToPaperSize(pdfBytes, paperSize, nupPages, contentScale, contentRotation);
     }
 
     if (orderMark) {

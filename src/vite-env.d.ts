@@ -37,6 +37,8 @@ interface Window {
     openFileForPrinting: (fileUrl: string, filename: string) =>
       Promise<{ success: boolean, message?: string, filePath?: string, error?: string }>;
 
+    openPath: (filePath: string) => Promise<string>;
+
     cleanupPrintFiles: () => Promise<{ success: boolean, cleanedCount?: number, error?: string }>;
 
     markJobPrinted: (jobId: string) => Promise<{ success: boolean, jobId: string, error?: string }>;
@@ -107,5 +109,15 @@ interface Window {
 
     // 📂 Read local PDF file as base64 data URL (for PDF.js compatibility)
     readLocalPdf: (filePath: string) => Promise<{ success: boolean, dataUrl?: string, size?: number, error?: string }>;
+
+    // 📱 WhatsApp Connect
+    whatsappConnect: () => Promise<{ success: boolean }>;
+    whatsappDisconnect: () => Promise<{ success: boolean }>;
+    whatsappStatus: () => Promise<{ success: boolean, status?: any, error?: string }>;
+    whatsappGetJobs: () => Promise<{ success: boolean, jobs?: any[], error?: string }>;
+    
+    onWhatsappQR: (callback: (qr: string) => void) => () => void;
+    onWhatsappStatus: (callback: (status: any) => void) => () => void;
+    onWhatsappJobs: (callback: (jobs: any[]) => void) => () => void;
   };
 }
