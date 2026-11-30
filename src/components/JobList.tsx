@@ -161,11 +161,15 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               </div>
             ) : (
               <div className="w-14 h-14 rounded-lg flex items-center justify-center flex-shrink-0 bg-gradient-to-r from-blue-100 to-indigo-100 dark:from-blue-900 dark:to-indigo-900 cursor-pointer overflow-hidden" onClick={() => isPdfFile(job.filename) && handlePreviewPdf(job)}>
-                {isPdfFile(job.filename) && (downloadedFilePaths?.get(job.id) || job.file_url) ? (
+                {isPdfFile(job.filename) && (job.file_url?.startsWith('local-pdf:') || downloadedFilePaths?.get(job.id) || (job as any).file_path || job.file_url) ? (
                   <PdfThumbnail 
-                    fileUrl={downloadedFilePaths?.get(job.id) || job.file_url} 
+                    fileUrl={
+                      job.file_url?.startsWith('local-pdf:')
+                        ? job.file_url
+                        : (downloadedFilePaths?.get(job.id) || (job as any).file_path || job.file_url || '')
+                    } 
                     className="w-full h-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700/50"
-                    canvasClassName={`w-full h-full ${job.shop_id === 'whatsapp-local' ? 'object-contain p-0.5' : 'object-cover'}`}
+                    canvasClassName={`w-full h-full ${(job.shop_id === 'whatsapp-local' || job.file_url?.startsWith('local-pdf:')) ? 'object-contain p-0.5' : 'object-cover'}`}
                   />
                 ) : (
                   <FileText className="h-6 w-6 text-blue-600 dark:text-blue-400" />
@@ -179,7 +183,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                 </h3>
                 <DownloadIndicator
                   status={
-                    job.file_url === '__whatsapp__' ? 'completed' 
+                    (job.file_url === '__whatsapp__' || job.file_url?.startsWith('local-pdf:')) ? 'completed' 
                     : (downloadStates.get(job.id)?.status as any || 'idle')
                   }
                   progress={downloadStates.get(job.id)?.progress || 0}
@@ -841,8 +845,9 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     // Optimistically update local printing state to prevent race conditions
     setPrintingJobs(prev => new Set(prev).add(job.id));
 
-    // Update Supabase to 'printing' status
+    // Update Supabase & WhatsApp bot to 'printing' status
     try {
+      (window.electron as any)?.markJobPrinting?.(job.id).catch(() => {});
       await updatePrintJob(job.id, { job_status: 'printing', updated_at: new Date().toISOString() });
     } catch (e) {
       console.warn('Failed to update job status to printing:', e);
@@ -887,9 +892,13 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       // Check if it's a PDF file
       const isPdf = job.filename.toLowerCase().endsWith('.pdf');
 
-      // Check for locally cached file
+      // Check for locally cached file (WhatsApp or downloaded web job)
       const downloadState = downloadStates.get(job.id);
-      const localFilePath = downloadState?.status === 'completed' ? downloadState.filePath : undefined;
+      const localFilePath =
+        downloadedFilePaths?.get(job.id) ||
+        (downloadState?.status === 'completed' ? downloadState.filePath : undefined) ||
+        (job as any).file_path ||
+        (job as any).filePath;
       const fileToUse = localFilePath || job.file_url;
 
       if (localFilePath) {
@@ -962,6 +971,11 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
     } catch (error) {
       console.error('❌ Print job failed:', error);
+
+      // Revert status back to pending if not cancelled so the job doesn't stay stuck in 'printing'
+      if (!cancelledJobIdsRef.current.has(job.id)) {
+        updatePrintJob(job.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
+      }
 
       setPrintOutput(prev => prev + `ERROR: ${error instanceof Error ? error.message : 'Unknown error'}\n\nPlease try again or use a different printer.`);
 
@@ -1082,15 +1096,13 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
     // Check if file is already downloaded locally
     const downloadState = downloadStates.get(job.id);
-    const localFilePath = downloadedFilePaths?.get(job.id) || (downloadState?.status === 'completed' ? downloadState.filePath : undefined);
+    const localFilePath = downloadedFilePaths?.get(job.id) || (downloadState?.status === 'completed' ? downloadState.filePath : undefined) || (job as any).file_path;
     const isDownloading = downloadState?.status === 'downloading';
 
-    // NEW: Trigger download if file needs processing but isn't downloaded yet
-    // UPDATE: Now triggering for ALL files if not downloaded (User request: "new way")
-    if (!localFilePath && !isDownloading) {
+    // Trigger download if file isn't downloaded yet (skip for whatsapp files as they are handled locally)
+    const isLocalPdf = job.file_url?.startsWith('local-pdf:');
+    if (!localFilePath && !isDownloading && job.file_url && job.file_url !== '__whatsapp__' && !isLocalPdf) {
       console.log('📥 [PREVIEW] Triggering download for on-demand preview:', job.filename);
-      // Don't await here - let it download in background
-      // The runBackgroundRecipe will wait for completion
       window.electron.downloadStart(job.id, job.file_url, job.filename);
     }
 
@@ -1137,7 +1149,9 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       targetUrl = job.file_url || '';
     }
 
-    if (targetUrl === '__whatsapp__') {
+    const isWaOrLocal = targetUrl === '__whatsapp__';
+    if (isWaOrLocal) {
+      console.warn('Cannot explicitly download a local WhatsApp file. It should already be available locally.');
       const event = new CustomEvent('show-notification', {
         detail: {
           type: 'error',
@@ -1189,8 +1203,9 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
         if (downloadState?.status === 'completed' && downloadState.filePath) {
           let path = downloadedFilePaths?.get(job.id) || downloadState?.filePath;
-          if (!path && job.file_url === '__whatsapp__') {
-            alert('File is still downloading or not available.');
+          const isWaOrLocal = job.file_url === '__whatsapp__' || job.file_url?.startsWith('local-pdf:');
+          if (!path && isWaOrLocal) {
+            console.error('WhatsApp file path missing from downloadedFilePaths.');
             return;
           }
           if (!path) {
@@ -1237,8 +1252,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       console.log('🔄 [BG] Processing with local file:', localFilePath);
       const result = await window.electron.processPdfWithRecipe(localFilePath, job.recipe);
 
-      if (result.success && result.processedUrl) {
-        console.log('✅ [BG] Processing success:', result.processedUrl);
+      if (result.success && (result.processedUrl || result.processedPath)) {
+        console.log('✅ [BG] Processing success:', result.processedUrl || result.processedPath);
 
         // Update job data locally
         job.processed_file_url = result.processedUrl;
@@ -1579,6 +1594,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     }
 
     try {
+      (window.electron as any)?.markJobPrinting?.(originalJob.id).catch(() => {});
       await updatePrintJob(originalJob.id, { job_status: 'printing', updated_at: new Date().toISOString() });
     } catch (e) {
       console.warn('Failed to update job status to printing:', e);
@@ -1621,7 +1637,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             try {
               const r = await window.electron.downloadGetPath(originalJob.id);
               if (r.success && r.filePath) {
-                localFilePath = r.filePath;
+                filePathToUse = r.filePath;
                 break;
               }
             } catch {
@@ -1632,17 +1648,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           await new Promise(resolve => setTimeout(resolve, 500));
         }
 
-        if (!localFilePath) throw new Error('Download timeout');
+        if (!filePathToUse) throw new Error('Download timeout');
       }
 
       if (isCancelled()) throw new Error('cancelled');
 
       // Phase 2 - Apply recipe (skipped if already processed or no edits)
       let phase2ProcessedPath: string | undefined;
-      if (needsRecipe && localFilePath && window.electron.processPdfWithRecipe) {
+      if (needsRecipe && filePathToUse && window.electron.processPdfWithRecipe) {
         setPhase(originalJob.id, 'applying_edits');
         try {
-          const result = await window.electron.processPdfWithRecipe(localFilePath, originalJob.recipe);
+          const result = await window.electron.processPdfWithRecipe(filePathToUse, originalJob.recipe);
           if (result.success && result.processedPath) {
             phase2ProcessedPath = result.processedPath;
             originalJob.processed_file_path = result.processedPath;
@@ -1666,7 +1682,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       const fileToPrint =
         phase2ProcessedPath ||
         originalJob.processed_file_path ||
-        localFilePath ||
+        filePathToUse ||
         originalJob.file_url;
 
       const isPdf = originalJob.filename.toLowerCase().endsWith('.pdf');
@@ -1707,6 +1723,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       const msg = error instanceof Error ? error.message : 'Unknown error';
       if (msg !== 'cancelled') {
         console.error('Quick print failed:', error);
+        updatePrintJob(originalJob.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
         window.dispatchEvent(new CustomEvent('show-notification', {
           detail: { type: 'error', message: `Print failed: ${msg}` }
         }));
@@ -1789,6 +1806,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
       setDeletedJobIds(prev => new Set(prev).add(selectedJob.id));
 
+      // Clean up local cached web/WhatsApp files when the user deletes a job
+      window.electron?.downloadDelete?.(selectedJob.id).catch(() => {});
+      (window.electron as any)?.whatsappRemoveJob?.(selectedJob.id).catch(() => {});
+
       const event = new CustomEvent('show-notification', {
         detail: {
           type: 'success',
@@ -1842,6 +1863,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       }
 
       // Clear printing state if this job was printing
+      (window.electron as any)?.whatsappRemoveJob?.(selectedJob.id, { cancelOnly: true }).catch(() => {});
       if (printingStartTimes.has(selectedJob.id)) {
         setPrintingStartTimes(prev => {
           const newMap = new Map(prev);
@@ -1917,7 +1939,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       setShowDownloadManager(true);
     } else {
       // Idle or error -> Start download
-      if (job.file_url === '__whatsapp__') {
+      const isWaOrLocal = job.file_url === '__whatsapp__' || job.file_url?.startsWith('local-pdf:');
+      if (isWaOrLocal) {
         alert('This is a local WhatsApp file. It does not need downloading.');
         return;
       }
@@ -2046,6 +2069,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             isDownloading={previewJobId ? downloadStates.get(previewJobId)?.status === 'downloading' : false}
             downloadProgress={previewJobId ? downloadStates.get(previewJobId)?.progress || 0 : 0}
             fileUrl={showPdfPreview}
+            fallbackUrl={(() => {
+              const job = jobs.find(j => j.id === previewJobId);
+              return job ? (job.processed_file_url || job.file_url) : undefined;
+            })()}
             jobData={(() => {
               const job = jobs.find(j => j.id === previewJobId);
               return job ? {

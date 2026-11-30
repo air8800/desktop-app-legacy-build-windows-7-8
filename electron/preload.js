@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld(
 
     // Job management
     markJobPrinted: (jobId) => ipcRenderer.invoke("mark-job-printed", jobId),
+    markJobPrinting: (jobId) => ipcRenderer.invoke("mark-job-printing", jobId),
 
     // Paper size functions
     getAvailablePaperSizes: () => ipcRenderer.invoke("get-available-paper-sizes"),
@@ -66,6 +67,10 @@ contextBridge.exposeInMainWorld(
     // WhatsApp Message
     sendWhatsappMessage: (senderJid, message) =>
       ipcRenderer.invoke("send-whatsapp-message", senderJid, message),
+
+    // Push Supabase shop_order_number to main process for instant payment link generation
+    waSetJobOrderNumber: (jobId, orderNumber) =>
+      ipcRenderer.invoke("wa-set-job-order-number", jobId, orderNumber),
 
     // Expand short URLs
     expandUrl: (url) => ipcRenderer.invoke("expand-url", url),
@@ -121,6 +126,7 @@ contextBridge.exposeInMainWorld(
     whatsappStatus: () => ipcRenderer.invoke("whatsapp-status"),
     whatsappGetJobs: () => ipcRenderer.invoke("whatsapp-get-jobs"),
     whatsappClearJobs: () => ipcRenderer.invoke("whatsapp-clear-jobs"),
+    whatsappRemoveJob: (jobId, options) => ipcRenderer.invoke("whatsapp-remove-job", jobId, options),
     getJobCount: () => ipcRenderer.invoke('get-job-count'),
     getWaJobs: () => ipcRenderer.invoke('get-wa-jobs'),
     getPdfPageCount: (filePath) => ipcRenderer.invoke('get-pdf-page-count', filePath),

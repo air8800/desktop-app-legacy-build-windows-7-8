@@ -25,6 +25,31 @@ const {
 suppressConsoleInProduction();
 applyAppHardening();
 
+// ── Global error safety net ───────────────────────────────────────────────────
+// Without this, any uncaught exception (e.g. pino writing to a closed stdout
+// file descriptor in a packaged Electron app) would crash the entire process
+// and show Electron's "A JavaScript error occurred in the main process" dialog.
+process.on('uncaughtException', (err) => {
+  // Log to a file we can inspect; never re-throw or call process.exit
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const logPath = path.join(require('electron').app.getPath('userData'), 'main-errors.log');
+    const line = `[${new Date().toISOString()}] uncaughtException: ${err && err.stack ? err.stack : err}\n`;
+    fs.appendFileSync(logPath, line, 'utf8');
+  } catch (_) { /* if even file write fails, swallow silently */ }
+});
+process.on('unhandledRejection', (reason) => {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const logPath = path.join(require('electron').app.getPath('userData'), 'main-errors.log');
+    const line = `[${new Date().toISOString()}] unhandledRejection: ${reason && reason.stack ? reason.stack : reason}\n`;
+    fs.appendFileSync(logPath, line, 'utf8');
+  } catch (_) { /* swallow */ }
+});
+// ─────────────────────────────────────────────────────────────────────────────
+
 if (!isDev) {
   console.log(`🚀 Starting ${APP_NAME}...`);
 }
@@ -67,9 +92,9 @@ let silentPdfPrinting, mupdfPrinting, cpdftPrinting, nativePrintEngine;
 let isSupportedPaperSize, getAvailablePaperSizes;
 
 try {
-  const psc = require('./paperSizeConfig');
-  isSupportedPaperSize = psc.isSupportedPaperSize;
-  getAvailablePaperSizes = psc.getAvailablePaperSizes;
+  paperSizeConfig = require('./paperSizeConfig');
+  isSupportedPaperSize = paperSizeConfig.isSupportedPaperSize;
+  getAvailablePaperSizes = paperSizeConfig.getAvailablePaperSizes;
   console.log('✅ paperSizeConfig loaded');
 } catch (e) { console.error('❌ paperSizeConfig failed:', e.message); }
 
@@ -208,8 +233,20 @@ const store = new Store();
 // WhatsApp IPC Handler
 ipcMain.handle('send-whatsapp-message', async (_event, senderJid, message) => {
   try {
+    if (!senderJid) {
+      return { success: false, error: 'Missing recipient' };
+    }
+    let targetJid = String(senderJid).trim();
+    if (!targetJid.includes('@')) {
+      const digits = targetJid.replace(/[^0-9]/g, '');
+      if (!digits) return { success: false, error: 'Invalid phone number' };
+      targetJid = `${digits}@s.whatsapp.net`;
+    }
+    if (targetJid.endsWith('@g.us') || targetJid === 'status@broadcast') {
+      return { success: false, error: 'Refusing to send to group or broadcast chat' };
+    }
     if (whatsappBot && whatsappBot.sock) {
-      await whatsappBot.sock.sendMessage(senderJid, { text: message });
+      await whatsappBot.sendMessageWithTyping(targetJid, { text: message }, 800);
       return { success: true };
     }
     return { success: false, error: 'WhatsApp bot not connected' };
@@ -219,12 +256,27 @@ ipcMain.handle('send-whatsapp-message', async (_event, senderJid, message) => {
   }
 });
 
+let pendingShopConfig = null;
 ipcMain.handle('whatsapp-set-shop-config', async (_event, config) => {
   if (whatsappBot) {
-    whatsappBot.shopConfig = config;
+    await whatsappBot.setShopConfig(config);
+    return { success: true };
+  } else {
+    pendingShopConfig = config;
     return { success: true };
   }
-  return { success: false, error: 'Bot not initialized' };
+});
+
+
+// Called by Dashboard as soon as upsertPrintJob returns the shop_order_number
+ipcMain.handle('wa-set-job-order-number', async (_event, jobId, orderNumber) => {
+  if (whatsappBot) {
+    if (!whatsappBot.jobOrderNumbers) whatsappBot.jobOrderNumbers = new Map();
+    whatsappBot.jobOrderNumbers.set(jobId, String(orderNumber));
+    console.log(`[WA-IPC] Stored order number for job ${jobId}: ${orderNumber}`);
+    return { success: true };
+  }
+  return { success: false };
 });
 
 // Auth session IPC handlers
@@ -338,6 +390,13 @@ ipcMain.handle('whatsapp-clear-jobs', async () => {
       return { success: true };
   }
   return { success: false, error: 'Bot not initialized' };
+});
+
+ipcMain.handle('whatsapp-remove-job', async (_event, jobId, options) => {
+  if (whatsappBot && jobId) {
+      return whatsappBot.removeJob(jobId, options || {});
+  }
+  return { success: false, error: 'Bot not initialized or missing jobId' };
 });
 
 ipcMain.handle('read-local-file', async (event, filePath) => {
@@ -535,13 +594,9 @@ app.whenReady().then(() => {
     callback(false);
   });
 
-  // Register custom protocol to serve local PDF files directly
-  // This allows PDF.js to load via fetch() without base64 encoding overhead
-
-  protocol.registerBufferProtocol('local-pdf', (request, callback) => {
+  // Register custom protocol to stream local PDF files directly (supports byte-range requests for large PDFs)
+  protocol.registerStreamProtocol('local-pdf', (request, callback) => {
     try {
-      // Use query parameter to avoid URL normalization issues (stripping colons, lowercasing drive letters)
-      // Format: local-pdf://read?path=C%3A%2FUsers%2F...
       const url = new URL(request.url);
       let filePath = url.searchParams.get('path');
 
@@ -553,26 +608,50 @@ app.whenReady().then(() => {
         }
       }
 
-      console.log('📂 [PROTOCOL] Request:', request.url);
-      console.log('📂 [PROTOCOL] Resolved path:', filePath);
-
       // Check if file exists
       if (!filePath || !fs.existsSync(filePath)) {
         console.error('❌ [PROTOCOL] File not found:', filePath);
-        return callback({ error: -6 }); // net::ERR_FILE_NOT_FOUND
+        return callback({ statusCode: 404, data: require('stream').Readable.from([]) });
       }
 
-      // Return the file directly as a Buffer
-      const fileBuffer = fs.readFileSync(filePath);
-      console.log(`✅ [PROTOCOL] Serving ${Math.round(fileBuffer.length / 1024)}KB`);
+      const stat = fs.statSync(filePath);
+      const totalSize = stat.size;
+      const rangeHeader = request.headers?.Range || request.headers?.range;
+
+      if (rangeHeader && typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+        const parts = rangeHeader.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? Math.min(parseInt(parts[1], 10), totalSize - 1) : totalSize - 1;
+
+        if (!Number.isNaN(start) && start >= 0 && start <= end && end < totalSize) {
+          const chunkSize = (end - start) + 1;
+          return callback({
+            statusCode: 206,
+            headers: {
+              'Content-Type': 'application/pdf',
+              'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+              'Content-Length': String(chunkSize),
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'no-store'
+            },
+            data: fs.createReadStream(filePath, { start, end })
+          });
+        }
+      }
 
       return callback({
-        mimeType: 'application/pdf',
-        data: fileBuffer
+        statusCode: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Length': String(totalSize),
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store'
+        },
+        data: fs.createReadStream(filePath)
       });
     } catch (error) {
       console.error('❌ [PROTOCOL] Error serving PDF:', error);
-      return callback({ error: -2 }); // net::ERR_FAILED
+      return callback({ statusCode: 500, data: require('stream').Readable.from([]) });
     }
   });
 
@@ -583,6 +662,10 @@ app.whenReady().then(() => {
       mainWindow.webContents.send(eventName, data);
     }
   });
+  if (pendingShopConfig) {
+    whatsappBot.setShopConfig(pendingShopConfig).catch(console.error);
+    pendingShopConfig = null;
+  }
 
   createWindow();
 
@@ -601,8 +684,11 @@ app.whenReady().then(() => {
 
   ipcMain.handle('send-wa-message', async (event, jid, text) => {
       try {
+          if (!jid || String(jid).endsWith('@g.us') || jid === 'status@broadcast') {
+              return false;
+          }
           if (typeof whatsappBot !== "undefined" && whatsappBot && whatsappBot.sock) {
-              await whatsappBot.sendMessageWithTyping(jid, { text });
+              await whatsappBot.sendMessageWithTyping(jid, { text }, 800);
               return true;
           }
           return false;
@@ -741,21 +827,25 @@ ipcMain.handle('process-pdf-with-recipe', async (event, pdfUrl, recipe) => {
     if (result.success) {
       console.log('✅ PDF processed successfully:', result.processedPath);
 
-      // Read the processed PDF and convert to base64 data URL
-      // This allows the browser to load it without file:// security restrictions
-      const pdfBuffer = fs.readFileSync(result.processedPath);
-      const base64Pdf = pdfBuffer.toString('base64');
-      const dataUrl = `data:application/pdf;base64,${base64Pdf}`;
+      const processedStat = fs.statSync(result.processedPath);
+      const localProtocolUrl = `local-pdf://read?path=${encodeURIComponent(result.processedPath)}&v=${Date.now()}`;
 
-      console.log(`📄 Converted to data URL (${Math.round(base64Pdf.length / 1024)}KB)`);
+      // Only inline small PDFs as base64 data URLs; large PDFs stream via local-pdf:// to prevent IPC/RAM spikes
+      let processedUrl = localProtocolUrl;
+      if (processedStat.size <= 10 * 1024 * 1024) {
+        const pdfBuffer = fs.readFileSync(result.processedPath);
+        processedUrl = `data:application/pdf;base64,${pdfBuffer.toString('base64')}`;
+      } else {
+        console.log(`📄 Using streaming local-pdf:// URL for large processed PDF (${Math.round(processedStat.size / 1024 / 1024)}MB)`);
+      }
 
       return {
         success: true,
         processedPath: result.processedPath,
-        processedUrl: dataUrl,  // Data URL instead of file:// URL
+        processedUrl,
         processed: result.processed,
         originalSize: result.originalSize,
-        processedSize: result.processedSize
+        processedSize: processedStat.size
       };
     } else {
       console.error('❌ PDF processing failed:', result.error);
@@ -961,30 +1051,45 @@ ipcMain.handle('get-printers', async () => {
           return VIRTUAL_NAME_KEYWORDS.some(kw => lower.includes(kw));
         };
 
-        // Fetch Name, PrinterStatus, IsDefault, PortName AND SupportedSizes using PrintCapabilitiesXML
+        // Fetch Name, PrinterStatus, IsDefault, PortName AND SupportedSizes using PrintCapabilitiesXML.
+        // Windows 7 lacks Get-Printer / Get-PrintConfiguration (introduced in Win 8), so fall back to WMI Win32_Printer.
         const psScript = `
-$printers = Get-Printer
 $results = @()
-foreach ($p in $printers) {
-    $sizes = @()
-    try {
-        $config = Get-PrintConfiguration -PrinterName $p.Name -ErrorAction SilentlyContinue
-        if ($config.PrintCapabilitiesXML) {
-            [xml]$xml = $config.PrintCapabilitiesXML
-            $ns = new-object Xml.XmlNamespaceManager $xml.NameTable
-            $ns.AddNamespace('psf', 'http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework')
-            $nodes = $xml.SelectNodes('//psf:Feature[@name=''psk:PageMediaSize'']/psf:Option', $ns)
-            foreach ($node in $nodes) {
-                $sizes += $node.name.Replace('psk:', '').Replace('ns0001:', '')
+if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
+    $printers = Get-Printer
+    foreach ($p in $printers) {
+        $sizes = @()
+        try {
+            $config = Get-PrintConfiguration -PrinterName $p.Name -ErrorAction SilentlyContinue
+            if ($config.PrintCapabilitiesXML) {
+                [xml]$xml = $config.PrintCapabilitiesXML
+                $ns = new-object Xml.XmlNamespaceManager $xml.NameTable
+                $ns.AddNamespace('psf', 'http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework')
+                $nodes = $xml.SelectNodes('//psf:Feature[@name=''psk:PageMediaSize'']/psf:Option', $ns)
+                foreach ($node in $nodes) {
+                    $sizes += $node.name.Replace('psk:', '').Replace('ns0001:', '')
+                }
             }
+        } catch {}
+        $results += @{
+            Name = $p.Name
+            PrinterStatus = $p.PrinterStatus
+            IsDefault = $p.IsDefault
+            PortName = $p.PortName
+            SupportedSizes = $sizes
         }
-    } catch {}
-    $results += @{
-        Name = $p.Name
-        PrinterStatus = $p.PrinterStatus
-        IsDefault = $p.IsDefault
-        PortName = $p.PortName
-        SupportedSizes = $sizes
+    }
+} else {
+    $wmiPrinters = Get-WmiObject -Class Win32_Printer -ErrorAction SilentlyContinue
+    foreach ($p in $wmiPrinters) {
+        $isReady = ($p.PrinterStatus -eq 3 -or $p.PrinterStatus -eq 4 -or ($p.WorkOffline -eq $false -and $p.PrinterState -eq 0))
+        $results += @{
+            Name = $p.Name
+            PrinterStatus = if ($isReady) { 1 } else { 0 }
+            IsDefault = [bool]$p.Default
+            PortName = $p.PortName
+            SupportedSizes = @()
+        }
     }
 }
 $results | ConvertTo-Json -Depth 3
@@ -1067,9 +1172,9 @@ $results | ConvertTo-Json -Depth 3
 
 ipcMain.handle('register-custom-paper-sizes', async (event, sizes) => {
   try {
-    if (psc && psc.addCustomPaperSize) {
+    if (paperSizeConfig && paperSizeConfig.addCustomPaperSize) {
       sizes.forEach(size => {
-        psc.addCustomPaperSize(size);
+        paperSizeConfig.addCustomPaperSize(size);
       });
       return { success: true };
     }
@@ -1162,13 +1267,29 @@ ipcMain.handle('download-and-print-file', async (event, fileUrl, filename, print
 
     let filePath;
 
-    // Check if fileUrl is actually a local file path that exists
-    if (fileUrl && typeof fileUrl === 'string' && fs.existsSync(fileUrl)) {
-      console.log('📂 File exists locally, skipping download:', fileUrl);
-      filePath = fileUrl;
+    // Unwrap local-pdf:// protocol URLs cleanly if passed to print
+    let resolvedInput = fileUrl;
+    if (resolvedInput && typeof resolvedInput === 'string' && resolvedInput.startsWith('local-pdf:')) {
+      try {
+        const parsed = new URL(resolvedInput);
+        const paramPath = parsed.searchParams.get('path');
+        if (paramPath) {
+          resolvedInput = paramPath;
+        }
+      } catch {}
+    }
+
+    if (resolvedInput === '__whatsapp__') {
+      throw new Error('WhatsApp local file path is not ready yet. Please retry in a moment.');
+    }
+
+    // Check if resolvedInput is actually a local file path that exists
+    if (resolvedInput && typeof resolvedInput === 'string' && fs.existsSync(resolvedInput)) {
+      console.log('📂 File exists locally, skipping download:', resolvedInput);
+      filePath = resolvedInput;
     } else {
       // Download the file
-      filePath = await downloadFile(fileUrl, filename);
+      filePath = await downloadFile(resolvedInput, filename);
       console.log('📁 File downloaded to:', filePath);
     }
 
@@ -1383,6 +1504,18 @@ ipcMain.handle('cleanup-print-files', async () => {
 // JOB MANAGEMENT FUNCTIONS
 // ============================================================================
 
+ipcMain.handle('mark-job-printing', async (_event, jobId) => {
+  try {
+    if (whatsappBot && jobId) {
+      whatsappBot.markJobPrinting(jobId);
+    }
+    return { success: true, jobId };
+  } catch (error) {
+    console.error('Error marking job as printing:', error);
+    return { success: false, error: error.message };
+  }
+});
+
 ipcMain.handle('mark-job-printed', async (event, jobId) => {
   try {
     console.log('✅ Job marked as printed:', jobId);
@@ -1444,7 +1577,11 @@ ipcMain.handle('download-cancel', async (event, jobId) => {
 ipcMain.handle('download-delete', async (event, jobId) => {
   try {
     if (!downloadManager) throw new Error('Download manager not loaded');
-    return downloadManager.deleteDownloadedFile(jobId);
+    const dmResult = downloadManager.deleteDownloadedFile(jobId);
+    if (whatsappBot && jobId) {
+      whatsappBot.removeJob(jobId, { onlyIfFinished: true });
+    }
+    return dmResult;
   } catch (error) {
     return { success: false, error: error.message };
   }

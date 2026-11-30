@@ -1,49 +1,93 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, getAggregateVotesInPollMessage } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, getAggregateVotesInPollMessage, Browsers } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const qrcode = require('qrcode');
 
+const { createClient } = require('@supabase/supabase-js');
+const supabaseUrl = 'https://nnqqdlrarfdjmyjsxxrw.supabase.co';
+const supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5ucXFkbHJhcmZkam15anN4eHJ3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NDcwMDI2MDQsImV4cCI6MjA2MjU3ODYwNH0.5E4Mbxtl4VlsKk71o6usEfwGjpHAaE9QAegL9LYYsWw';
+const supabase = createClient(supabaseUrl, supabaseKey);
+
+const ABORTED_IDLE_MS = 45 * 60 * 1000;          // Expire abandoned CONFIGURING/WAITING_FILES/APPEND_CONFIRMATION after 45m of inactivity
+const UNPRINTED_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // Expire unprinted READY/PAID jobs after 30 days
+const PRINTED_GRACE_MS = 30 * 60 * 1000;         // Keep recently printed PDFs for at least 30m (spooler + quick reprints)
+const PRINTED_MAX_AGE_MS = 24 * 60 * 60 * 1000;  // Delete printed PDFs older than 24h
+const MAX_PRINTED_JOBS_KEEP = 20;                // Keep at most 20 recent printed jobs
+const MAX_PRINTED_STORAGE_BYTES = 500 * 1024 * 1024; // 500 MB cap for completed WhatsApp PDFs
+const ORPHAN_STAGING_AGE_MS = 15 * 60 * 1000;    // Clean stale staging/pending chunks after 15m
+const ORPHAN_FILE_AGE_MS = 30 * 60 * 1000;       // Clean unreferenced leftover files in whatsapp-files after 30m
+const MAX_ERROR_LOG_BYTES = 256 * 1024;          // Trim whatsapp-error.log if > 256 KB
+
 const DICT = {
   'en_mr': {
-    colorPoll: { q: "Note: Send ONLY the files you want to print with the SAME settings.\nTo start again, choose Option 4.\n\nColor or B&W? (कलर की ब्लॅक अँड व्हाईट?)", opts: ["Color (कलर)", "B&W (ब्लॅक अँड व्हाईट)", "🗣️ हिंदी में बदलें", "Start again (पुन्हा सुरू करा)"] },
-    layoutPoll: { q: "Select Print Layout (कोणत्या लेआउट मध्ये प्रिंट हवी आहे?)", opts: ["Normal (नॉर्मल)", "📖 Booklet (बुकलेट)", "Micro (मायक्रो)"] },
-    microPoll: { q: "How many pages on one sheet? (एका पानावर किती पेजेस प्रिंट करायचे आहेत?)", opts: ["4 Pages (4 पेजेस)", "6 Pages (6 पेजेस)", "9 Pages (9 पेजेस)"] },
-    sidesPoll: { q: "Single or Double Sided? (एका साईडने प्रिंट करायची की दोन्ही साईडने?)", opts: ["Single Side (सिंगल साईड)", "Double Side (डबल साईड)"] },
-    sizePoll: { q: "Select Print Size (कोणत्या साईझची प्रिंट हवी आहे?)" },
-    copiesMsg: "How many copies do you want? Please type a number. (किती कॉपीज हव्या आहेत? कृपया नंबर टाईप करा)",
-    editPoll: { q: "📁 Total Received: {files} File(s)\n📄 Total Pages: {pages}\n*(If some files are missing due to slow internet, or if you want to add more, choose Option 3)*\n\nDo you need any editing in the file before printing? (फाईल मध्ये एडिटिंग करायचे आहे का?)", opts: ["Yes (हो)", "No (नाही)", "➕ Add more files (आणखी फाईल्स जोडा)"] },
-    queuedMsg: "✅ Document Received! (तुमची फाईल मिळाली आहे!)\n\nTo start printing immediately, please verify your order and pay securely here:\n🔗 {link}\n\n_(Regular account holders can ignore this link, your print will start automatically)_",
-    invalidNumber: "Please type a valid number for copies. (कृपया नंबर योग्य टाईप करा)",
-    magicLink: "📝 We need a few more details to complete your order.\nPlease click this secure link to select your printing options:\n{link}\n\n_Note: This link will expire in 15 minutes._",
+    quickCopiesMsg: "📄 File received — {pages} pages\n\n✅ Default print settings:\n• Paper Size: A4\n• Color: Black & White\n• Print Type: Single Sided\n• Layout: Normal (1 page per sheet)\n\nHow many copies do you want?\nPlease type a number 👇\n\n(किती कॉपीज हव्या आहेत?)",
+    confirmPoll: {
+      q: "📋 Order Summary\n\nFiles: {files}\nPages: {pages}\nCopies: {copies}\n\nPaper Size: {size}\nColor: {color}\nPrint Type: {sides}{layout}\n\nTotal Cost: Rs {cost}\n\nSelect an option below:\n\n(खालीलपैकी एक पर्याय निवडा:)",
+      opts: [
+        "✅ Send to Print",
+        "✅ Send to Print & Edit (Crop/Size)",
+        "Change Print Settings",
+        "Add More Documents"
+      ]
+    },
+    colorPoll: { q: "Note: Send ONLY the files that need the SAME print settings.\nTo start over, choose Option 5.\n\nColor or Black & White?\n\n(कृपया प्रिंटचा रंग निवडा)", opts: ["Color", "B&W", "Add more files", "Switch to Hindi", "Start again"] },
+    layoutPoll: { q: "Select the print layout:\n\n(कोणता लेआउट हवा आहे?)", opts: ["Normal", "Booklet (2 pages/sheet)", "Micro (4/6/9 pages/sheet)"] },
+    microPoll: { q: "How many pages per sheet?\n\n(एका शीटवर किती पेजेस?)", opts: ["4 Pages per sheet", "6 Pages per sheet", "9 Pages per sheet"] },
+    sidesPoll: { q: "Single sided or double sided?\n\n(एका साईडने की दोन्ही साईडने?)", opts: ["Single Sided", "Double Sided"] },
+    sizePoll: { q: "Select the paper size:\n\n(कागदाचा साईझ निवडा)", opts: ["A4", "A3", "Legal"] },
+    copiesMsg: "How many copies do you want?\nPlease type a number 👇\n\n(किती कॉपीज हव्या आहेत?)",
+    editPoll: { q: "📁 Files received: {files}  ·  Total pages: {pages}\n\n*If any files are missing, tap Option 3 to add them.*\n\nDo you need any edits before printing?\n\n(फाईलमध्ये एडिटिंग करायचे आहे का?)", opts: ["Yes, I need edits", "No, print as is", "Add more files"] },
+    queuedMsg: "✅ Order received!\n\nVerify and pay securely here:\n🔗 {link}\n\n_(Regular customers — your print will start automatically)_",
+    invalidNumber: "Please type a valid number.",
+    magicLink: "We need a few more details to complete your order.\nClick this secure link to select your print options:\n{link}\n\n_This link expires in 15 minutes._",
     appendPoll: { 
-      q: "You have a pending order with these print settings: {settings}. Do you want to add this new file to your current order with these exact same settings? (तुमची एक ऑर्डर पेंडिंग आहे. तुम्हाला ही नवीन फाईल त्याच सेटिंग्जसह प्रिंट करायची आहे का?)", 
-      opts: ["Yes, add them (Tap when all uploaded)", "No, treat as separate order"] 
+      q: "You have a pending order with these settings: {settings}\n\nAdd this new file to your current order?", 
+      opts: ["Yes, add to this order", "No, start a new order"] 
     }
   },
   'hi': {
-    colorPoll: { q: "ध्यान दें: केवल वे फ़ाइलें भेजें जिन्हें आप एक ही सेटिंग के साथ प्रिंट करना चाहते हैं।\nफिर से शुरू करने के लिए, विकल्प 4 चुनें।\n\nआपको कलर प्रिंट चाहिए या ब्लैक एंड वाइट?", opts: ["कलर", "ब्लैक एंड वाइट", "🗣️ Switch to English", "Start again (फिर से शुरू करें)"] },
-    layoutPoll: { q: "आपको किस लेआउट में प्रिंट चाहिए?", opts: ["नॉर्मल", "📖 बुकलेट", "माइक्रो"] },
-    microPoll: { q: "एक शीट पर कितने पेजेस चाहिए?", opts: ["4 पेजेस", "6 पेजेस", "9 पेजेस"] },
-    sidesPoll: { q: "सिंगल साइड प्रिंट करना है या डबल साइड?", opts: ["सिंगल साइड", "डबल साइड"] },
-    sizePoll: { q: "आपको कौन सा साइज चाहिए?" },
-    copiesMsg: "आपको कितनी कॉपी चाहिए? (कृपया नंबर टाइप करें)",
-    editPoll: { q: "📁 कुल प्राप्त: {files} फ़ाइलें\n📄 कुल पेजेस: {pages}\n*(यदि धीमे इंटरनेट के कारण कुछ फ़ाइलें गायब हैं, या यदि आप और जोड़ना चाहते हैं, तो विकल्प 3 चुनें)*\n\nक्या आपको प्रिंट से पहले फाइल में कोई एडिटिंग करवानी है?", opts: ["हाँ (Yes)", "नहीं (No)", "➕ Add more files (और फ़ाइलें जोड़ें)"] },
-    queuedMsg: "✅ डॉक्यूमेंट प्राप्त हुआ!\n\nतुरंत प्रिंट शुरू करने के लिए कृपया अपना ऑर्डर वेरीफाई करें और यहां सुरक्षित रूप से भुगतान करें:\n🔗 {link}\n\n_(रेगुलर अकाउंट होल्डर्स इस लिंक को इग्नोर कर सकते हैं, आपका प्रिंट अपने आप शुरू हो जाएगा)_",
-    invalidNumber: "कृपया नंबर सही टाइप करें।",
-    magicLink: "📝 अपना ऑर्डर पूरा करने के लिए हमें कुछ और जानकारी चाहिए।\nकृपया अपने प्रिंटिंग ऑप्शंस चुनने के लिए इस सुरक्षित लिंक पर क्लिक करें:\n{link}\n\n_Note: यह लिंक 15 मिनट में एक्सपायर हो जाएगा।_",
+    quickCopiesMsg: "📄 फ़ाइल मिल गई — {pages} पेज\n\n✅ डिफ़ॉल्ट प्रिंट सेटिंग:\n• पेपर साइज: A4\n• रंग: ब्लैक एंड वाइट\n• प्रिंट टाइप: सिंगल साइड\n• लेआउट: नॉर्मल\n\nआपको कितनी कॉपी चाहिए?\nनंबर टाइप करें 👇",
+    confirmPoll: {
+      q: "📋 ऑर्डर समरी\n\nफाइलें: {files}\nपेज: {pages}\nकॉपी: {copies}\n\nपेपर साइज: {size}\nरंग: {color}\nप्रिंट टाइप: {sides}{layout}\n\nकुल लागत: Rs {cost}\n\nएक विकल्प चुनें:",
+      opts: [
+        "✅ प्रिंट के लिए भेजें",
+        "✅ प्रिंट के लिए भेजें व बदलाव करें (Crop/Size)",
+        "प्रिंट सेटिंग बदलें",
+        "और फाइलें जोड़ें"
+      ]
+    },
+    colorPoll: { q: "सिर्फ वही फ़ाइलें भेजें जिन्हें एक ही सेटिंग से प्रिंट करना है।\nफिर से शुरू करने के लिए विकल्प 5 चुनें।\n\nकलर चाहिए या ब्लैक एंड वाइट?", opts: ["कलर", "ब्लैक एंड वाइट", "और फ़ाइलें जोड़ें", "Switch to English", "फिर से शुरू करें"] },
+    layoutPoll: { q: "प्रिंट लेआउट चुनें:", opts: ["नॉर्मल", "बुकलेट (2 पेज/शीट)", "माइक्रो (4/6/9 पेज/शीट)"] },
+    microPoll: { q: "एक शीट पर कितने पेज चाहिए?", opts: ["4 पेज", "6 पेज", "9 पेज"] },
+    sidesPoll: { q: "सिंगल साइड या डबल साइड?", opts: ["सिंगल साइड", "डबल साइड"] },
+    sizePoll: { q: "पेपर साइज चुनें:" },
+    copiesMsg: "आपको कितनी कॉपी चाहिए?\nनंबर टाइप करें 👇",
+    editPoll: { q: "📁 फाइलें मिलीं: {files}  ·  पेज: {pages}\n\nप्रिंट से पहले कोई बदलाव चाहिए?", opts: ["हाँ, बदलाव चाहिए", "नहीं, ऐसे ही प्रिंट करें", "और फ़ाइलें जोड़ें"] },
+    queuedMsg: "✅ ऑर्डर मिल गया!\n\nयहाँ सुरक्षित पेमेंट करें:\n🔗 {link}\n\n_(रेगुलर ग्राहक — आपका प्रिंट अपने आप शुरू होगा)_",
+    invalidNumber: "कृपया सही नंबर टाइप करें।",
+    magicLink: "ऑर्डर पूरा करने के लिए इस लिंक पर क्लिक करें:\n{link}\n\n_यह लिंक 15 मिनट में एक्सपायर होगा।_",
     appendPoll: { 
-      q: "You have a pending order with these print settings: {settings}. Do you want to add this new file to your current order with these exact same settings? (आपका एक पेंडिंग ऑर्डर है। क्या आप इस नई फ़ाइल को उसी सेटिंग्स के साथ प्रिंट करना चाहते हैं?)", 
-      opts: ["Yes, add them (Tap when all uploaded)", "No, treat as separate order"] 
+      q: "आपका एक पेंडिंग ऑर्डर है इन सेटिंग्स के साथ: {settings}\n\nक्या इस नई फ़ाइल को उसी ऑर्डर में जोड़ें?", 
+      opts: ["हाँ, इस ऑर्डर में जोड़ें", "नहीं, नया ऑर्डर बनाएं"] 
     }
   }
 };
 
 function mapOptionToStandard(opt) {
     if (!opt) return opt;
-    if (opt.includes('Color') || opt.includes('कलर')) return 'Color';
-    if (opt.includes('B&W') || opt.includes('ब्लैक एंड वाइट') || opt.includes('ब्लॅक अँड व्हाईट')) return 'B&W';
+    if (opt.includes('Print As Is') || opt.includes('Send to Print') || opt.includes('प्रिंट के लिए भेजें') || opt.includes('Confirm & Send Payment Link')) {
+        // If it includes edit, it's NEED_EDIT, else CONFIRM_PAY
+        if (opt.includes('Edit') || opt.includes('बदलाव करें')) return 'NEED_EDIT';
+        return 'CONFIRM_PAY';
+    }
+    if (opt.includes('Request Edit') || opt.includes('बदलाव करें') || opt.includes('Edit File')) return 'NEED_EDIT';
+    if (opt.includes('Change Print Settings') || opt.includes('प्रिंट सेटिंग बदलें')) return 'CUSTOM_SETTINGS';
+    if (opt.includes('Add More Documents') || opt.includes('और फाइलें जोड़ें')) return 'ADD_MORE_DOCS';
+    // --- ORIGINAL options ---
+    if (opt.includes('Color') || opt.includes('रंग') || opt.includes('कलर')) return 'Color';
+    if (opt.includes('B&W') || opt.includes('Black & White') || opt.includes('ब्लैक एंड व्हाइट') || opt.includes('ब्लॅक अँड व्हाईट') || opt.includes('ब्लैक एंड वाइट')) return 'B&W';
     if (opt.includes('Normal') || opt.includes('नॉर्मल')) return 'Normal';
     if (opt.includes('Booklet') || opt.includes('बुकलेट')) return 'Booklet';
     if (opt.includes('Micro') || opt.includes('माइक्रो') || opt.includes('मायक्रो')) return 'Micro';
@@ -62,12 +106,22 @@ class WhatsAppBot {
         this.userDataPath = userDataPath;
         this.sendEventToRenderer = sendEventToRenderer;
         this.authDir = path.join(this.userDataPath, 'whatsapp-auth');
-        this.tempDir = path.join(os.tmpdir(), 'whatsapp-print-jobs');
+        this.tempDir = path.join(this.userDataPath, 'whatsapp-files');
+        this.stagingDir = path.join(this.tempDir, '_staging');
+        this.errorLogPath = path.join(this.tempDir, 'whatsapp-error.log');
         this.sock = null;
         this.status = 'DISCONNECTED';
         this.qrCode = null;
         this.user = null;
         this.lidToPhone = new Map();
+        this.processedMessages = new Set();
+
+        if (!fs.existsSync(this.tempDir)) {
+            fs.mkdirSync(this.tempDir, { recursive: true });
+        }
+        if (!fs.existsSync(this.stagingDir)) {
+            fs.mkdirSync(this.stagingDir, { recursive: true });
+        }
         
         // Load persistent LID mapping cache
         this.lidMapPath = path.join(this.userDataPath, 'lid-mapping.json');
@@ -77,32 +131,44 @@ class WhatsAppBot {
         this.jobsFilePath = path.join(this.userDataPath, 'wa-jobs.json');
         this.loadJobs();
         
+        // Load shopConfig from disk (persisted from last session so it's available before renderer loads)
+        this.shopConfigPath = path.join(this.userDataPath, 'wa-shop-config.json');
         this.shopConfig = { shopId: '', printers: [], costs: [] };
+        this.loadShopConfig();
+        
         this.pollMessages = new Map();
         this.pendingBatches = new Map();
+        this.inFlightBatches = new Map();
+        this._lastOrphanSweepAt = 0;
+
+        // Defer startup orphan sweep slightly so app boot stays instant
+        const startupSweepTimer = setTimeout(() => {
+            this.sweepOrphanFiles();
+        }, 15000);
+        if (startupSweepTimer.unref) startupSweepTimer.unref();
         
-        if (!fs.existsSync(this.tempDir)) {
-            fs.mkdirSync(this.tempDir, { recursive: true });
-        }
-        
-        // Job Expiration TTL (30 minutes)
-        setInterval(() => {
-            let changed = false;
-            const now = Date.now();
-            for (const [jobId, job] of this.jobs.entries()) {
-                if (job.status !== 'PAID' && job.status !== 'PRINTING' && job.status !== 'COMPLETED') {
-                    if (now - job.timestamp > 30 * 60 * 1000) {
-                        console.log(`[WA] Job ${jobId} expired due to inactivity.`);
-                        this.jobs.delete(jobId);
-                        changed = true;
-                    }
-                }
-            }
-            if (changed) {
-                this.saveJobs();
-                this.broadcastJobs();
-            }
+        // Periodic smart retention & orphan file sweep (every 60s)
+        const maintenanceTimer = setInterval(() => {
+            this.runMaintenanceCycle();
         }, 60000);
+        if (maintenanceTimer.unref) maintenanceTimer.unref();
+    }
+
+    isSameSender(senderA, senderB) {
+        if (senderA === senderB) return true;
+        
+        const extractPhone = (jid) => {
+            if (!jid) return null;
+            if (jid.includes('@lid')) {
+                const rawLid = jid.split('@')[0].split(':')[0];
+                return this.lidToPhone.get(jid) || this.lidToPhone.get(rawLid + '@lid') || this.lidToPhone.get(rawLid) || null;
+            }
+            return jid.split('@')[0].split(':')[0];
+        };
+        
+        const phoneA = extractPhone(senderA);
+        const phoneB = extractPhone(senderB);
+        return (phoneA && phoneB && phoneA === phoneB);
     }
 
     async connect() {
@@ -111,6 +177,7 @@ class WhatsAppBot {
         this.broadcastStatus();
 
         try {
+            // Fetch latest version dynamically to avoid 405 Method Not Allowed error
             const { version } = await fetchLatestBaileysVersion();
             const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
 
@@ -120,8 +187,16 @@ class WhatsAppBot {
             this.sock = makeWASocket({
                 version,
                 auth: state,
+                browser: Browsers.macOS('Desktop'),
                 printQRInTerminal: false,
-                logger: pino({ level: 'info' }), // change to 'info' for debugging
+                logger: pino({ level: 'silent' }, pino.destination({ dest: process.platform === 'win32' ? 'nul' : '/dev/null', sync: false })),
+                connectTimeoutMs: 60000,
+                defaultQueryTimeoutMs: 60000,
+                keepAliveIntervalMs: 30000,
+                syncFullHistory: false,
+                markOnlineOnConnect: false,
+                generateHighQualityLinkPreview: false,
+                retryRequestDelayMs: 2000,
                 getMessage: async (key) => {
                     const msg = this.pollMessages.get(key.id);
                     return msg?.message || undefined;
@@ -155,15 +230,45 @@ class WhatsAppBot {
             if (connection === 'close') {
                 this.status = 'DISCONNECTED';
                 this.qrCode = null;
-                const shouldReconnect = (lastDisconnect?.error)?.output?.statusCode !== DisconnectReason.loggedOut;
+                const statusCode = (lastDisconnect?.error)?.output?.statusCode;
+                const errorReason = (lastDisconnect?.error)?.data?.reason;
+                const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
                 
-                if (shouldReconnect) {
+                if (statusCode === 405 || errorReason === '405') {
+                    // 405 = stale session files. Clear session files (NOT creds.json) and reconnect.
+                    console.warn(`[WA] ⚠️ 405 Method Not Allowed (location: ${(lastDisconnect?.error)?.data?.location || 'unknown'}). Clearing stale session files...`);
+                    try {
+                        const files = fs.readdirSync(this.authDir);
+                        let cleared = 0;
+                        for (const f of files) {
+                            // Delete session-*.json files but keep creds.json, app-state-*, etc.
+                            if (f.startsWith('session-') && f.endsWith('.json')) {
+                                fs.unlinkSync(path.join(this.authDir, f));
+                                cleared++;
+                            }
+                        }
+                        console.log(`[WA] Cleared ${cleared} stale session files. Reconnecting...`);
+                    } catch(e) {
+                        console.error('[WA] Failed to clear session files:', e.message);
+                    }
+                    // Use longer delay for 405 to avoid rapid-fire retries
+                    const delay = Math.min(5000 * (this._reconnectAttempts405 || 1), 30000);
+                    this._reconnectAttempts405 = ((this._reconnectAttempts405 || 0) + 1);
+                    console.log(`[WA] Reconnecting in ${delay / 1000}s (attempt ${this._reconnectAttempts405})...`);
+                    this.broadcastStatus();
+                    setTimeout(() => {
+                        this.status = 'DISCONNECTED'; // Reset so connect() proceeds
+                        this.connect();
+                    }, delay);
+                } else if (shouldReconnect) {
                     console.error('WhatsApp connection closed due to error:', lastDisconnect?.error, 'reconnecting...');
+                    this._reconnectAttempts405 = 0; // Reset 405 counter on normal reconnect
                     setTimeout(() => {
                         this.connect();
                     }, 2000);
                 } else {
                     console.log('WhatsApp logged out. Clearing auth and regenerating QR...');
+                    this._reconnectAttempts405 = 0;
                     if (this.sock) {
                         this.sock = null;
                     }
@@ -184,7 +289,27 @@ class WhatsAppBot {
                 console.log('WhatsApp connected successfully!');
                 this.status = 'CONNECTED';
                 this.qrCode = null;
+                this._reconnectAttempts405 = 0; // Reset 405 counter on successful connect
                 this.user = this.sock.user;
+                // Store own phone so we never send to ourselves or poison LID map with own number
+                if (this.sock.user?.id) {
+                    this.ownPhone = this.sock.user.id.split(':')[0].split('@')[0];
+                    console.log(`[WA] Own phone stored: ${this.ownPhone}`);
+                    // Clean up any corrupted LID map entries that point to our own number
+                    // (except for our own LID which is legitimate)
+                    const ownLid = this.sock.user?.lid?.split(':')[0]?.split('@')[0];
+                    let cleaned = 0;
+                    for (const [lid, phone] of this.lidToPhone.entries()) {
+                        if (phone === this.ownPhone && lid !== (ownLid + '@lid') && lid !== this.sock.user?.lid) {
+                            this.lidToPhone.delete(lid);
+                            cleaned++;
+                        }
+                    }
+                    if (cleaned > 0) {
+                        console.log(`[WA] Cleaned ${cleaned} corrupted LID map entries pointing to own phone`);
+                        this.saveLidMap();
+                    }
+                }
                 this.broadcastStatus();
             }
         });
@@ -234,6 +359,9 @@ class WhatsAppBot {
 
         this.sock.ev.on('messages.update', async (events) => {
             for (const { key, update } of events) {
+                if (key?.remoteJid && (key.remoteJid.endsWith('@g.us') || key.remoteJid === 'status@broadcast')) {
+                    continue;
+                }
                 if (update.pollUpdates) {
                     console.log(`[WA-DEBUG] Received poll update for msg ID: ${key.id}`);
                     const pollCreationMsg = this.pollMessages.get(key.id);
@@ -250,12 +378,15 @@ class WhatsAppBot {
                             console.log(`[WA-DEBUG] Selected option: ${selectedOption}`);
                             
                             if (selectedOption) {
-                                // Extract the sender correctly. The key.remoteJid is the sender for private messages
-                                let sender = key.remoteJid;
-                                if (key.participant) sender = key.participant; // Group fallback
+                                const sender = key.remoteJid;
+                                if (!sender || sender.endsWith('@g.us') || sender === 'status@broadcast') continue;
 
-                                // Since the user might be using LID or Phone JID, we find the job that matches
-                                const job = Array.from(this.jobs.values()).find(j => j.status === 'CONFIGURING' && (j.senderJid === sender || sender.includes(j.senderJid.split('@')[0])));
+                                // Use robust isSameSender matching instead of fragile includes()
+                                const allConfiguring = Array.from(this.jobs.values()).filter(j => 
+                                    (j.status === 'CONFIGURING' || j.status === 'WAITING_FILES' || j.status === 'READY' || j.status === 'APPEND_CONFIRMATION') && 
+                                    this.isSameSender(j.senderJid, sender)
+                                );
+                                const job = allConfiguring.length > 0 ? allConfiguring[allConfiguring.length - 1] : null;
                                 
                                 if (job) {
                                     await this.processVote(job, sender, selectedOption);
@@ -297,11 +428,242 @@ class WhatsAppBot {
         }
     }
 
+    _normalizePath(targetPath) {
+        if (!targetPath || typeof targetPath !== 'string') return '';
+        const resolved = path.resolve(targetPath);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    }
+
+    _writeJsonAtomic(filePath, data) {
+        const dir = path.dirname(filePath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const tmpPath = `${filePath}.tmp`;
+        const bakPath = `${filePath}.bak`;
+        const json = JSON.stringify(data, null, 2);
+        fs.writeFileSync(tmpPath, json, 'utf8');
+        if (fs.existsSync(filePath)) {
+            try {
+                fs.copyFileSync(filePath, bakPath);
+            } catch {}
+        }
+        try {
+            fs.renameSync(tmpPath, filePath);
+        } catch {
+            fs.writeFileSync(filePath, json, 'utf8');
+            try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+        }
+    }
+
+    _readJsonWithBackup(filePath) {
+        const candidates = [filePath, `${filePath}.bak`];
+        for (const candidate of candidates) {
+            if (!fs.existsSync(candidate)) continue;
+            try {
+                const raw = fs.readFileSync(candidate, 'utf8');
+                if (!raw || !raw.trim()) continue;
+                return JSON.parse(raw);
+            } catch (err) {
+                console.warn(`[WA] Failed to parse ${path.basename(candidate)}:`, err.message);
+            }
+        }
+        return null;
+    }
+
+    _collectActivePaths(ignoreJobId = null) {
+        const active = new Set();
+        for (const [id, job] of this.jobs.entries()) {
+            if (ignoreJobId && id === ignoreJobId) continue;
+            if (job?.filePath) active.add(this._normalizePath(job.filePath));
+            if (job?.pendingAppendPath) active.add(this._normalizePath(job.pendingAppendPath));
+        }
+        for (const batch of [...this.pendingBatches.values(), ...this.inFlightBatches.values()]) {
+            for (const f of batch?.files || []) {
+                if (f?.tempFilePath) active.add(this._normalizePath(f.tempFilePath));
+            }
+        }
+        return active;
+    }
+
+    _safeUnlink(filePath, reason = '') {
+        if (!filePath || !fs.existsSync(filePath)) return false;
+        try {
+            fs.unlinkSync(filePath);
+            console.log(`[WA-CLEANUP] Deleted ${path.basename(filePath)}${reason ? ` (${reason})` : ''}`);
+            return true;
+        } catch (err) {
+            if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) {
+                console.warn(`[WA-CLEANUP] File busy/locked, will retry in sweep: ${path.basename(filePath)}`);
+            } else {
+                console.error(`[WA-CLEANUP] Failed to delete ${filePath}:`, err.message);
+            }
+            return false;
+        }
+    }
+
+    _deleteJobFiles(job, ignoreJobId = null, reason = '') {
+        if (!job) return;
+        const activePaths = this._collectActivePaths(ignoreJobId || job.id);
+        if (job.filePath && !activePaths.has(this._normalizePath(job.filePath))) {
+            this._safeUnlink(job.filePath, reason || job.status);
+        }
+        if (job.pendingAppendPath && !activePaths.has(this._normalizePath(job.pendingAppendPath))) {
+            this._safeUnlink(job.pendingAppendPath, reason ? `${reason} pending` : 'pending append');
+        }
+        delete job.pendingAppendPath;
+    }
+
+    _pruneJobsInMemory() {
+        const now = Date.now();
+        let changed = false;
+        const printedJobs = [];
+
+        for (const [id, job] of Array.from(this.jobs.entries())) {
+            const lastActivity = job.updatedAt || job.timestamp || 0;
+
+            if (job.status === 'CANCELLED') {
+                const cancelledAt = job.cancelledAt || lastActivity;
+                // Keep UI-cancelled jobs briefly if recent; drop immediately once past grace period or missing file
+                if (!job.filePath || !fs.existsSync(job.filePath) || now - cancelledAt > PRINTED_GRACE_MS) {
+                    this._deleteJobFiles(job, id, 'cancelled');
+                    this.jobs.delete(id);
+                    changed = true;
+                }
+                continue;
+            }
+
+            if (job.status === 'COMPLETED' || job.status === 'PRINTED') {
+                printedJobs.push([id, job]);
+                continue;
+            }
+
+            if (
+                (job.status === 'CONFIGURING' || job.status === 'WAITING_FILES' || job.status === 'APPEND_CONFIRMATION') &&
+                now - lastActivity > ABORTED_IDLE_MS
+            ) {
+                console.log(`[WA-CLEANUP] Expiring idle ${job.status} job ${id}`);
+                this._deleteJobFiles(job, id, 'abandoned');
+                this.jobs.delete(id);
+                changed = true;
+                continue;
+            }
+
+            if (now - lastActivity > UNPRINTED_MAX_AGE_MS) {
+                console.log(`[WA-CLEANUP] Expiring 30-day unprinted job ${id}`);
+                this._deleteJobFiles(job, id, '30d unprinted');
+                this.jobs.delete(id);
+                changed = true;
+            }
+        }
+
+        // Smart printed job retention: sort oldest-printed first (`printedAt`, not upload time)
+        printedJobs.sort((a, b) => {
+            const ta = a[1].printedAt || a[1].updatedAt || a[1].timestamp || 0;
+            const tb = b[1].printedAt || b[1].updatedAt || b[1].timestamp || 0;
+            return ta - tb;
+        });
+
+        let totalPrintedBytes = 0;
+        const jobFileSizes = new Map();
+        for (const [id, job] of printedJobs) {
+            let size = 0;
+            if (job.filePath && fs.existsSync(job.filePath)) {
+                try {
+                    size = fs.statSync(job.filePath).size || 0;
+                } catch {}
+            }
+            jobFileSizes.set(id, size);
+            totalPrintedBytes += size;
+        }
+
+        let remainingCount = printedJobs.length;
+        for (const [id, job] of printedJobs) {
+            const printedAt = job.printedAt || job.updatedAt || job.timestamp || 0;
+            const pastGrace = now - printedAt >= PRINTED_GRACE_MS;
+            const fileMissing = !job.filePath || !fs.existsSync(job.filePath);
+
+            if (fileMissing && pastGrace) {
+                this._deleteJobFiles(job, id, 'printed missing');
+                this.jobs.delete(id);
+                remainingCount--;
+                changed = true;
+                continue;
+            }
+
+            if (!pastGrace) continue;
+
+            const overAge = now - printedAt > PRINTED_MAX_AGE_MS;
+            const overCount = remainingCount > MAX_PRINTED_JOBS_KEEP;
+            const overQuota = totalPrintedBytes > MAX_PRINTED_STORAGE_BYTES;
+
+            if (overAge || overCount || overQuota) {
+                const reason = overQuota ? 'storage quota' : (overAge ? '24h printed age' : 'max printed count');
+                this._deleteJobFiles(job, id, reason);
+                totalPrintedBytes -= (jobFileSizes.get(id) || 0);
+                this.jobs.delete(id);
+                remainingCount--;
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
+    sweepOrphanFiles() {
+        const now = Date.now();
+        this._lastOrphanSweepAt = now;
+        try {
+            const activePaths = this._collectActivePaths();
+
+            const sweepDir = (dirPath, isStagingSubdir) => {
+                if (!fs.existsSync(dirPath)) return;
+                const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+                for (const entry of entries) {
+                    if (!entry.isFile()) continue;
+                    const fullPath = path.join(dirPath, entry.name);
+                    if (entry.name === 'whatsapp-error.log') {
+                        try {
+                            const st = fs.statSync(fullPath);
+                            if (st.size > MAX_ERROR_LOG_BYTES) {
+                                fs.writeFileSync(fullPath, '[truncated previous log]\n', 'utf8');
+                            }
+                        } catch {}
+                        continue;
+                    }
+                    if (activePaths.has(this._normalizePath(fullPath))) continue;
+                    try {
+                        const stats = fs.statSync(fullPath);
+                        const lastModified = stats.mtimeMs || stats.birthtimeMs || 0;
+                        const ageMs = now - lastModified;
+                        const isTransient = isStagingSubdir || entry.name.startsWith('staging_') || entry.name.startsWith('pending_');
+                        const maxAge = isTransient ? ORPHAN_STAGING_AGE_MS : ORPHAN_FILE_AGE_MS;
+                        if (ageMs > maxAge) {
+                            this._safeUnlink(fullPath, isTransient ? 'orphan staging' : 'orphan leftover');
+                        }
+                    } catch {}
+                }
+            };
+
+            sweepDir(this.stagingDir, true);
+            sweepDir(this.tempDir, false);
+        } catch (err) {
+            console.warn('[WA-CLEANUP] Orphan sweep error:', err.message);
+        }
+    }
+
+    runMaintenanceCycle() {
+        const changed = this._pruneJobsInMemory();
+        if (changed) {
+            this.saveJobs();
+            this.broadcastJobs();
+        }
+        if (Date.now() - this._lastOrphanSweepAt >= 15 * 60 * 1000) {
+            this.sweepOrphanFiles();
+        }
+    }
+
     saveLidMap() {
         try {
-            if (!fs.existsSync(this.userDataPath)) fs.mkdirSync(this.userDataPath, { recursive: true });
-            const obj = Object.fromEntries(this.lidToPhone);
-            fs.writeFileSync(this.lidMapPath, JSON.stringify(obj, null, 2));
+            this._writeJsonAtomic(this.lidMapPath, Object.fromEntries(this.lidToPhone));
             this.checkStuckJobs();
         } catch(e) {
             console.error('[WA] Failed to save lid map:', e.message);
@@ -310,19 +672,18 @@ class WhatsAppBot {
 
     loadLidMap() {
         try {
-            let loadPath = this.lidMapPath;
+            const loadPath = this.lidMapPath;
             const defaultPath = path.join(__dirname, 'default-lid-mapping.json');
 
             // If it's a fresh install on a new PC, the AppData mapping won't exist yet
             if (!fs.existsSync(loadPath) && fs.existsSync(defaultPath)) {
                 console.log('[WA] New install detected: pre-loading bundled LID mappings');
-                // Copy it to AppData so future updates save correctly
-                if (!fs.existsSync(this.authDir)) fs.mkdirSync(this.authDir, { recursive: true });
+                if (!fs.existsSync(this.userDataPath)) fs.mkdirSync(this.userDataPath, { recursive: true });
                 fs.copyFileSync(defaultPath, loadPath);
             }
 
-            if (fs.existsSync(loadPath)) {
-                const data = JSON.parse(fs.readFileSync(loadPath, 'utf8'));
+            const data = this._readJsonWithBackup(loadPath);
+            if (data) {
                 for (const [k, v] of Object.entries(data)) {
                     this.lidToPhone.set(k, v);
                 }
@@ -335,12 +696,15 @@ class WhatsAppBot {
 
     loadJobs() {
         try {
-            if (fs.existsSync(this.jobsFilePath)) {
-                const data = JSON.parse(fs.readFileSync(this.jobsFilePath, 'utf8'));
+            const data = this._readJsonWithBackup(this.jobsFilePath);
+            if (data) {
                 for (const [k, v] of Object.entries(data)) {
                     this.jobs.set(k, v);
                 }
                 console.log(`[WA] Loaded ${this.jobs.size} WA jobs from disk`);
+                if (this._pruneJobsInMemory()) {
+                    this.saveJobs();
+                }
             }
         } catch(e) {
             console.error('[WA] Failed to load jobs:', e.message);
@@ -349,54 +713,139 @@ class WhatsAppBot {
 
     saveJobs() {
         try {
-            if (!fs.existsSync(this.userDataPath)) fs.mkdirSync(this.userDataPath, { recursive: true });
-            
-            // Limit completed jobs to 20
-            const allJobs = Array.from(this.jobs.entries());
-            const completedJobs = allJobs.filter(([id, job]) => job.status === 'COMPLETED' || job.status === 'PRINTED');
-            const uncompletedJobs = allJobs.filter(([id, job]) => job.status !== 'COMPLETED' && job.status !== 'PRINTED');
-            
-            if (completedJobs.length > 20) {
-                // Sort by timestamp if available, else just take the last 20 (assuming newest are at the end)
-                // We'll just slice the array from the end to get the last 20
-                const jobsToKeep = completedJobs.slice(-20);
-                const jobsToRemove = completedJobs.slice(0, completedJobs.length - 20);
-                
-                // Remove old jobs from Map
-                for (const [id, job] of jobsToRemove) {
-                    // Delete associated file to prevent disk space leaks
-                    if (job.filePath && fs.existsSync(job.filePath)) {
-                        try {
-                            fs.unlinkSync(job.filePath);
-                            console.log(`[WA] Cleaned up file for old job: ${job.filePath}`);
-                        } catch (err) {
-                            console.error(`[WA] Failed to delete old job file: ${job.filePath}`, err);
-                        }
-                    }
-                    this.jobs.delete(id);
-                }
-            }
-            
-            const obj = Object.fromEntries(this.jobs);
-            fs.writeFileSync(this.jobsFilePath, JSON.stringify(obj, null, 2));
+            this._pruneJobsInMemory();
+            this._writeJsonAtomic(this.jobsFilePath, Object.fromEntries(this.jobs));
         } catch(e) {
             console.error('[WA] Failed to save jobs:', e.message);
+        }
+    }
+
+    markJobPrinting(jobId) {
+        if (this.jobs.has(jobId)) {
+            const job = this.jobs.get(jobId);
+            job.status = 'PRINTING';
+            job.updatedAt = Date.now();
+            this.broadcastJobs();
         }
     }
 
     markJobPrinted(jobId) {
         if (this.jobs.has(jobId)) {
             const job = this.jobs.get(jobId);
+            const now = Date.now();
             job.status = 'COMPLETED';
-            this.saveJobs();
+            job.printedAt = now;
+            job.updatedAt = now;
             this.broadcastJobs();
         }
     }
+
+    removeJob(jobId, { onlyIfFinished = false, cancelOnly = false } = {}) {
+        const job = this.jobs.get(jobId);
+        if (!job) return { success: false, removed: false };
+
+        const isFinished = job.status === 'COMPLETED' || job.status === 'PRINTED' || job.status === 'CANCELLED';
+        if (onlyIfFinished && !isFinished) {
+            return { success: false, removed: false, skippedActive: true };
+        }
+
+        if (cancelOnly && !isFinished) {
+            const now = Date.now();
+            job.status = 'CANCELLED';
+            job.cancelledAt = now;
+            job.updatedAt = now;
+            this.broadcastJobs();
+            return { success: true, cancelled: true };
+        }
+
+        this._deleteJobFiles(job, jobId, 'removed');
+        this.jobs.delete(jobId);
+        this.broadcastJobs();
+        return { success: true, removed: true };
+    }
+
+    saveShopConfig() {
+        try {
+            if (!this.shopConfigPath) return;
+            // Only persist shopId and costs (not full printer objects — to keep file lean)
+            const toSave = {
+                shopId: this.shopConfig?.shopId || '',
+                costs: this.shopConfig?.costs || []
+            };
+            this._writeJsonAtomic(this.shopConfigPath, toSave);
+            console.log(`[WA] shopConfig saved to disk (shopId: ${toSave.shopId})`);
+        } catch(e) {
+            console.error('[WA] Failed to save shopConfig:', e.message);
+        }
+    }
+
+    loadShopConfig() {
+        try {
+            if (this.shopConfigPath) {
+                const saved = this._readJsonWithBackup(this.shopConfigPath);
+                if (saved?.shopId) {
+                    this.shopConfig = { shopId: saved.shopId, printers: [], costs: saved.costs || [] };
+                    console.log(`[WA] Loaded shopConfig from disk (shopId: ${saved.shopId}, costs: ${(saved.costs || []).length})`);
+                }
+            }
+        } catch(e) {
+            console.error('[WA] Failed to load shopConfig:', e.message);
+        }
+    }
+
+    /**
+     * Called from main.js IPC handler instead of directly assigning shopConfig.
+     * Persists config to disk and flushes any pending Supabase upserts that
+     * were queued because shopId wasn't available yet when the job arrived.
+     */
+    async setShopConfig(config) {
+        this.shopConfig = config;
+        this.saveShopConfig();
+
+        // Flush any jobs that were received before shopConfig was ready
+        if (this._pendingSupabaseUpserts && this._pendingSupabaseUpserts.size > 0 && config.shopId) {
+            console.log(`[WA] Flushing ${this._pendingSupabaseUpserts.size} pending Supabase upserts now that shopConfig is ready`);
+            for (const [jobId, { totalPages, job }] of this._pendingSupabaseUpserts.entries()) {
+                try {
+                    console.log(`[WA] Flushing pending upsert for job ${jobId}`);
+                    const { data, error } = await supabase.from('print_jobs').upsert({
+                        id: jobId,
+                        shop_id: config.shopId,
+                        filename: job.fileName || 'image.pdf',
+                        customer_name: job.sender?.substring(0, 50) || 'Unknown',
+                        customer_phone: job.phoneNumber?.replace(/\D/g, '').substring(0, 15) || null,
+                        file_url: '__whatsapp__',
+                        job_status: 'pending',
+                        total_cost: 0,
+                        total_pages: totalPages,
+                        paper_size: 'A4',
+                        color_mode: 'BW',
+                        print_type: 'Single',
+                        copies: 1
+                    }).select('shop_order_number').single();
+                    if (error) {
+                        console.error(`[WA] Flushed upsert error for job ${jobId}:`, error.message || error);
+                    } else if (data && data.shop_order_number) {
+                        if (!this.jobOrderNumbers) this.jobOrderNumbers = new Map();
+                        this.jobOrderNumbers.set(jobId, String(data.shop_order_number));
+                        job.shopOrderNumber = String(data.shop_order_number);
+                        this.broadcastJobs();
+                        console.log(`[WA] Flushed job ${jobId} to Supabase. Order number: ${data.shop_order_number}`);
+                    }
+                } catch(err) {
+                    console.error(`[WA] Failed flushing Supabase upsert for job ${jobId}:`, err);
+                }
+            }
+            this._pendingSupabaseUpserts.clear();
+        }
+    }
+
 
     buildLidMapFromCreds() {
         try {
             const credsPath = path.join(this.authDir, 'creds.json');
             if (!fs.existsSync(credsPath)) return;
+
             const creds = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
             let changed = false;
             // Own number
@@ -444,16 +893,50 @@ class WhatsAppBot {
             return;
         }
 
+        // UNWRAP MESSAGE (Ephemeral, View Once, Captions)
+        let actualMsg = msg.message;
+        if (actualMsg?.ephemeralMessage) actualMsg = actualMsg.ephemeralMessage.message;
+        if (actualMsg?.viewOnceMessage) actualMsg = actualMsg.viewOnceMessage.message;
+        if (actualMsg?.viewOnceMessageV2) actualMsg = actualMsg.viewOnceMessageV2.message;
+        if (actualMsg?.documentWithCaptionMessage) actualMsg = actualMsg.documentWithCaptionMessage.message;
+
+        // DEDUPLICATION: WhatsApp Multi-Device can deliver the same message twice (Standard JID & LID)
+        if (msg.key?.id) {
+            if (this.processedMessages.has(msg.key.id)) {
+                console.log(`[WA] Duplicate message ${msg.key.id} ignored`);
+                return;
+            }
+            this.processedMessages.add(msg.key.id);
+            if (this.processedMessages.size > 1000) {
+                const firstItem = this.processedMessages.values().next().value;
+                this.processedMessages.delete(firstItem);
+            }
+        }
+
+        // Only process pollCreationMessage if fromMe is true, ignore ALL OTHER fromMe messages
+        if (msg.key.fromMe) {
+            if (actualMsg?.pollCreationMessage) {
+                this.pollMessages.set(msg.key.id, msg);
+            }
+            return;
+        }
+
+        // Also ignore if sender is explicitly our own phone number (to prevent synced messages from creating duplicate jobs)
+        if (this.ownPhone && sender.includes(this.ownPhone)) {
+            console.log('[WA] Ignoring message explicitly synced from our own phone number');
+            return;
+        }
+
         // ===== DEBUG: Dump everything to find where the real phone number is =====
         console.log('[WA-DEBUG] ========== INCOMING MESSAGE ==========');
         console.log('[WA-DEBUG] sender:', sender);
-        console.log('[WA-DEBUG] msg keys:', msg.message ? Object.keys(msg.message) : 'No message object');
+        console.log('[WA-DEBUG] msg keys:', actualMsg ? Object.keys(actualMsg) : 'No message object');
         
         // ===== END DEBUG =====
         
-        // Handle Document/Image (Unpack DocumentWithCaptionMessage if present)
-        const actualDocument = msg.message?.documentMessage || msg.message?.documentWithCaptionMessage?.message?.documentMessage;
-        const actualImage = msg.message?.imageMessage;
+        // Handle Document/Image
+        const actualDocument = actualMsg?.documentMessage;
+        const actualImage = actualMsg?.imageMessage;
         const isDocument = !!actualDocument;
         const isImage = !!actualImage;
         
@@ -480,53 +963,91 @@ class WhatsAppBot {
 
                 // Priority 1: Check fast LID mapping caches first (synchronous!)
                 let phoneNumber = null;
-                const altJid = msg.key.remoteJidAlt || msg.key.participantAlt;
+                let altJid = msg.key.remoteJidAlt || msg.key.participantAlt;
+                // Fix WhatsApp bug: remoteJidAlt sometimes has double suffix like 917028478136@s.whatsapp.net@s.whatsapp.net
+                if (altJid && altJid.includes('@s.whatsapp.net@s.whatsapp.net')) {
+                    altJid = altJid.replace('@s.whatsapp.net@s.whatsapp.net', '@s.whatsapp.net');
+                }
                 if (altJid && altJid.includes('@s.whatsapp.net')) {
                     const altPhone = altJid.split('@')[0].split(':')[0];
-                    phoneNumber = `+${altPhone}`;
-                    if (sender.includes('@lid')) {
-                        this.lidToPhone.set(sender, altPhone);
-                        this.lidToPhone.set(rawId + '@lid', altPhone);
-                        this.saveLidMap();
+                    // CRITICAL: remoteJidAlt is the RECIPIENT (shop) not the sender.
+                    // Never map a customer's LID to the shop's own number.
+                    const isOwnPhone = this.ownPhone && altPhone === this.ownPhone;
+                    if (!isOwnPhone) {
+                        phoneNumber = `+${altPhone}`;
+                        if (sender.includes('@lid')) {
+                            this.lidToPhone.set(sender, altPhone);
+                            this.lidToPhone.set(rawId + '@lid', altPhone);
+                            this.saveLidMap();
+                        }
+                    } else {
+                        console.log(`[WA] Skipping altJid ${altJid} — it is the shop's own number, not the customer's`);
                     }
-                } else if (sender.includes('@lid')) {
-                    const resolved = this.lidToPhone.get(sender) || this.lidToPhone.get(rawId + '@lid');
-                    phoneNumber = resolved ? `+${resolved}` : null;
-                } else if (sender.includes('@s.whatsapp.net')) {
-                    phoneNumber = `+${rawId}`;
+                }
+                if (!phoneNumber) {
+                    if (sender.includes('@lid')) {
+                        const resolved = this.lidToPhone.get(sender) || this.lidToPhone.get(rawId + '@lid');
+                        // Only use resolved phone if it's not our own number
+                        if (resolved && resolved !== this.ownPhone) {
+                            phoneNumber = `+${resolved}`;
+                        } else if (resolved === this.ownPhone) {
+                            console.log(`[WA] LID ${sender} was wrongly mapped to own phone — treating as unknown`);
+                        }
+                    } else if (sender.includes('@s.whatsapp.net')) {
+                        phoneNumber = `+${rawId}`;
+                    }
                 }
 
                 // Batching Logic - Initialize Batch if needed
                 let currentBatch = this.pendingBatches.get(sender);
                 
                 if (currentBatch && currentBatch.locked) {
+                    // Keep reference in inFlightBatches until job creation finishes so slow/large uploads
+                    // arriving right after the 3s window attach to the same job instead of splitting.
                     this.pendingBatches.delete(sender);
                     currentBatch = null;
                 }
 
                 if (!currentBatch) {
                     // Ultimate Flow: Check if there is an active job for this sender that can accept new files
-                    const allSenderJobs = Array.from(this.jobs.values()).filter(j => (j.senderJid === sender || sender.includes(j.senderJid.split('@')[0])));
-                    const activeJob = allSenderJobs.find(j => j.status === 'CONFIGURING' || j.status === 'WAITING_FILES' || j.status === 'READY');
+                    const allSenderJobs = Array.from(this.jobs.values()).filter(j => this.isSameSender(j.senderJid, sender));
+                    // Use reverse() to ensure we pick the LATEST active job if multiple exist.
+                    // NOTE: 'READY' is intentionally excluded — once a job has a payment link sent,
+                    // it is finalized. Any new file from that sender starts a brand new order.
+                    const activeJob = allSenderJobs.reverse().find(j => j.status === 'CONFIGURING' || j.status === 'WAITING_FILES');
+                    const inFlight = this.inFlightBatches.get(sender);
                     
-                    this.pendingBatches.set(sender, {
+                    let resolveBatchJob;
+                    const batchDonePromise = new Promise(r => { resolveBatchJob = r; });
+
+                    const newBatch = {
                         files: [],
                         timer: null,
                         senderJid: sender,
                         senderName,
                         phoneNumber: phoneNumber || 'Resolving...',
                         locked: false,
-                        targetJobId: activeJob ? activeJob.id : null
-                    });
-                    currentBatch = this.pendingBatches.get(sender);
+                        targetJobId: activeJob ? activeJob.id : null,
+                        waitForParentBatch: (!activeJob && inFlight) ? inFlight.donePromise : null,
+                        donePromise: batchDonePromise,
+                        resolveDone: resolveBatchJob
+                    };
+                    this.pendingBatches.set(sender, newBatch);
+                    this.inFlightBatches.set(sender, newBatch);
+                    currentBatch = newBatch;
                 }
 
+                if (!fs.existsSync(this.stagingDir)) {
+                    fs.mkdirSync(this.stagingDir, { recursive: true });
+                }
+                const stagingId = require('crypto').randomUUID();
+                const stagingPath = path.join(this.stagingDir, `staging_${stagingId}_${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`);
                 const fileRecord = {
                     msg,
                     isDocument,
                     isImage,
                     originalFileName,
-                    buffer: null,
+                    tempFilePath: null,
                     status: 'downloading'
                 };
                 currentBatch.files.push(fileRecord);
@@ -538,16 +1059,20 @@ class WhatsAppBot {
                     this.checkAndFinalizeBatch(currentBatch);
                 }, 3000);
 
-                // --- BACKGROUND PROCESSING (Download, Convert, USYNC, DP) ---
+                // --- BACKGROUND PROCESSING (Stream Download, Convert, USYNC, DP) ---
                 (async () => {
                     try {
-                        let buffer = await downloadMediaMessage(msg, 'buffer', { }, { logger: pino({ level: 'silent' }) });
+                        const downloadCtx = {
+                            logger: pino({ level: 'silent' }),
+                            ...(this.sock?.updateMediaMessage ? { reuploadRequest: this.sock.updateMediaMessage } : {})
+                        };
 
                         if (isImgToPdf) {
+                            let buffer = await downloadMediaMessage(msg, 'buffer', {}, downloadCtx);
                             console.log(`[WA] Converting image to PDF in background...`);
-                            const sharp = require('sharp');
                             const { PDFDocument } = require('pdf-lib');
-                            const jpegBuffer = await sharp(buffer).jpeg({ quality: 98 }).toBuffer();
+                            const jpegBuffer = await this.convertImageBufferToJpeg(buffer);
+                            buffer = null; // allow GC
                             const pdfDoc = await PDFDocument.create();
                             const pageWidth = 595.28;
                             const pageHeight = 841.89;
@@ -558,10 +1083,17 @@ class WhatsAppBot {
                             const scaledHeight = imgDims.height * scale;
                             const page = pdfDoc.addPage([pageWidth, pageHeight]);
                             page.drawImage(embeddedImage, { x: (pageWidth - scaledWidth) / 2, y: (pageHeight - scaledHeight) / 2, width: scaledWidth, height: scaledHeight });
-                            buffer = await pdfDoc.save();
+                            const pdfBytes = await pdfDoc.save();
+                            fs.writeFileSync(stagingPath, pdfBytes);
+                            fileRecord.tempFilePath = stagingPath;
+                        } else {
+                            // Stream PDFs/documents directly to disk so large files (50MB-500MB+) don't fill Node/32-bit RAM
+                            const { pipeline } = require('stream/promises');
+                            const mediaStream = await downloadMediaMessage(msg, 'stream', {}, downloadCtx);
+                            await pipeline(mediaStream, fs.createWriteStream(stagingPath));
+                            fileRecord.tempFilePath = stagingPath;
                         }
 
-                        fileRecord.buffer = buffer;
                         fileRecord.status = 'ready';
                         console.log(`[WA] Download & conversion complete for ${fileName} in batch`);
                         
@@ -614,7 +1146,7 @@ class WhatsAppBot {
                         
                     } catch (err) {
                         console.error('[WA] Error in background processing', err);
-                        fs.writeFileSync(path.join(this.tempDir, 'whatsapp-error.log'), err.message + '\n' + err.stack);
+                        try { fs.writeFileSync(this.errorLogPath, err.message + '\n' + err.stack); } catch {}
                         fileRecord.status = 'error';
                         if (currentBatch.locked) {
                             this.checkAndFinalizeBatch(currentBatch);
@@ -624,33 +1156,36 @@ class WhatsAppBot {
 
             } catch (err) {
                 console.error('Error downloading file', err);
-                fs.writeFileSync(path.join(this.tempDir, 'whatsapp-error.log'), err.message + '\n' + (err.stack||'') + '\n' + JSON.stringify(err, null, 2));
+                try { fs.writeFileSync(this.errorLogPath, err.message + '\n' + (err.stack||'') + '\n' + JSON.stringify(err, null, 2)); } catch {}
             }
         }
 
         const text = msg.message?.conversation || msg.message?.extendedTextMessage?.text;
         if (text) {
             if (text.toLowerCase() === 'reset' || text.toLowerCase() === 'cancel') {
-                const allSenderJobs = Array.from(this.jobs.values()).filter(j => (j.senderJid === sender || sender.includes(j.senderJid.split('@')[0])));
-                const activeJob = allSenderJobs.find(j => j.status === 'CONFIGURING' || j.status === 'WAITING_FILES' || j.status === 'READY');
+                const allSenderJobs = Array.from(this.jobs.values()).filter(j => this.isSameSender(j.senderJid, sender));
+                const activeJob = allSenderJobs.reverse().find(j => j.status === 'CONFIGURING' || j.status === 'WAITING_FILES' || j.status === 'READY' || j.status === 'APPEND_CONFIRMATION');
                 if (activeJob) {
+                    this._deleteJobFiles(activeJob, activeJob.id, 'user reset');
                     this.jobs.delete(activeJob.id);
-                    this.saveJobs();
                     this.broadcastJobs();
                     this.sendMessageWithTyping(sender, { text: "✅ Your pending order has been cancelled. Please send a new PDF or Image to start a fresh order." });
                     console.log(`[WA] Cancelled job ${activeJob.id} via user reset command`);
                     return;
                 }
             }
-            const allConfiguring = Array.from(this.jobs.values()).filter(j => j.senderJid === sender && j.status === 'CONFIGURING');
+            const allConfiguring = Array.from(this.jobs.values()).filter(j => this.isSameSender(j.senderJid, sender) && j.status === 'CONFIGURING');
             const job = allConfiguring.length > 0 ? allConfiguring[allConfiguring.length - 1] : null;
-            if (job && job.pollStep === 4) {
+            // Accept copies at step 0 (quick default flow) AND step 4 (custom full flow)
+            if (job && (job.pollStep === 0 || job.pollStep === 4)) {
                 const copies = parseInt(text);
                 if (!isNaN(copies) && copies > 0) {
                     job.settings.copies = copies;
-                    job.pollStep = 5;
+                    job.pollStep = 'CONFIRM'; // Always go to confirmation summary poll
+                    job.updatedAt = Date.now();
                     this.broadcastJobs();
-                    this.sendNextPoll(sender, job.id);
+                    console.log(`[WA] Copies set to ${copies}, advancing to CONFIRM poll for job ${job.id}`);
+                    await this.sendNextPoll(sender, job.id);
                 } else {
                     const d = DICT[job.lang || 'en_mr'] || DICT['en_mr'];
                     await this.sendMessageWithTyping(sender, { text: d.invalidNumber });
@@ -679,13 +1214,21 @@ class WhatsAppBot {
                     const meId = this.sock.user.id.split(':')[0] + '@s.whatsapp.net';
                     
                     // Generate all possible voter JIDs to try (LID, phone, combinations)
-                    const possibleVoterJids = [
+                    const rawInputJids = [
                         msg.key.remoteJid,
                         msg.key.participant,
                         msg.key.remoteJidAlt,
                         msg.key.participantAlt,
                         sender
-                    ].filter(Boolean).flatMap(j => {
+                    ].filter(Boolean).map(j => {
+                        // Fix double @s.whatsapp.net suffix bug
+                        if (j.includes('@s.whatsapp.net@s.whatsapp.net')) {
+                            return j.replace('@s.whatsapp.net@s.whatsapp.net', '@s.whatsapp.net');
+                        }
+                        return j;
+                    });
+                    
+                    const possibleVoterJids = rawInputJids.flatMap(j => {
                         const rawPhone = j.split(':')[0].split('@')[0];
                         return [
                             `${rawPhone}@s.whatsapp.net`,
@@ -693,6 +1236,15 @@ class WhatsAppBot {
                             j.split(':')[0]
                         ];
                     });
+
+                    // Also try the LID-resolved phone number as a voter
+                    if (sender.includes('@lid')) {
+                        const resolvedPhone = this.lidToPhone.get(sender) || this.lidToPhone.get(sender.split('@')[0].split(':')[0] + '@lid');
+                        if (resolvedPhone) {
+                            possibleVoterJids.push(`${resolvedPhone}@s.whatsapp.net`);
+                            possibleVoterJids.push(`${resolvedPhone}@lid`);
+                        }
+                    }
 
                     // Remove duplicates
                     const uniqueJids = [...new Set(possibleVoterJids)];
@@ -747,7 +1299,10 @@ class WhatsAppBot {
                         console.log(`[WA-DEBUG] Selected option: ${selectedOption}`);
                         
                         if (selectedOption) {
-                            const allConfiguring = Array.from(this.jobs.values()).filter(j => (j.status === 'CONFIGURING' || j.status === 'WAITING_FILES' || j.status === 'READY') && (j.senderJid === sender || sender.includes(j.senderJid.split('@')[0])));
+                            const allConfiguring = Array.from(this.jobs.values()).filter(j => 
+                                (j.status === 'CONFIGURING' || j.status === 'WAITING_FILES' || j.status === 'READY' || j.status === 'APPEND_CONFIRMATION') && 
+                                this.isSameSender(j.senderJid, sender)
+                            );
                             const job = allConfiguring.length > 0 ? allConfiguring[allConfiguring.length - 1] : null;
                             if (job) {
                                 await this.processVote(job, sender, selectedOption, pollCreationMsg);
@@ -765,29 +1320,77 @@ class WhatsAppBot {
         }
     }
 
-        async checkAndFinalizeBatch(batch) {
+    async convertImageBufferToJpeg(buffer) {
+        // Prefer sharp only if available in this runtime; otherwise use Electron's built-in nativeImage
+        // (works in both 32-bit and 64-bit packaged Windows 7/8/10 builds with zero extra DLLs).
+        try {
+            const sharp = require('sharp');
+            return await sharp(buffer).jpeg({ quality: 95 }).toBuffer();
+        } catch {
+            const { nativeImage } = require('electron');
+            const img = nativeImage.createFromBuffer(buffer);
+            if (!img || img.isEmpty()) {
+                throw new Error('Could not decode image buffer');
+            }
+            const jpeg = img.toJPEG(95);
+            if (!jpeg || jpeg.length === 0) {
+                throw new Error('Could not encode image to JPEG');
+            }
+            return jpeg;
+        }
+    }
+
+    async checkAndFinalizeBatch(batch) {
+        if (batch._finalizing) return;
         const allDone = batch.files.every(f => f.status === 'ready' || f.status === 'error');
         if (!allDone) return;
+        batch._finalizing = true;
 
         if (this.pendingBatches.get(batch.senderJid) === batch) {
             this.pendingBatches.delete(batch.senderJid);
         }
 
-        const validFiles = batch.files.filter(f => f.status === 'ready' && f.buffer);
-        if (validFiles.length === 0) {
-            await this.sendMessageWithTyping(batch.senderJid, { text: '❌ Failed to process your uploaded files. Please try again.' });
-            return;
-        }
+        const cleanupTempFiles = (files) => {
+            for (const f of files) {
+                if (f.tempFilePath && fs.existsSync(f.tempFilePath)) {
+                    try { fs.unlinkSync(f.tempFilePath); } catch (e) {}
+                }
+            }
+        };
 
         try {
+            // If an earlier batch from this sender was still finishing download when this batch started,
+            // wait for its jobId so rapid multi-file bursts merge into one order.
+            if (!batch.targetJobId && batch.waitForParentBatch) {
+                try {
+                    const parentJobId = await batch.waitForParentBatch;
+                    if (parentJobId) {
+                        const parentJob = this.jobs.get(parentJobId);
+                        if (parentJob && (parentJob.status === 'CONFIGURING' || parentJob.status === 'WAITING_FILES')) {
+                            batch.targetJobId = parentJobId;
+                        }
+                    }
+                } catch {}
+            }
+
+            const validFiles = batch.files.filter(f => f.status === 'ready' && f.tempFilePath && fs.existsSync(f.tempFilePath));
+            if (validFiles.length === 0) {
+                cleanupTempFiles(batch.files);
+                await this.sendMessageWithTyping(batch.senderJid, { text: '❌ Failed to process your uploaded files. Please try again.' });
+                batch.resolveDone?.(null);
+                return;
+            }
+
             const { PDFDocument } = require('pdf-lib');
+            const skippedFiles = [];
             
             if (batch.targetJobId) {
                 const job = this.jobs.get(batch.targetJobId);
                 if (job) {
                     if (job.status === 'READY' || job.status === 'APPEND_CONFIRMATION') {
                         let targetPdf;
-                        job.pendingAppendPath = job.pendingAppendPath || require('path').join(this.tempDir, `pending_${job.id}.pdf`);
+                        if (!fs.existsSync(this.stagingDir)) fs.mkdirSync(this.stagingDir, { recursive: true });
+                        job.pendingAppendPath = job.pendingAppendPath || require('path').join(this.stagingDir, `pending_${job.id}.pdf`);
                         if (fs.existsSync(job.pendingAppendPath)) {
                             const existingBytes = fs.readFileSync(job.pendingAppendPath);
                             targetPdf = await PDFDocument.load(existingBytes, { ignoreEncryption: true });
@@ -796,26 +1399,34 @@ class WhatsAppBot {
                         }
                         
                         let additionalPages = 0;
+                        let mergedCount = 0;
                         for (const file of validFiles) {
                             try {
-                                const srcDoc = await PDFDocument.load(file.buffer);
+                                const fileBytes = fs.readFileSync(file.tempFilePath);
+                                const srcDoc = await PDFDocument.load(fileBytes, { ignoreEncryption: true });
                                 const copiedPages = await targetPdf.copyPages(srcDoc, srcDoc.getPageIndices());
                                 copiedPages.forEach(p => targetPdf.addPage(p));
                                 additionalPages += srcDoc.getPageCount();
+                                mergedCount++;
                             } catch (e) {
                                 console.error('[WA] Failed to merge file into pending batch PDF:', e);
+                                skippedFiles.push(file.originalFileName);
                             }
                         }
+                        cleanupTempFiles(validFiles);
                         
                         const finalBuffer = await targetPdf.save();
                         fs.writeFileSync(job.pendingAppendPath, finalBuffer);
-                        job.pendingFilesCount = (job.pendingFilesCount || 0) + validFiles.length;
+                        job.pendingFilesCount = (job.pendingFilesCount || 0) + mergedCount;
                         job.pendingPagesCount = (job.pendingPagesCount || 0) + additionalPages;
                         
                         job.status = 'APPEND_CONFIRMATION';
                         this.saveJobs();
                         this.broadcastJobs();
                         
+                        if (skippedFiles.length > 0) {
+                            await this.sendMessageWithTyping(batch.senderJid, { text: `⚠️ Could not read these protected/invalid PDF(s): ${skippedFiles.join(', ')}. Please send an unlocked PDF.` });
+                        }
                         const d = DICT[job.lang || 'en_mr'] || DICT['en_mr'];
                         let settingsStr = '';
                         if (job.settings) {
@@ -829,6 +1440,7 @@ class WhatsAppBot {
                                 selectableCount: 1
                             }
                         });
+                        batch.resolveDone?.(job.id);
                         return;
                     }
 
@@ -841,20 +1453,43 @@ class WhatsAppBot {
                         targetPdf = await PDFDocument.create();
                     }
                     
+                    let mergedCount = 0;
                     for (const file of validFiles) {
                         try {
-                            const srcDoc = await PDFDocument.load(file.buffer);
+                            const fileBytes = fs.readFileSync(file.tempFilePath);
+                            const srcDoc = await PDFDocument.load(fileBytes, { ignoreEncryption: true });
                             const copiedPages = await targetPdf.copyPages(srcDoc, srcDoc.getPageIndices());
                             copiedPages.forEach(p => targetPdf.addPage(p));
+                            mergedCount++;
                         } catch (e) {
                             console.error('[WA] Failed to merge file into active batch PDF:', e);
+                            skippedFiles.push(file.originalFileName);
                         }
+                    }
+                    cleanupTempFiles(validFiles);
+
+                    if (mergedCount === 0) {
+                        await this.sendMessageWithTyping(batch.senderJid, { text: `⚠️ Could not read: ${skippedFiles.join(', ')}. If the PDF has a password, please unlock it and send again.` });
+                        batch.resolveDone?.(job.id);
+                        return;
                     }
                     
                     const finalBuffer = await targetPdf.save();
                     fs.writeFileSync(job.filePath, finalBuffer);
                     job.totalPages = targetPdf.getPageCount();
-                    job.filesCount = (job.filesCount || 1) + validFiles.length;
+                    job.filesCount = (job.filesCount || 1) + mergedCount;
+                    job.updatedAt = Date.now();
+
+                    if (this.shopConfig && this.shopConfig.shopId) {
+                        supabase.from('print_jobs').update({
+                            total_pages: job.totalPages,
+                            filename: `${job.filesCount}_Files_Merged.pdf`
+                        }).eq('id', job.id).then(() => {}).catch(() => {});
+                    }
+
+                    if (skippedFiles.length > 0) {
+                        await this.sendMessageWithTyping(batch.senderJid, { text: `⚠️ Skipped unreadable/locked file(s): ${skippedFiles.join(', ')}` });
+                    }
                     
                     if (job.status === 'WAITING_FILES') {
                         job.status = 'CONFIGURING';
@@ -864,50 +1499,76 @@ class WhatsAppBot {
                     } else if (job.status === 'CONFIGURING') {
                         this.saveJobs();
                         this.broadcastJobs();
-                        this.sendMessageWithTyping(batch.senderJid, { text: "✅ File appended successfully! Please select an option below to continue:" });
-                        setTimeout(() => {
-                            this.sendNextPoll(batch.senderJid, job.id);
-                        }, 500);
+                        await this.sendMessageWithTyping(batch.senderJid, { text: "✅ File appended successfully! Please select an option below to continue:" });
+                        this.sendNextPoll(batch.senderJid, job.id);
                     } else {
                         this.saveJobs();
                         this.broadcastJobs();
                     }
-                    console.log(`[WA] Appended ${validFiles.length} files to job ${job.id}`);
+                    console.log(`[WA] Appended ${mergedCount} files to job ${job.id}`);
+                    batch.resolveDone?.(job.id);
                     return;
                 }
             }
 
             // Create new job
-            let finalBuffer;
+            const jobId = require('crypto').randomUUID();
             let finalFileName = validFiles[0].originalFileName.replace(/\.[^.]+$/, '.pdf');
-            
+            let filePath = require('path').join(this.tempDir, `${jobId}_${finalFileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`);
+            let totalPages = 1;
+            let mergedCount = 0;
+
             if (validFiles.length === 1) {
-                finalBuffer = validFiles[0].buffer;
+                // Move streamed single file directly without re-encoding huge PDFs through pdf-lib
+                const singlePath = validFiles[0].tempFilePath;
+                try {
+                    const bytes = fs.readFileSync(singlePath);
+                    const srcDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+                    totalPages = srcDoc.getPageCount();
+                    mergedCount = 1;
+                } catch (e) {
+                    console.error('[WA] Failed to parse single PDF:', e);
+                    cleanupTempFiles(validFiles);
+                    await this.sendMessageWithTyping(batch.senderJid, { text: `⚠️ Could not read "${validFiles[0].originalFileName}". If it is password-locked or corrupted, please send an unlocked PDF.` });
+                    batch.resolveDone?.(null);
+                    return;
+                }
+                fs.renameSync(singlePath, filePath);
             } else {
                 finalFileName = `${validFiles.length}_Files_Merged.pdf`;
+                filePath = require('path').join(this.tempDir, `${jobId}_${finalFileName}`);
                 const mergedPdf = await PDFDocument.create();
                 
                 for (const file of validFiles) {
                     try {
-                        const srcDoc = await PDFDocument.load(file.buffer);
+                        const fileBytes = fs.readFileSync(file.tempFilePath);
+                        const srcDoc = await PDFDocument.load(fileBytes, { ignoreEncryption: true });
                         const copiedPages = await mergedPdf.copyPages(srcDoc, srcDoc.getPageIndices());
                         copiedPages.forEach(p => mergedPdf.addPage(p));
+                        mergedCount++;
                     } catch (e) {
                         console.error('[WA] Failed to merge a file into batch PDF:', e);
+                        skippedFiles.push(file.originalFileName);
                     }
                 }
-                finalBuffer = await mergedPdf.save();
+                cleanupTempFiles(validFiles);
+
+                if (mergedCount === 0) {
+                    await this.sendMessageWithTyping(batch.senderJid, { text: `⚠️ Could not read your PDF files (${skippedFiles.join(', ')}). If they are password-protected, please unlock and resend.` });
+                    batch.resolveDone?.(null);
+                    return;
+                }
+                if (mergedCount !== validFiles.length) {
+                    finalFileName = `${mergedCount}_Files_Merged.pdf`;
+                }
+                totalPages = mergedPdf.getPageCount();
+                const finalBuffer = await mergedPdf.save();
+                fs.writeFileSync(filePath, finalBuffer);
             }
-            
-            const jobId = require('crypto').randomUUID();
-            const filePath = require('path').join(this.tempDir, `${jobId}_${finalFileName}`);
-            fs.writeFileSync(filePath, finalBuffer);
-            
-            let totalPages = 1;
-            try {
-                const srcDoc = await PDFDocument.load(finalBuffer, { ignoreEncryption: true });
-                totalPages = srcDoc.getPageCount();
-            } catch(e) {}
+
+            if (skippedFiles.length > 0) {
+                await this.sendMessageWithTyping(batch.senderJid, { text: `⚠️ Skipped unreadable/locked file(s): ${skippedFiles.join(', ')}` });
+            }
             
             const job = {
                 id: jobId,
@@ -921,38 +1582,87 @@ class WhatsAppBot {
                 pollStep: 0,
                 settings: {},
                 totalPages,
-                filesCount: validFiles.length,
-                timestamp: Date.now()
+                filesCount: mergedCount,
+                timestamp: Date.now(),
+                updatedAt: Date.now()
             };
             
             this.jobs.set(jobId, job);
             this.saveJobs();
             this.broadcastJobs();
+            batch.resolveDone?.(jobId);
             
             try {
                 job.dpUrl = await this.sock.profilePictureUrl(batch.senderJid, 'image');
                 this.broadcastJobs();
             } catch(e) {}
 
+            // SUPABASE INITIAL INSERT
+            if (this.shopConfig && this.shopConfig.shopId) {
+                try {
+                    console.log(`[WA] Inserting job ${jobId} into Supabase for shop ${this.shopConfig.shopId}`);
+                    const { data, error } = await supabase.from('print_jobs').upsert({
+                        id: jobId,
+                        shop_id: this.shopConfig.shopId,
+                        filename: job.fileName || 'image.pdf',
+                        customer_name: job.sender?.substring(0, 50) || 'Unknown',
+                        customer_phone: job.phoneNumber?.replace(/\D/g, '').substring(0, 15) || null,
+                        file_url: '__whatsapp__',
+                        job_status: 'pending',
+                        total_cost: 0,
+                        total_pages: totalPages,
+                        paper_size: 'A4',
+                        color_mode: 'BW',
+                        print_type: 'Single',
+                        copies: 1
+                    }).select('shop_order_number').single();
+                    if (error) {
+                        console.error(`[WA] Supabase upsert error for job ${jobId}:`, error.message || error);
+                    } else if (data && data.shop_order_number) {
+                        if (!this.jobOrderNumbers) this.jobOrderNumbers = new Map();
+                        this.jobOrderNumbers.set(jobId, String(data.shop_order_number));
+                        job.shopOrderNumber = String(data.shop_order_number);
+                        this.broadcastJobs();
+                        console.log(`[WA] Job ${jobId} inserted into Supabase. Order number: ${data.shop_order_number}`);
+                    } else {
+                        console.warn(`[WA] Supabase upsert succeeded but shop_order_number is null for job ${jobId}`);
+                    }
+                } catch(err) {
+                    console.error('[WA] Failed to create initial Supabase job:', err);
+                }
+            } else {
+                console.warn(`[WA] shopConfig.shopId is not set — skipping Supabase insert for job ${jobId}. Will retry when shopConfig is received.`);
+                // Queue this job for upsert once shopConfig is set
+                if (!this._pendingSupabaseUpserts) this._pendingSupabaseUpserts = new Map();
+                this._pendingSupabaseUpserts.set(jobId, { jobId, totalPages, job });
+            }
+
             this.sendNextPoll(batch.senderJid, jobId);
             
         } catch (err) {
             console.error('[WA] Failed to finalize batch merge:', err);
+            cleanupTempFiles(batch.files || []);
+            batch.resolveDone?.(null);
             await this.sendMessageWithTyping(batch.senderJid, { text: '❌ Failed to combine your files. Please try sending them one by one.' });
+        } finally {
+            if (this.inFlightBatches.get(batch.senderJid) === batch) {
+                this.inFlightBatches.delete(batch.senderJid);
+            }
         }
     }
 
         async processVote(job, sender, selectedOption, pollCreationMsg) {
         if (!job.lang) job.lang = 'en_mr';
+        job.updatedAt = Date.now();
 
-        if (selectedOption.includes('हिंदी')) {
+        if (selectedOption.includes('Switch to Hindi') || selectedOption.includes('हिंदी')) {
             job.lang = 'hi';
             this.saveJobs();
             return this.sendNextPoll(sender, job.id);
         }
         
         if (selectedOption.includes('Switch to English') || selectedOption.includes('हिंदी में बदलें')) {
-            job.lang = selectedOption.includes('Switch to English') ? 'en_mr' : 'hi';
+            job.lang = 'en_mr';
             this.saveJobs();
             return this.sendNextPoll(sender, job.id);
         }
@@ -994,10 +1704,10 @@ class WhatsAppBot {
                     delete job.pendingFilesCount;
                     
                     job.status = 'READY';
+                    job.forcePaymentResend = Date.now();
                     this.saveJobs();
                     this.broadcastJobs();
-                    
-                    await this.sendMessageWithTyping(sender, { text: "✅ Extra file(s) added successfully! Generating updated payment link..." });
+                    // Dashboard will pick up READY status and send the payment link with Supabase Order ID
                 } catch (err) {
                     console.error('[WA] Failed to process APPEND_CONFIRMATION yes vote:', err);
                     await this.sendMessageWithTyping(sender, { text: "❌ Error adding file. Please try again later." });
@@ -1011,6 +1721,7 @@ class WhatsAppBot {
                 delete job.pendingFilesCount;
                 
                 job.status = 'READY';
+                job.forcePaymentResend = Date.now();
                 this.saveJobs();
                 this.broadcastJobs();
                 
@@ -1024,8 +1735,15 @@ class WhatsAppBot {
         }
 
         if (selectedOption.includes('Start again') || selectedOption.includes('पुन्हा सुरू करा') || selectedOption.includes('फिर से शुरू करें')) {
-            this.jobs.delete(job.id);
-            this.saveJobs();
+            // Delete all active jobs for this sender to prevent ghost jobs from eating new files
+            for (const [id, j] of Array.from(this.jobs.entries())) {
+                if (this.isSameSender(j.senderJid, sender)) {
+                    if (j.status !== 'PAID' && j.status !== 'COMPLETED' && j.status !== 'CANCELLED') {
+                        this._deleteJobFiles(j, id, 'start again');
+                        this.jobs.delete(id);
+                    }
+                }
+            }
             this.broadcastJobs();
             await this.sendMessageWithTyping(sender, { text: "Order Cancelled. Please send ONLY the files that need the same settings, finish the order, and then send the next file." });
             return;
@@ -1049,7 +1767,63 @@ class WhatsAppBot {
             return;
         }
 
+        // --- NEW: Handle confirmation poll responses ---
         const standardValue = mapOptionToStandard(selectedOption);
+
+        if (standardValue === 'CONFIRM_PAY') {
+            // Customer confirmed — fire payment link immediately
+            job.status = 'READY';
+            job.forcePaymentResend = Date.now();
+            this.saveJobs();
+            this.broadcastJobs();
+            console.log(`[WA] Customer confirmed order for job ${job.id}, sending payment link directly.`);
+            this._sendPaymentLinkDirect(job, sender).catch(err => console.error('[WA] Direct payment error:', err));
+            return;
+        }
+
+        if (standardValue === 'NEED_EDIT') {
+            // Customer wants edits before printing
+            job.settings.needsEdit = true;
+            job.status = 'READY';
+            job.forcePaymentResend = Date.now();
+            this.saveJobs();
+            this.broadcastJobs();
+            console.log(`[WA] Customer requested edits for job ${job.id}, sending payment link directly.`);
+            this._sendPaymentLinkDirect(job, sender).catch(err => console.error('[WA] Direct payment error:', err));
+            return;
+        }
+
+        if (standardValue === 'CUSTOM_SETTINGS') {
+            // Customer wants to change settings — start the original full poll flow
+            job.settings = {};
+            job.pollStep = -1; // -1 triggers the original colorPoll in sendNextPoll
+            job.status = 'CONFIGURING';
+            this.saveJobs();
+            this.broadcastJobs();
+            const dCustom = DICT[job.lang || 'en_mr'] || DICT['en_mr'];
+            await this.sendMessageWithTyping(sender, { text: job.lang === 'hi' ? "ठीक है! चलिए प्रिंट सेटिंग चुनते हैं।" : "Got it! Let's set your print options. (ठीक आहे! चला प्रिंट सेटिंग्ज निवडू)" });
+            return this.sendNextPoll(sender, job.id);
+        }
+
+        if (standardValue === 'ADD_MORE_DOCS') {
+            // Customer wants to add more documents to this order
+            job.status = 'WAITING_FILES';
+            // Keep pollStep at 'CONFIRM' so when files arrive, confirm poll is re-sent
+            this.saveJobs();
+            this.broadcastJobs();
+            await this.sendMessageWithTyping(sender, { text: job.lang === 'hi' ? "कृपया अपने अतिरिक्त दस्तावेज़ अभी भेजें। सभी फ़ाइलें मिलने के बाद आपका अपडेटेड पेमेंट लिंक भेजा जाएगा।" : "Please send your additional documents now.\nOnce all files are received, your updated payment link will be ready.\n(कृपया आता आपले अतिरिक्त दस्तऐवज पाठवा)" });
+            // Auto-resume in 2 minutes if no files arrive
+            setTimeout(() => {
+                const checkJob = this.jobs.get(job.id);
+                if (checkJob && checkJob.status === 'WAITING_FILES') {
+                    checkJob.status = 'CONFIGURING';
+                    this.saveJobs();
+                    this.sendNextPoll(sender, checkJob.id); // Re-sends CONFIRM poll
+                }
+            }, 120000);
+            return;
+        }
+        // --- END: Handle confirmation poll responses ---
         
         // Infer poll step from the option chosen so edits work universally
         let updatedPoll = false;
@@ -1077,6 +1851,7 @@ class WhatsAppBot {
         } else if (standardValue === 'Yes' || standardValue === 'No') {
             job.settings.needsEdit = standardValue === 'Yes';
             job.status = 'READY';
+            job.forcePaymentResend = Date.now();
             job.pollStep = 5;
             updatedPoll = true;
         }
@@ -1086,28 +1861,196 @@ class WhatsAppBot {
             this.broadcastJobs();
             
             if (job.status === 'READY') {
-                if (job.settings.needsEdit) {
-                    const d = DICT[job.lang] || DICT['en_mr'];
-                    const magicLink = `https://printget.in/shop/${this.shopConfig.shopId || ''}?wa_job_id=${job.id}`;
-                    await this.sendMessageWithTyping(sender, { text: d.magicLink.replace('{link}', magicLink) });
-                }
-                // The Dashboard will handle generating the payment link on state change.
+                this._sendPaymentLinkDirect(job, sender).catch(err => console.error('[WA] Direct payment error:', err));
                 return;
             }
             this.sendNextPoll(sender, job.id);
         }
     }
 
-    async sendMessageWithTyping(jid, message) {
-        if (!this.sock) return;
+    /**
+     * Sends payment link directly from the Electron main process using pre-stored
+     * pricing (from shopConfig.costs) and order number (from jobOrderNumbers).
+     * This eliminates the renderer IPC round-trip and makes payment links near-instant.
+     */
+    async _sendPaymentLinkDirect(job, sender) {
+        const startTime = Date.now();
+        console.log(`[WA-PAY] 🕒 Initiating payment link generation for job: ${job.id}`);
+        
+        const costs = this.shopConfig?.costs || [];
+        if (costs.length === 0) {
+            console.warn(`[WA-PAY] ⚠️ No cost configs in shopConfig (time: ${Date.now() - startTime}ms), falling back to Dashboard IPC`);
+            return;
+        }
+
+        const paperSize = (job.settings?.size && job.settings.size !== 4 && job.settings.size !== '4') ? String(job.settings.size) : 'A4';
+        const colorMode = (job.settings?.color === 'color' || job.settings?.color === 'Color') ? 'Color' : 'BW';
+        const rawSides = job.settings?.sides || '';
+        const sides = (rawSides === 'double' || rawSides === 'Double' || rawSides === 'Double Sided' || rawSides.toLowerCase().includes('double')) ? 'Double' : 'Single';
+        const totalPages = job.totalPages || 1;
+        const copies = parseInt(job.settings?.copies) || 1;
+        const totalSheetPages = totalPages * copies;
+
+        console.log(`[WA-PAY] 🔍 Searching pricing for: ${paperSize}-${colorMode}-${sides}`);
+
+        const matchingConfig = costs.find(c =>
+            c.paper_size === paperSize &&
+            c.color_mode === colorMode &&
+            c.print_type === sides
+        ) || costs.find(c =>
+            c.paper_size === 'A4' &&
+            c.color_mode === colorMode &&
+            c.print_type === sides
+        ) || costs[0];
+
+        if (!matchingConfig) {
+            console.warn(`[WA-PAY] ❌ No pricing found for ${paperSize}/${colorMode}/${sides} (time: ${Date.now() - startTime}ms), falling back to Dashboard IPC`);
+            return;
+        }
+
+        let pricePerPage = matchingConfig.base_price || matchingConfig.price_per_page || 0;
+        if (matchingConfig.bulk_tiers && Array.isArray(matchingConfig.bulk_tiers)) {
+            const sorted = [...matchingConfig.bulk_tiers].sort((a, b) => ((b.minQuantity ?? b.min_pages ?? 0) - (a.minQuantity ?? a.min_pages ?? 0)));
+            for (const tier of sorted) {
+                const minQty = tier.minQuantity ?? tier.min_pages ?? 0;
+                if (totalSheetPages >= minQty) {
+                    pricePerPage = tier.pricePerPage ?? tier.price_per_page ?? pricePerPage;
+                    break;
+                }
+            }
+        }
+        const finalCost = pricePerPage * totalSheetPages;
+        job.totalCost = finalCost;
+        job.updatedAt = Date.now();
+        this.broadcastJobs();
+        console.log(`[WA-PAY] 💰 Cost calculated: Rs ${finalCost.toFixed(2)} (time: ${Date.now() - startTime}ms)`);
+
+        // SUPABASE FINAL UPDATE
+        if (this.shopConfig && this.shopConfig.shopId) {
+            try {
+                await supabase.from('print_jobs').update({
+                    total_cost: finalCost,
+                    paper_size: paperSize,
+                    color_mode: colorMode,
+                    print_type: sides,
+                    copies: parseInt(job.settings?.copies) || 1,
+                    pages_per_sheet: job.settings?.pages_per_sheet || 1,
+                    has_edits: job.settings?.needsEdit === true,
+                    total_pages: job.totalPages || 1
+                }).eq('id', job.id);
+            } catch (err) {
+                console.error('[WA-PAY] Failed to update final cost in Supabase:', err);
+            }
+        }
+
+        let orderNum = this.jobOrderNumbers?.get(job.id);
+        if (!orderNum) {
+            console.log(`[WA-PAY] ⏳ Waiting for order number from Dashboard... (time: ${Date.now() - startTime}ms)`);
+            for (let i = 0; i < 6; i++) {
+                await new Promise(r => setTimeout(r, 500));
+                orderNum = this.jobOrderNumbers?.get(job.id);
+                if (orderNum) {
+                    console.log(`[WA-PAY] ✅ Order number received: ${orderNum} (time: ${Date.now() - startTime}ms)`);
+                    break;
+                }
+            }
+            if (!orderNum) {
+                console.log(`[WA-PAY] ⚠️ Wait timed out, using fallback display ID (time: ${Date.now() - startTime}ms)`);
+            }
+        }
+
+        const displayId = orderNum ? `WA - ${orderNum}` : `WA - ${job.id.slice(0, 8).toUpperCase()}`;
+        const needsEdit = job.settings?.needsEdit === true;
+        const editNote = needsEdit ? "Note: The shop has been informed that you need edits for your file.\n\n" : "";
+        const rUrl = `https://printget.in/api/wa-pay?jobId=${job.id}&t=${Date.now()}`;
+
+        const msg = `${editNote}✅ Order Received!\n\nOrder Summary:\n- Files: ${job.filesCount || 1}\n- Pages: ${totalSheetPages}\n- Total Cost: Rs ${finalCost.toFixed(2)}\n\nSecure Payment Link:\n${rUrl}\n\nJob ID: ${displayId}\n\nAfter payment, you can check the live status of your print on the success page.`;
+
+        console.log(`[WA-PAY] 🚀 Dispatching payment link message for ${displayId} (time: ${Date.now() - startTime}ms)`);
+        await this.sendMessageWithTyping(sender, { text: msg }, 800);
+        console.log(`[WA-PAY] ✅ Payment link sent successfully! (Total duration: ${Date.now() - startTime}ms)`);
+    }
+
+    /**
+     * Resolves a @lid JID to its corresponding @s.whatsapp.net JID.
+     * WhatsApp rejects (error 463) any message sent TO a @lid address.
+     * We can receive FROM @lid but must always send TO @s.whatsapp.net.
+     */
+    resolveSendJid(jid) {
+        if (!jid || !jid.includes('@lid')) return jid; // Already @s.whatsapp.net or other, pass through
+        
+        const rawId = jid.split('@')[0].split(':')[0];
+        // Try all LID map key variants
+        const phone = this.lidToPhone.get(jid)
+            || this.lidToPhone.get(rawId + '@lid')
+            || this.lidToPhone.get(rawId);
+        
+        if (phone) {
+            // CRITICAL: Never resolve to our own phone — that means the LID map is corrupted.
+            // Fall through to @lid direct send instead.
+            if (this.ownPhone && phone === this.ownPhone) {
+                console.warn(`[WA] ⚠️ LID ${jid} resolves to own phone (${phone}) — sending to @lid directly instead`);
+                return jid; // Send to @lid directly — WhatsApp server will route it
+            }
+            const resolved = `${phone}@s.whatsapp.net`;
+            console.log(`[WA] Resolved @lid ${jid} -> ${resolved}`);
+            return resolved;
+        }
+        
+        // Fallback: if we have the phone cached on the job itself, use that
+        for (const job of this.jobs.values()) {
+            if (job.senderJid === jid && job.phoneNumber && job.phoneNumber !== 'Resolving...' && job.phoneNumber !== 'Hidden Number') {
+                const cleanPhone = job.phoneNumber.replace(/[^0-9]/g, '');
+                // Never use own phone
+                if (this.ownPhone && cleanPhone === this.ownPhone) continue;
+                const resolved = `${cleanPhone}@s.whatsapp.net`;
+                console.log(`[WA] Resolved @lid ${jid} -> ${resolved} (from job cache)`);
+                return resolved;
+            }
+        }
+        
+        // Last resort: send directly to @lid — WhatsApp server knows the real JID
+        console.log(`[WA] No phone mapping for ${jid} — sending to @lid directly (server will route)`);
+        return jid;
+    }
+
+    async sendMessageWithTyping(jid, message, delayMs = 800) {
+        if (!this.sock || !jid || String(jid).endsWith('@g.us') || jid === 'status@broadcast') return;
+        const safeDelay = Math.max(800, Number(delayMs) || 800);
+        delayMs = safeDelay;
+        
         try {
-            await this.sock.sendPresenceUpdate('composing', jid);
-            await new Promise(r => setTimeout(r, 800)); // 800ms natural delay
-            await this.sock.sendPresenceUpdate('paused', jid);
-            return await this.sock.sendMessage(jid, message);
+            if (this.sock.sendPresenceUpdate) {
+                this.sock.sendPresenceUpdate('composing', jid).catch(() => {});
+                await new Promise(r => setTimeout(r, delayMs)); // typing indicator delay
+
+                this.sock.sendPresenceUpdate('paused', jid).catch(() => {});
+            }
         } catch (e) {
-            console.error('[WA] Error in sendMessageWithTyping:', e);
-            return await this.sock.sendMessage(jid, message).catch(err => console.error(err));
+            // Ignore presence errors
+        }
+        
+        try {
+            // Crucial: Try sending to the original JID first to reuse the active encryption session and avoid massive "Bad MAC" retry delays
+            return await this.sock.sendMessage(jid, message);
+        } catch (err) {
+            const errCode = err?.output?.statusCode || err?.statusCode || err?.data;
+            
+            // If error 463 (rejected @lid), fallback to resolved @s.whatsapp.net address
+            if (jid.includes('@lid') && (errCode === 463 || errCode === 404 || String(err?.message).includes('463'))) {
+                const sendJid = this.resolveSendJid(jid);
+                console.log(`[WA] Direct send to ${jid} rejected, falling back to resolved JID: ${sendJid}`);
+                if (sendJid !== jid) {
+                    try {
+                        return await this.sock.sendMessage(sendJid, message);
+                    } catch (retryErr) {
+                        console.error(`[WA] Fallback to resolved JID also failed for ${jid}:`, retryErr?.message || retryErr);
+                        throw retryErr;
+                    }
+                }
+            }
+            console.error(`[WA] Error sending message to ${jid}:`, String(err?.message || err));
+            throw err;
         }
     }
 
@@ -1118,20 +2061,132 @@ class WhatsAppBot {
         if (!job.lang) job.lang = 'en_mr';
         const d = DICT[job.lang] || DICT['en_mr'];
 
+        // Helper: send a poll — if poll fails, send text fallback immediately (no extra delay)
+        const sendPollSafe = async (pollData, textFallback) => {
+            try {
+                const sentMsg = await this.sendMessageWithTyping(sender, { poll: pollData });
+                if (sentMsg && sentMsg.key) {
+                    this.pollMessages.set(sentMsg.key.id, sentMsg);
+                }
+                return sentMsg;
+            } catch (e) {
+                console.error(`[WA] Poll send failed (step ${job.pollStep}):`, e?.message || e);
+                // Send text-based fallback so the user can still reply
+                if (textFallback) {
+                    try {
+                        await this.sendMessageWithTyping(sender, { text: textFallback });
+                    } catch (textErr) {
+                        console.error(`[WA] Text fallback also failed:`, textErr?.message || textErr);
+                    }
+                }
+                return null;
+            }
+        };
+
         try {
+            console.log(`[WA] sendNextPoll called: step=${job.pollStep}, jobId=${jobId}, sender=${sender}`);
+
             if (job.pollStep === 0) {
-                const sentMsg = await this.sendMessageWithTyping(sender, { poll: { name: d.colorPoll.q, values: d.colorPoll.opts, selectableCount: 1 } });
-                this.pollMessages.set(sentMsg.key.id, sentMsg);
+                // NEW: Quick default flow — apply defaults silently, ask only for copies
+                if (!job.settings.color) job.settings.color = 'B&W';
+                if (!job.settings.pages_per_sheet) job.settings.pages_per_sheet = 1;
+                if (!job.settings.sides) job.settings.sides = 'Single Sided';
+                if (!job.settings.size) {
+                    // Auto-pick size: use shop default if only one, else A4
+                    let defaultSize = 'A4';
+                    if (this.shopConfig && this.shopConfig.printers && this.shopConfig.printers.length > 0) {
+                        const supported = new Set();
+                        this.shopConfig.printers.forEach(p => (p.supported_paper_sizes || []).forEach(s => supported.add(s)));
+                        if (supported.size === 1) defaultSize = Array.from(supported)[0];
+                    }
+                    job.settings.size = defaultSize;
+                }
+                this.saveJobs();
+                const pageCount = job.totalPages || 1;
+                const quickMsg = d.quickCopiesMsg.replace('{pages}', String(pageCount));
+                await this.sendMessageWithTyping(sender, { text: quickMsg });
+                // pollStep stays at 0 — waiting for the customer to type a number
+
+            } else if (job.pollStep === -1) {
+                // CUSTOM SETTINGS entry point — send the original Color poll
+                await sendPollSafe(
+                    { name: d.colorPoll.q, values: d.colorPoll.opts, selectableCount: 1 },
+                    `${d.colorPoll.q}\n\nPlease reply with:\n1. ${d.colorPoll.opts[0]}\n2. ${d.colorPoll.opts[1]}`
+                );
+
+            } else if (job.pollStep === 'CONFIRM') {
+                // Build the dynamic order summary confirmation poll
+                const copies = job.settings?.copies || 1;
+                const totalPages = job.totalPages || 1;
+                const size = job.settings?.size || 'A4';
+                const colorRaw = job.settings?.color;
+                const color = (colorRaw === 'Color' || colorRaw === 'color') ? 'Color' : 'B&W';
+                const sidesRaw = job.settings?.sides || '';
+                const sides = (sidesRaw.toLowerCase().includes('double')) ? 'Double Sided' : 'Single Sided';
+                const pps = job.settings?.pages_per_sheet || 1;
+                const layoutStr = pps > 1 ? ` · ${pps} Pages/Sheet` : '';
+                // Calculate estimated cost from shopConfig
+                let costStr = '—';
+                try {
+                    const costs = this.shopConfig?.costs || [];
+                    const colorMode = color === 'Color' ? 'Color' : 'BW';
+                    const sidesMode = sides === 'Double Sided' ? 'Double' : 'Single';
+                    const matchedCfg = costs.find(c =>
+                        c.paper_size === size &&
+                        c.color_mode === colorMode &&
+                        c.print_type === sidesMode
+                    ) || costs.find(c =>
+                        c.paper_size === 'A4' &&
+                        c.color_mode === colorMode &&
+                        c.print_type === sidesMode
+                    ) || costs[0];
+                    if (matchedCfg) {
+                        let ppp = matchedCfg.base_price || matchedCfg.price_per_page || 0;
+                        const totalSheets = totalPages * copies;
+                        if (matchedCfg.bulk_tiers && Array.isArray(matchedCfg.bulk_tiers)) {
+                            const sorted = [...matchedCfg.bulk_tiers].sort((a, b) => ((b.minQuantity ?? b.min_pages ?? 0) - (a.minQuantity ?? a.min_pages ?? 0)));
+                            for (const tier of sorted) {
+                                const minQty = tier.minQuantity ?? tier.min_pages ?? 0;
+                                if (totalSheets >= minQty) { ppp = tier.pricePerPage ?? tier.price_per_page ?? ppp; break; }
+                            }
+                        }
+                        costStr = (ppp * totalSheets).toFixed(2);
+                    }
+                } catch(e) {}
+                const pollQ = d.confirmPoll.q
+                    .replace('{files}', String(job.filesCount || 1))
+                    .replace('{pages}', String(totalPages))
+                    .replace('{copies}', String(copies))
+                    .replace('{size}', size)
+                    .replace('{color}', color)
+                    .replace('{sides}', sides)
+                    .replace('{layout}', layoutStr)
+                    .replace('{cost}', costStr);
+                await sendPollSafe(
+                    { name: pollQ, values: d.confirmPoll.opts, selectableCount: 1 },
+                    `${pollQ}\n\n1. ${d.confirmPoll.opts[0]}\n2. ${d.confirmPoll.opts[1]}\n3. ${d.confirmPoll.opts[2]}\n4. ${d.confirmPoll.opts[3]}`
+                );
+
             } else if (job.pollStep === 1) {
-                const sentMsg = await this.sendMessageWithTyping(sender, { poll: { name: d.layoutPoll.q, values: d.layoutPoll.opts, selectableCount: 1 } });
-                this.pollMessages.set(sentMsg.key.id, sentMsg);
+                // CUSTOM flow: Layout poll
+                await sendPollSafe(
+                    { name: d.layoutPoll.q, values: d.layoutPoll.opts, selectableCount: 1 },
+                    `${d.layoutPoll.q}\n\nPlease reply with:\n1. ${d.layoutPoll.opts[0]}\n2. ${d.layoutPoll.opts[1]}\n3. ${d.layoutPoll.opts[2]}`
+                );
             } else if (job.pollStep === 1.5) {
-                const sentMsg = await this.sendMessageWithTyping(sender, { poll: { name: d.microPoll.q, values: d.microPoll.opts, selectableCount: 1 } });
-                this.pollMessages.set(sentMsg.key.id, sentMsg);
+                // CUSTOM flow: Micro pages poll
+                await sendPollSafe(
+                    { name: d.microPoll.q, values: d.microPoll.opts, selectableCount: 1 },
+                    `${d.microPoll.q}\n\nPlease reply with:\n1. ${d.microPoll.opts[0]}\n2. ${d.microPoll.opts[1]}\n3. ${d.microPoll.opts[2]}`
+                );
             } else if (job.pollStep === 2) {
-                const sentMsg = await this.sendMessageWithTyping(sender, { poll: { name: d.sidesPoll.q, values: d.sidesPoll.opts, selectableCount: 1 } });
-                this.pollMessages.set(sentMsg.key.id, sentMsg);
+                // CUSTOM flow: Sides poll
+                await sendPollSafe(
+                    { name: d.sidesPoll.q, values: d.sidesPoll.opts, selectableCount: 1 },
+                    `${d.sidesPoll.q}\n\nPlease reply with:\n1. ${d.sidesPoll.opts[0]}\n2. ${d.sidesPoll.opts[1]}`
+                );
             } else if (job.pollStep === 3) {
+                // CUSTOM flow: Paper size poll
                 let sizes = ['A4', 'A3', 'Legal', 'Letter'];
                 if (this.shopConfig.printers.length > 0) {
                     const supported = new Set();
@@ -1144,13 +2199,23 @@ class WhatsAppBot {
                     return this.sendNextPoll(sender, jobId);
                 }
                 sizes = sizes.slice(0, 12);
-                const sentMsg = await this.sendMessageWithTyping(sender, { poll: { name: d.sizePoll.q, values: sizes, selectableCount: 1 } });
-                this.pollMessages.set(sentMsg.key.id, sentMsg);
+                const sizeFallback = `${d.sizePoll.q}\n\nPlease reply with one of: ${sizes.join(', ')}`;
+                await sendPollSafe(
+                    { name: d.sizePoll.q, values: sizes, selectableCount: 1 },
+                    sizeFallback
+                );
             } else if (job.pollStep === 4) {
+                // CUSTOM flow: Copies text message (same as quick flow but shown after all polls)
                 await this.sendMessageWithTyping(sender, { text: d.copiesMsg });
             } else if (job.pollStep === 5) {
-                const sentMsg = await this.sendMessageWithTyping(sender, { poll: { name: d.editPoll.q, values: d.editPoll.opts, selectableCount: 1 } });
-                this.pollMessages.set(sentMsg.key.id, sentMsg);
+                // Legacy step 5 (edit poll) — kept for backward compatibility with in-flight jobs
+                const editQ = d.editPoll.q
+                    .replace('{files}', String(job.filesCount || 1))
+                    .replace('{pages}', String(job.totalPages || 1));
+                await sendPollSafe(
+                    { name: editQ, values: d.editPoll.opts, selectableCount: 1 },
+                    `${editQ}\n\nPlease reply with:\n1. ${d.editPoll.opts[0]}\n2. ${d.editPoll.opts[1]}\n3. ${d.editPoll.opts[2]}`
+                );
             }
         } catch (e) {
             console.error('[WA] Failed to send poll:', e);
@@ -1170,7 +2235,6 @@ class WhatsAppBot {
         this.status = 'DISCONNECTED';
         this.qrCode = null;
         this.user = null;
-        this.jobs.clear();
         this.broadcastStatus();
         this.broadcastJobs();
     }
@@ -1183,14 +2247,16 @@ class WhatsAppBot {
         };
     }
 
-    getJobs() {
-        return Array.from(this.jobs.values());
-    }
+    // Note: getJobs() is defined below at line ~1378 with the filter logic.
+    // Removed duplicate definition here.
 
     clearJobs() {
+        for (const [id, job] of Array.from(this.jobs.entries())) {
+            this._deleteJobFiles(job, id, 'clearJobs');
+        }
         this.jobs.clear();
-        this.saveJobs();
         this.broadcastJobs();
+        this.sweepOrphanFiles();
     }
 
     async sendTextMessage(phoneNumber, text) {
@@ -1200,12 +2266,16 @@ class WhatsAppBot {
         }
         
         try {
-            // Strip any leading + or spaces just in case
-            const cleanPhone = phoneNumber.toString().replace(/[^0-9]/g, '');
-            const jid = `${cleanPhone}@s.whatsapp.net`;
-            
-            await this.sock.sendMessage(jid, { text });
-            console.log(`[WA] Successfully sent manual message to ${cleanPhone}`);
+            const rawTarget = String(phoneNumber || '').trim();
+            if (!rawTarget || rawTarget.endsWith('@g.us') || rawTarget === 'status@broadcast') {
+                return { success: false, error: 'Refusing to send to group chat or broadcast' };
+            }
+            const jid = rawTarget.includes('@')
+                ? rawTarget
+                : `${rawTarget.replace(/[^0-9]/g, '')}@s.whatsapp.net`;
+
+            await this.sendMessageWithTyping(jid, { text }, 800);
+            console.log(`[WA] Successfully sent manual message to ${jid}`);
             return { success: true };
         } catch (error) {
             console.error(`[WA] Failed to send text message to ${phoneNumber}:`, error);
@@ -1223,6 +2293,10 @@ class WhatsAppBot {
         if (this.sendEventToRenderer) {
             this.sendEventToRenderer('whatsapp-qr-update', this.qrCode);
         }
+    }
+
+    getJobs() {
+        return Array.from(this.jobs.values()).filter(j => j.status !== 'CANCELLED');
     }
 
     broadcastJobs() {

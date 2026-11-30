@@ -6,7 +6,6 @@ import Dashboard from './pages/Dashboard';
 import Printers from './pages/Printers';
 import Settings from './pages/Settings';
 import ConnectPage from './pages/ConnectPage';
-import DuesPage from './pages/DuesPage';
 import Login from './pages/Login';
 import AuthCallback from './pages/AuthCallback';
 
@@ -87,18 +86,20 @@ function App() {
               setJobs(enriched);
             }
 
-            unsubscribeJobs = subscribeToNewJobs(shopId, () => {
-              getPrintJobs(shopId!).then((res) => {
-                if (res.data) {
-                  const printHistory = JSON.parse(localStorage.getItem('printHistory') || '{}');
-                  const enriched = res.data.map((job: any) => {
-                    const history = printHistory[job.id];
-                    return history ? { ...job, ...history } : job;
-                  });
-                  setJobs(enriched);
-                }
+            if (!unsubscribeJobs) {
+              unsubscribeJobs = subscribeToNewJobs(shopId, () => {
+                getPrintJobs(shopId!).then((res) => {
+                  if (res.data) {
+                    const printHistory = JSON.parse(localStorage.getItem('printHistory') || '{}');
+                    const enriched = res.data.map((job: any) => {
+                      const history = printHistory[job.id];
+                      return history ? { ...job, ...history } : job;
+                    });
+                    setJobs(enriched);
+                  }
+                });
               });
-            });
+            }
           }
 
           const cachedPrinters = await getCachedPrinters();
@@ -323,7 +324,6 @@ function App() {
               <Route path="printers" element={<Printers />} />
               <Route path="settings" element={<Settings currentUser={currentUser} />} />
               <Route path="connect" element={<ConnectPage />} />
-              <Route path="dues" element={<DuesPage />} />
               <Route path="about" element={<AboutPage />} />
               <Route path="contact" element={<ContactPage />} />
               <Route path="cookie-policy" element={<CookiePolicyPage />} />
