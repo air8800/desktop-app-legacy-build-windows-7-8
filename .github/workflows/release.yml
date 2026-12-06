@@ -24,11 +24,14 @@ jobs:
           cache: 'npm'
 
       - name: Install Dependencies
-        run: npm ci
+        run: npm ci --legacy-peer-deps
+
+      - name: Build App
+        run: npm run build
 
       - name: Build and Publish (x64 only)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Skip native module rebuild (no native Electron modules in this app)
           ELECTRON_BUILDER_SKIP_REBUILD: 'true'
-        run: npm run build && npx electron-builder --win --x64 --publish always
+        run: npx electron-builder --win --x64 --publish always
