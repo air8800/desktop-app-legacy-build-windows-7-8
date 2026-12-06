@@ -3,7 +3,7 @@ import JobList from '../components/JobList';
 import StatsCards from '../components/StatsCards';
 // import AveragePrintTimeStats from '../components/AveragePrintTimeStats'; // Removed from main view, used in Sidebar only
 import { PrintJob } from '../types';
-import { supabase, getPrintJobs, subscribeToNewJobs, updatePrintJob, requestNotificationPermission, testConnection, upsertPrintJob, getCostConfigs, calculateOrderCost } from '../utils/supabase';
+import { supabase, getPrintJobs, subscribeToAllJobChanges, updatePrintJob, requestNotificationPermission, testConnection, upsertPrintJob, getCostConfigs, calculateOrderCost } from '../utils/supabase';
 import { NOTIFICATION_ICON_URL } from '../utils/assetUrl';
 import { Activity, FileText, RefreshCw, Wifi, WifiOff } from 'lucide-react';
 
@@ -59,23 +59,29 @@ const Dashboard: React.FC = () => {
       let jobStatus = 'pending';
       if (wj.status === 'COMPLETED' || wj.status === 'PRINTED') jobStatus = 'completed';
       else if (wj.status === 'PRINTING') jobStatus = 'printing';
+      const isDownloading = Boolean(wj.isDownloading || wj.status === 'DOWNLOADING');
       return {
         id: wj.id,
         shop_id: currentShopId || '',
         filename: wj.fileName,
-        file_url: wj.filePath ? `local-pdf://read?path=${encodeURIComponent(wj.filePath)}&v=${encodeURIComponent(String(wj.updatedAt || wj.timestamp || ''))}` : '__whatsapp__',
+        file_url: wj.filePath ? `local-pdf://read?path=${encodeURIComponent(wj.filePath)}&v=${encodeURIComponent(String(wj.updatedAt || wj.timestamp || ''))}` : (isDownloading ? '__whatsapp_downloading__' : '__whatsapp__'),
         filePath: wj.filePath,
         file_path: wj.filePath,
+        is_downloading: isDownloading,
+        download_progress: typeof wj.downloadProgress === 'number' ? wj.downloadProgress : (wj.filePath ? 100 : 0),
+        download_bytes: wj.downloadBytes || 0,
+        total_bytes: wj.totalBytes || 0,
         paper_size: wj.settings?.size ? String(wj.settings.size) : 'A4',
         color_mode: colorMode,
         copies: parseInt(wj.settings?.copies) || 1,
         print_type: printType,
         pages_per_sheet: wj.settings?.pages_per_sheet || 1,
-        total_pages: wj.totalPages || 1,
+        total_pages: wj.totalPages || 0,
         customer_name: wj.sender,
         customer_phone: wj.phoneNumber || 'WhatsApp Contact',
         total_cost: finalCost || 0,
-        payment_status: wj.status === 'PAID' ? 'paid' : 'pending',
+        payment_status: (wj.isPaid || wj.status === 'PAID' || wj.status === 'COMPLETED' || wj.status === 'PRINTED') ? 'paid' : 'pending',
+        rawStatus: wj.status,
         job_status: jobStatus,
         shop_order_number: wj.shopOrderNumber ? Number(wj.shopOrderNumber) : undefined,
         has_edits: wj.settings?.needsEdit || false,
@@ -107,13 +113,17 @@ const Dashboard: React.FC = () => {
 
       const incomingConverted = newJobs.map((wj: any) => convertWaJob(wj, currentShopId));
 
-      // MERGE: update existing jobs, add new ones, never remove
+      // MERGE: update existing jobs, add new ones, remove explicitly cancelled/expired jobs
       setWaJobs(prev => {
         const merged = new Map<string, any>();
-        // Start with existing jobs (preserve what we already have)
         for (const j of prev) merged.set(j.id, j);
-        // Overlay with incoming (update existing, add new)
-        for (const j of incomingConverted) merged.set(j.id, j);
+        for (const j of incomingConverted) {
+          if ((j as any).rawStatus === 'CANCELLED') {
+            merged.delete(j.id);
+          } else {
+            merged.set(j.id, j);
+          }
+        }
         return Array.from(merged.values());
       });
     };
@@ -303,6 +313,9 @@ const Dashboard: React.FC = () => {
 
   // Auto-download and notify but don't auto-print
   const processNewJob = async (job: PrintJob) => {
+    if (job.payment_status !== 'paid') {
+      return;
+    }
     if (!window.electron) {
       console.warn('Electron not available, skipping job processing');
       return;
@@ -373,31 +386,37 @@ const Dashboard: React.FC = () => {
     // 1. Set up real-time subscription
     try {
       // Use any to bypass type mismatch between Supabase and App types
-      subscriptionRef.current = subscribeToNewJobs(shopId, (newJobData: any) => {
+      subscriptionRef.current = subscribeToAllJobChanges(shopId, (newJobData: any, eventType: string) => {
         if (!mountedRef.current) return;
 
-        // Map to App type
+        if (eventType === 'DELETE') {
+          if (newJobData?.id) {
+            setJobs(prevJobs => prevJobs.filter(job => job.id !== newJobData.id));
+          }
+          return;
+        }
+
         const newJob: PrintJob = {
           ...newJobData,
           pages_per_sheet: newJobData.nup_pages || newJobData.pages_per_sheet || 1,
           nup_orientation: newJobData.nup_orientation || 'portrait'
         };
 
-        console.log('🔔 NEW ORDER RECEIVED via real-time:', newJob);
+        // Ignore unpaid orders on Dashboard — only show/notify once payment_status becomes 'paid'
+        if (newJob.payment_status !== 'paid') {
+          setJobs(prevJobs => prevJobs.filter(job => job.id !== newJob.id));
+          return;
+        }
+
+        console.log(`🔔 PAID ORDER ${eventType} via real-time:`, newJob);
 
         setJobs(prevJobs => {
-          // Check if job already exists to avoid duplicates
           const exists = prevJobs.some(job => job.id === newJob.id);
           if (exists) {
-            console.log('Job already exists, updating existing job');
-            return prevJobs.map(job => job.id === newJob.id ? newJob : job);
+            return prevJobs.map(job => job.id === newJob.id ? { ...job, ...newJob } : job);
           }
 
-          console.log('Adding new job to list via real-time');
-
-          // Process new job but don't auto-print
           processNewJob(newJob);
-
           return [newJob, ...prevJobs];
         });
 
@@ -576,6 +595,7 @@ const Dashboard: React.FC = () => {
     const nextDownloadCandidate = topPriorityJobs.find(job =>
       job.file_url &&
       job.file_url !== '__whatsapp__' &&
+      job.file_url !== '__whatsapp_downloading__' &&
       !job.file_url.startsWith('local-pdf:') &&
       !downloadedFilePaths.has(job.id) &&
       !downloadingFiles.has(job.id)
@@ -1048,17 +1068,22 @@ const Dashboard: React.FC = () => {
                 displayJobs[existingIndex] = {
                   ...existingJob,
                   filename: wj.filename || wj.fileName || existingJob.filename,
-                  total_cost: existingJob.total_cost || wj.total_cost,
-                  paper_size: existingJob.paper_size || wj.paper_size,
-                  color_mode: existingJob.color_mode || wj.color_mode,
-                  copies: existingJob.copies || wj.copies,
-                  total_pages: existingJob.total_pages || wj.total_pages,
+                  total_cost: wj.total_cost || existingJob.total_cost,
+                  paper_size: wj.paper_size || existingJob.paper_size,
+                  color_mode: wj.color_mode || existingJob.color_mode,
+                  copies: wj.copies || existingJob.copies,
+                  total_pages: wj.total_pages || existingJob.total_pages,
                   print_type: wj.print_type || existingJob.print_type,
                   pages_per_sheet: wj.pages_per_sheet || existingJob.pages_per_sheet,
                   has_edits: wj.has_edits !== undefined ? wj.has_edits : existingJob.has_edits,
+                  payment_status: existingJob.payment_status === 'paid' ? 'paid' : (wj.payment_status || existingJob.payment_status),
                   shop_order_number: existingJob.shop_order_number || wj.shop_order_number,
-                  file_url: (wj.file_url && wj.file_url !== '__whatsapp__') ? wj.file_url : existingJob.file_url,
-                  file_path: wj.filePath || wj.file_path || (existingJob as any).file_path
+                  file_url: (wj.file_url && wj.file_url !== '__whatsapp__' && wj.file_url !== '__whatsapp_downloading__') ? wj.file_url : existingJob.file_url,
+                  file_path: wj.filePath || wj.file_path || (existingJob as any).file_path,
+                  is_downloading: Boolean((wj as any).is_downloading),
+                  download_progress: (wj as any).download_progress,
+                  download_bytes: (wj as any).download_bytes,
+                  total_bytes: (wj as any).total_bytes
                 };
               } else {
                 displayJobs.push({
@@ -1068,14 +1093,15 @@ const Dashboard: React.FC = () => {
                 } as any);
               }
             }
-            displayJobs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+            const paidDisplayJobs = displayJobs.filter((j) => j.payment_status === 'paid');
+            paidDisplayJobs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
             return (
               <>
-                <StatsCards jobs={displayJobs} />
+                <StatsCards jobs={paidDisplayJobs} />
                 <div className="flex-1">
                   <JobList
-                    jobs={displayJobs}
+                    jobs={paidDisplayJobs}
                     onMarkPrinted={handleMarkPrinted}
                     onPrintStarted={handlePrintStarted}
                     onJobUpdated={(jobId, updates) => {

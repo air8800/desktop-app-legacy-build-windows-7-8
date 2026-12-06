@@ -1314,31 +1314,41 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
               </h3>
               
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {[
-                  { to: '/about', label: 'About Us', desc: 'Learn more about PrintGet', icon: Info, color: 'blue' },
-                  { to: '/terms', label: 'Terms & Conditions', desc: 'Usage rules for shop owners', icon: FileText, color: 'indigo' },
-                  { to: '/privacy', label: 'Privacy Policy', desc: 'How we handle your data', icon: ShieldCheck, color: 'green' },
-                  { to: '/refund-policy', label: 'Refund Policy', desc: 'Guidelines for customer refunds', icon: RefreshCw, color: 'orange' },
-                  { to: '/cookie-policy', label: 'Cookie Policy', desc: 'Local storage and cache usage', icon: Database, color: 'purple' },
-                  { to: '/contact', label: 'Partner Support', desc: 'Get help with your shop', icon: HelpCircle, color: 'rose' },
-                ].map((item) => (
-                  <Link 
-                    key={item.to}
-                    to={item.to} 
-                    className="flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-800/50 hover:bg-white dark:hover:bg-gray-800 border border-gray-100 dark:border-gray-700 rounded-xl transition-all group shadow-sm hover:shadow-md hover:-translate-y-0.5"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className={`w-10 h-10 rounded-lg flex items-center justify-center group-hover:scale-110 transition-transform bg-${item.color}-100 dark:bg-${item.color}-900/30 text-${item.color}-600 dark:text-${item.color}-400`}>
-                        <item.icon className="w-5 h-5" />
+                {(() => {
+                  const colorClasses: Record<string, string> = {
+                    blue: 'bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400',
+                    indigo: 'bg-indigo-100 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400',
+                    green: 'bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400',
+                    orange: 'bg-orange-100 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400',
+                    purple: 'bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400',
+                    rose: 'bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400',
+                  };
+                  return [
+                    { to: '/about', label: 'About Us', desc: 'Learn more about PrintGet', icon: Info, color: 'blue' },
+                    { to: '/terms', label: 'Terms & Conditions', desc: 'Usage rules for shop owners', icon: FileText, color: 'indigo' },
+                    { to: '/privacy', label: 'Privacy Policy', desc: 'How we handle your data', icon: ShieldCheck, color: 'green' },
+                    { to: '/refund-policy', label: 'Refund Policy', desc: 'Guidelines for customer refunds', icon: RefreshCw, color: 'orange' },
+                    { to: '/cookie-policy', label: 'Cookie Policy', desc: 'Local storage and cache usage', icon: Database, color: 'purple' },
+                    { to: '/contact', label: 'Partner Support', desc: 'Get help with your shop', icon: HelpCircle, color: 'rose' },
+                  ].map((item) => (
+                    <Link 
+                      key={item.to}
+                      to={item.to} 
+                      className="flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-800/50 hover:bg-white dark:hover:bg-gray-800 border border-gray-100 dark:border-gray-700 rounded-xl transition-all group shadow-sm hover:shadow-md hover:-translate-y-0.5"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className={`w-10 h-10 rounded-lg flex items-center justify-center group-hover:scale-110 transition-transform ${colorClasses[item.color] || colorClasses.blue}`}>
+                          <item.icon className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="font-semibold text-gray-900 dark:text-white text-sm truncate">{item.label}</h4>
+                          <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate">{item.desc}</p>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <h4 className="font-semibold text-gray-900 dark:text-white text-sm truncate">{item.label}</h4>
-                        <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate">{item.desc}</p>
-                      </div>
-                    </div>
-                    <ArrowRight className="w-4 h-4 text-gray-400 group-hover:translate-x-1 transition-transform flex-shrink-0" />
-                  </Link>
-                ))}
+                      <ArrowRight className="w-4 h-4 text-gray-400 group-hover:translate-x-1 transition-transform flex-shrink-0" />
+                    </Link>
+                  ));
+                })()}
               </div>
             </div>
           </div>

@@ -18,6 +18,7 @@ interface CachedPdfDocument {
 
 const pdfCache = new Map<string, CachedPdfDocument>();
 const CACHE_EXPIRY_MS = 10 * 60 * 1000;
+const MAX_CACHED_PDFS = 5;
 
 /**
  * Get or load a PDF document with caching
@@ -39,18 +40,21 @@ export const getCachedPdfDocument = async (
   if (cached) {
     console.log('🔄 Cache expired, destroying old PDF document');
     cached.document.destroy();
+    pdfCache.delete(fileUrl);
   }
 
   console.log('📥 Loading PDF document:', fileUrl);
 
-  const loadingTask = pdfjsLib.getDocument({
+  const documentConfig: any = {
     url: fileUrl,
     cMapUrl: PDF_CMAP_URL,
     cMapPacked: true,
     disableRange: false,
     disableStream: false,
     disableAutoFetch: false
-  });
+  };
+
+  const loadingTask = pdfjsLib.getDocument(documentConfig);
 
   // Track download progress if callback provided
   if (onProgress) {
@@ -64,6 +68,18 @@ export const getCachedPdfDocument = async (
   }
 
   const pdfDocument = await loadingTask.promise;
+
+  while (pdfCache.size >= MAX_CACHED_PDFS) {
+    const oldestKey = pdfCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = pdfCache.get(oldestKey);
+    pdfCache.delete(oldestKey);
+    try {
+      oldest?.document?.destroy();
+    } catch {
+      // ignore destroy errors during eviction
+    }
+  }
 
   pdfCache.set(fileUrl, {
     document: pdfDocument,

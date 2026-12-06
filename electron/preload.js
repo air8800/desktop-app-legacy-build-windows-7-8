@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld(
     // Recipe-based PDF processing
     processPdfWithRecipe: (pdfUrl, recipe) =>
       ipcRenderer.invoke("process-pdf-with-recipe", pdfUrl, recipe),
+    saveTempProcessedPdf: (pdfBytes) =>
+      ipcRenderer.invoke("save-temp-processed-pdf", pdfBytes),
 
     // WhatsApp Message
     sendWhatsappMessage: (senderJid, message) =>
@@ -123,6 +125,8 @@ contextBridge.exposeInMainWorld(
     // WhatsApp Connect functions
     whatsappConnect: () => ipcRenderer.invoke("whatsapp-connect"),
     whatsappDisconnect: () => ipcRenderer.invoke("whatsapp-disconnect"),
+    whatsappPause: (paused) => ipcRenderer.invoke("whatsapp-pause", paused),
+    whatsappResetQR: () => ipcRenderer.invoke("whatsapp-reset-qr"),
     whatsappStatus: () => ipcRenderer.invoke("whatsapp-status"),
     whatsappGetJobs: () => ipcRenderer.invoke("whatsapp-get-jobs"),
     whatsappClearJobs: () => ipcRenderer.invoke("whatsapp-clear-jobs"),

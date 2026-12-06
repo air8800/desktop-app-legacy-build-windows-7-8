@@ -6,6 +6,7 @@ import {
   shopRowToLocalInfo,
   businessDetailsFromDb,
   shopTimingFromDb,
+  clearCostConfigsCache,
 } from './supabase';
 import {
   requestEmailCode as apiRequestCode,
@@ -383,6 +384,7 @@ export async function logout(): Promise<void> {
   } catch {
     /* ignore */
   }
+  clearCostConfigsCache();
   await clearStoredSession();
 }
 

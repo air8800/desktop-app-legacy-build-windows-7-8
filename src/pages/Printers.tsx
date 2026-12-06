@@ -31,6 +31,10 @@ const Printers: React.FC = () => {
   const loadPrinters = async () => {
     setIsLoading(true);
     try {
+      if (!window.electron?.getPrinters) {
+        setPrinters([]);
+        return;
+      }
       const result = await window.electron.getPrinters();
       if (result.success) {
         setPrinters(result.printers);

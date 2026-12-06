@@ -1,3 +1,4 @@
+import { PDFDocument } from 'pdf-lib';
 import { getCachedPdfDocument } from './pdfUtils';
 import { PageSetting } from '../types';
 
@@ -77,6 +78,221 @@ export const applyGrayscaleFilter = (canvas: HTMLCanvasElement): void => {
   }
 
   context.putImageData(imageData, 0, 0);
+};
+
+/**
+ * Adaptive background & shadow cleaner for photographed/dark scanned PDF pages.
+ * Estimates smooth local paper brightness on a coarse grid and lifts dark gray/yellowish
+ * camera shadows to crisp paper white while keeping text & ink dark and sharp.
+ */
+export const applyScanCleanFilter = (
+  canvas: HTMLCanvasElement,
+  strength: number = 65,
+  keepColor: boolean = true
+): void => {
+  const clampedStrength = Math.max(0, Math.min(100, strength));
+  if (clampedStrength <= 0) return;
+
+  const context = canvas.getContext('2d');
+  if (!context) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 4 || h < 4) return;
+
+  const imageData = context.getImageData(0, 0, w, h);
+  const data = imageData.data;
+
+  // Coarse grid (around ~28x36 blocks) for fast local illumination estimation
+  const cols = Math.max(8, Math.min(40, Math.round(w / 24)));
+  const rows = Math.max(8, Math.min(56, Math.round(h / 24)));
+  const gridBg = new Float32Array(cols * rows);
+  const cellW = w / cols;
+  const cellH = h / rows;
+
+  const hist = new Uint16Array(64);
+  for (let gy = 0; gy < rows; gy++) {
+    const y0 = Math.floor(gy * cellH);
+    const y1 = Math.min(h, Math.floor((gy + 1) * cellH));
+    const stepY = Math.max(1, Math.floor((y1 - y0) / 8));
+    for (let gx = 0; gx < cols; gx++) {
+      const x0 = Math.floor(gx * cellW);
+      const x1 = Math.min(w, Math.floor((gx + 1) * cellW));
+      const stepX = Math.max(1, Math.floor((x1 - x0) / 8));
+      hist.fill(0);
+      let samples = 0;
+      for (let y = y0; y < y1; y += stepY) {
+        const rowOff = y * w * 4;
+        for (let x = x0; x < x1; x += stepX) {
+          const i = rowOff + x * 4;
+          const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          const bin = Math.max(0, Math.min(63, lum >> 2));
+          hist[bin]++;
+          samples++;
+        }
+      }
+      // Pick ~88th percentile as local paper whiteness (resists dark text strokes)
+      const target = Math.max(1, Math.floor(samples * 0.88));
+      let acc = 0;
+      let bgBin = 63;
+      for (let b = 0; b < 64; b++) {
+        acc += hist[b];
+        if (acc >= target) {
+          bgBin = b;
+          break;
+        }
+      }
+      gridBg[gy * cols + gx] = Math.max(48, bgBin * 4 + 2);
+    }
+  }
+
+  // Smooth the grid once (3x3 box pass) so uneven lighting transitions seamlessly
+  const smoothedBg = new Float32Array(cols * rows);
+  for (let gy = 0; gy < rows; gy++) {
+    for (let gx = 0; gx < cols; gx++) {
+      let sum = 0;
+      let cnt = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = gy + dy;
+        if (ny < 0 || ny >= rows) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = gx + dx;
+          if (nx < 0 || nx >= cols) continue;
+          sum += gridBg[ny * cols + nx];
+          cnt++;
+        }
+      }
+      smoothedBg[gy * cols + gx] = sum / cnt;
+    }
+  }
+
+  const sNorm = clampedStrength / 100;
+  // White point: lifts dark gray paper pixels cleanly to white; higher strength lifts darker shadows
+  const whiteCutoff = 0.88 - 0.16 * sNorm;
+  const blackFloor = 0.20 + 0.22 * sNorm;
+  const invSpan = 1 / Math.max(0.08, whiteCutoff - blackFloor);
+  const contrastGamma = 1.15 + 0.55 * sNorm;
+
+  for (let y = 0; y < h; y++) {
+    const fy = (y + 0.5) / cellH - 0.5;
+    const y0 = Math.max(0, Math.min(rows - 1, Math.floor(fy)));
+    const y1 = Math.min(rows - 1, y0 + 1);
+    const wy = Math.max(0, Math.min(1, fy - y0));
+
+    const rOff = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      const fx = (x + 0.5) / cellW - 0.5;
+      const x0 = Math.max(0, Math.min(cols - 1, Math.floor(fx)));
+      const x1 = Math.min(cols - 1, x0 + 1);
+      const wx = Math.max(0, Math.min(1, fx - x0));
+
+      const b00 = smoothedBg[y0 * cols + x0];
+      const b10 = smoothedBg[y0 * cols + x1];
+      const b01 = smoothedBg[y1 * cols + x0];
+      const b11 = smoothedBg[y1 * cols + x1];
+      const localBg = (b00 * (1 - wx) + b10 * wx) * (1 - wy) + (b01 * (1 - wx) + b11 * wx) * wy;
+
+      const i = rOff + x * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const ratio = lum / localBg;
+
+      if (ratio >= whiteCutoff) {
+        data[i] = 255;
+        data[i + 1] = 255;
+        data[i + 2] = 255;
+      } else {
+        let t = Math.max(0, Math.min(1, (ratio - blackFloor) * invSpan));
+        // Darken lower tones & brighten upper paper tones cleanly
+        t = Math.pow(t, contrastGamma);
+        const targetLum = t * 255;
+        if (!keepColor) {
+          const v = Math.max(0, Math.min(255, Math.round(targetLum)));
+          data[i] = v;
+          data[i + 1] = v;
+          data[i + 2] = v;
+        } else {
+          const factor = lum > 4 ? targetLum / lum : 0;
+          data[i] = Math.max(0, Math.min(255, Math.round(r * factor)));
+          data[i + 1] = Math.max(0, Math.min(255, Math.round(g * factor)));
+          data[i + 2] = Math.max(0, Math.min(255, Math.round(b * factor)));
+        }
+      }
+    }
+  }
+
+  context.putImageData(imageData, 0, 0);
+};
+
+/**
+ * Generates a PDF byte buffer where pages with scanClean > 0 are rendered & shadow-cleaned
+ * at crisp ~200 DPI while untouched pages are copied cleanly as original vectors.
+ */
+export const applyScanCleanToPdfBytes = async (
+  fileUrl: string,
+  scanClean: PageSetting<number>,
+  keepColor: boolean = true,
+  onProgress?: (done: number, total: number) => void
+): Promise<Uint8Array> => {
+  const pdfDocProxy = await getCachedPdfDocument(fileUrl);
+  const rawBytes = await pdfDocProxy.getData();
+  const srcPdf = await PDFDocument.load(rawBytes, { ignoreEncryption: true });
+  const outPdf = await PDFDocument.create();
+  const total = pdfDocProxy.numPages;
+  const dpiScale = 200 / 72; // ~200 DPI crisp scan output
+
+  for (let p = 1; p <= total; p++) {
+    const strength = scanClean?.overrides?.[p] ?? scanClean?.global ?? 0;
+    if (strength <= 0) {
+      const [copied] = await outPdf.copyPages(srcPdf, [p - 1]);
+      outPdf.addPage(copied);
+    } else {
+      const pageProxy = await pdfDocProxy.getPage(p);
+      const baseViewport = pageProxy.getViewport({ scale: 1.0, rotation: 0 });
+      const renderViewport = pageProxy.getViewport({ scale: dpiScale, rotation: 0 });
+
+      const pageCanvas = document.createElement('canvas');
+      pageCanvas.width = Math.max(1, Math.round(renderViewport.width));
+      pageCanvas.height = Math.max(1, Math.round(renderViewport.height));
+      const ctx = pageCanvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+        await pageProxy.render({
+          canvasContext: ctx,
+          viewport: renderViewport,
+          intent: 'display',
+          annotationMode: 0
+        }).promise;
+        applyScanCleanFilter(pageCanvas, strength, keepColor);
+      }
+
+      const jpgDataUrl = pageCanvas.toDataURL('image/jpeg', 0.91);
+      const jpgBase64 = jpgDataUrl.split(',')[1];
+      const binStr = atob(jpgBase64);
+      const jpgBytes = new Uint8Array(binStr.length);
+      for (let idx = 0; idx < binStr.length; idx++) {
+        jpgBytes[idx] = binStr.charCodeAt(idx);
+      }
+      const embeddedJpg = await outPdf.embedJpg(jpgBytes);
+      const outPage = outPdf.addPage([baseViewport.width, baseViewport.height]);
+      outPage.drawImage(embeddedJpg, {
+        x: 0,
+        y: 0,
+        width: baseViewport.width,
+        height: baseViewport.height
+      });
+      if (pageProxy.rotate) {
+        const srcPage = srcPdf.getPage(p - 1);
+        outPage.setRotation(srcPage.getRotation());
+      }
+    }
+    onProgress?.(p, total);
+  }
+
+  return outPdf.save();
 };
 
 /**
@@ -237,7 +453,9 @@ export const renderNupPreview = async (
   contentOffsetX?: PageSetting<number>,
   contentOffsetY?: PageSetting<number>,
   excludedPages: number[] = [],
-  contentCrop?: PageSetting<{ x: number, y: number, width: number, height: number } | null>
+  contentCrop?: PageSetting<{ x: number, y: number, width: number, height: number } | null>,
+  scanClean?: PageSetting<number>,
+  keepColor: boolean = true
 ): Promise<void> => {
   try {
     console.log('ðŸ”§ Starting N-up render:', { sheetNumber, nupPages, orientation, paperSize });
@@ -376,6 +594,11 @@ export const renderNupPreview = async (
             renderInteractiveForms: false,
             annotationMode: 0
           }).promise;
+
+          const pScanClean = scanClean?.overrides?.[currentPage] ?? scanClean?.global ?? 0;
+          if (pScanClean > 0) {
+            applyScanCleanFilter(tempCanvas, pScanClean, keepColor);
+          }
 
           let sourceX = 0;
           let sourceY = 0;
@@ -530,7 +753,9 @@ export const renderSinglePageOnPaper = async (
   contentRotation: PageSetting<number>,
   contentOffsetX: PageSetting<number>,
   contentOffsetY: PageSetting<number>,
-  contentCrop?: PageSetting<{ x: number, y: number, width: number, height: number } | null>
+  contentCrop?: PageSetting<{ x: number, y: number, width: number, height: number } | null>,
+  scanClean?: PageSetting<number>,
+  keepColor: boolean = true
 ): Promise<void> => {
   try {
     const paper = PAPER_SIZES[paperSize];
@@ -644,6 +869,11 @@ export const renderSinglePageOnPaper = async (
       intent: 'display',
       annotationMode: 0
     }).promise;
+
+    const pScanClean = scanClean?.overrides?.[pageNumber] ?? scanClean?.global ?? 0;
+    if (pScanClean > 0) {
+      applyScanCleanFilter(tempCanvas, pScanClean, keepColor);
+    }
 
     const scaledContentW = effectiveW * fitScale; 
     const scaledContentH = effectiveH * fitScale;

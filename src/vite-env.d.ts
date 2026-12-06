@@ -75,6 +75,11 @@ interface Window {
       processedSize?: number,
       error?: string
     }>;
+    saveTempProcessedPdf: (pdfBytes: Uint8Array) => Promise<{
+      success: boolean,
+      processedPath?: string,
+      error?: string
+    }>;
 
     // 📥 Download manager functions
     downloadStart: (jobId: string, fileUrl: string, filename: string) => Promise<{ success: boolean, filePath?: string, cached?: boolean, error?: string }>;
@@ -113,8 +118,23 @@ interface Window {
     // 📱 WhatsApp Connect
     whatsappConnect: () => Promise<{ success: boolean }>;
     whatsappDisconnect: () => Promise<{ success: boolean }>;
-    whatsappStatus: () => Promise<{ success: boolean, status?: any, error?: string }>;
+    whatsappPause: (paused: boolean) => Promise<{ success: boolean; isPaused?: boolean; error?: string }>;
+    whatsappResetQR: () => Promise<{ success: boolean; error?: string }>;
+    whatsappStatus: () => Promise<{
+      success: boolean;
+      status?: {
+        status: string;
+        qrCode: string | null;
+        user: string | null;
+        isPaused?: boolean;
+        lastError?: string | null;
+        statusDetail?: string | null;
+      };
+      error?: string;
+    }>;
     whatsappGetJobs: () => Promise<{ success: boolean, jobs?: any[], error?: string }>;
+    whatsappClearJobs: () => Promise<{ success: boolean; error?: string }>;
+    whatsappRemoveJob: (jobId: string, options?: any) => Promise<{ success: boolean; error?: string }>;
     
     onWhatsappQR: (callback: (qr: string) => void) => () => void;
     onWhatsappStatus: (callback: (status: any) => void) => () => void;

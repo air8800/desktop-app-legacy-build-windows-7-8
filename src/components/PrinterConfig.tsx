@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Printer, PaperSize, PrinterConfigItem } from '../types';
 import { GripVertical, Trash2, Plus, X, Settings, CheckCircle, Monitor, Wifi, RefreshCw, FileText, FileImage, ChevronRight, ChevronDown, AlertCircle } from 'lucide-react';
 import { syncPrinterConfigs } from '../utils/supabase';
+import { getStoredSession } from '../utils/sessionStorage';
 
 interface PrinterConfigProps {
   printers: Printer[];
@@ -312,9 +313,11 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
     setIsSyncing(true);
     try {
       const shopId = localStorage.getItem('shop-id');
-      const currentUser = JSON.parse(localStorage.getItem('user-session') || '{}');
+      const storedSession = await getStoredSession();
+      const legacyUser = JSON.parse(localStorage.getItem('user-session') || '{}');
+      const userId = storedSession?.user?.id || legacyUser.id;
       
-      if (shopId && currentUser.id) {
+      if (shopId && userId) {
         console.log('🔄 Syncing printer configs to database...', updatedConfigs);
         
         const result = await syncPrinterConfigs(shopId, updatedConfigs);

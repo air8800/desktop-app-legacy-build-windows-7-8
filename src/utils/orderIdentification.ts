@@ -9,7 +9,8 @@ export function getPickupOrderNumber(job: Pick<PrintJob, 'shop_order_number' | '
 
 export function formatPickupOrderLabel(job: Pick<PrintJob, 'shop_order_number' | 'id' | 'file_url'>): string {
   const num = getPickupOrderNumber(job);
-  return job.file_url === '__whatsapp__' ? `WA - ${num}` : `ID - ${num}`;
+  const isWa = job.file_url === '__whatsapp__' || (job.file_url && job.file_url.includes('local-pdf:'));
+  return isWa ? `WA - ${num}` : `ID - ${num}`;
 }
 
 export function getJobDisplayLabel(job: Pick<PrintJob, 'shop_order_number' | 'id' | 'customer_name' | 'file_url'>): string {

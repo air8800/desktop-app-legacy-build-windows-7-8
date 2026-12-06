@@ -370,6 +370,20 @@ ipcMain.handle('whatsapp-disconnect', async () => {
   return { success: true };
 });
 
+ipcMain.handle('whatsapp-pause', async (_event, paused) => {
+  if (whatsappBot) {
+      return whatsappBot.setPaused(Boolean(paused));
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
+ipcMain.handle('whatsapp-reset-qr', async () => {
+  if (whatsappBot) {
+      return await whatsappBot.resetAndGenerateQR();
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
 ipcMain.handle('whatsapp-status', async () => {
   if (whatsappBot) {
       return { success: true, status: whatsappBot.getStatus() };
@@ -669,6 +683,16 @@ app.whenReady().then(() => {
 
   createWindow();
 
+  if (whatsappBot.hasRegisteredSession()) {
+    setTimeout(() => {
+      if (whatsappBot && whatsappBot.hasRegisteredSession()) {
+        whatsappBot.connect().catch((err) => {
+          console.error('[WA] Auto-reconnect on startup failed:', err);
+        });
+      }
+    }, 1500);
+  }
+
   ipcMain.handle('get-pdf-page-count', async (event, filePath) => {
       try {
           const fs = require('fs');
@@ -853,6 +877,24 @@ ipcMain.handle('process-pdf-with-recipe', async (event, pdfUrl, recipe) => {
     }
   } catch (error) {
     console.error('❌ Recipe processing error:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('save-temp-processed-pdf', async (_event, pdfBytes) => {
+  try {
+    if (!pdfBytes || !(pdfBytes instanceof Uint8Array || ArrayBuffer.isView(pdfBytes) || Buffer.isBuffer(pdfBytes))) {
+      throw new Error('Invalid PDF byte buffer');
+    }
+    const outDir = path.join(os.tmpdir(), 'xerox-processed-pdfs');
+    if (!fs.existsSync(outDir)) {
+      fs.mkdirSync(outDir, { recursive: true });
+    }
+    const outPath = path.join(outDir, `cleaned_${Date.now()}.pdf`);
+    fs.writeFileSync(outPath, Buffer.from(pdfBytes.buffer, pdfBytes.byteOffset, pdfBytes.byteLength));
+    return { success: true, processedPath: outPath };
+  } catch (error) {
+    console.error('❌ Failed to save processed PDF bytes:', error);
     return { success: false, error: error.message };
   }
 });
@@ -1646,8 +1688,15 @@ ipcMain.handle('read-local-pdf', async (event, filePath) => {
 // ============================================================================
 ipcMain.handle('open-path', async (event, filePath) => {
   try {
+    if (!filePath || typeof filePath !== 'string' || !filePath.trim()) {
+      return 'File is still downloading or not ready yet.';
+    }
+    const resolvedPath = filePath.trim();
+    if (!fs.existsSync(resolvedPath) || !fs.statSync(resolvedPath).isFile()) {
+      return 'File not found on disk yet.';
+    }
     const { shell } = require('electron');
-    return await shell.openPath(filePath);
+    return await shell.openPath(resolvedPath);
   } catch (error) {
     console.error('Error opening path:', error);
     return error.message;

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import ReactDOM from 'react-dom';
 import { MoreVertical, Trash2, Eye, Download, FileText, Printer, AlertOctagon, Copy, Share2, ExternalLink, Check } from 'lucide-react';
 
 interface ActionItem {
@@ -12,31 +13,56 @@ interface ActionItem {
 interface ActionMenuProps {
   items: ActionItem[];
   position?: 'left' | 'right';
+  buttonClassName?: string;
 }
 
 const ActionMenu: React.FC<ActionMenuProps> = ({ 
   items,
-  position = 'right'
+  position = 'right',
+  buttonClassName
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const menuRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      const inTrigger = menuRef.current && menuRef.current.contains(target);
+      const inDropdown = dropdownRef.current && dropdownRef.current.contains(target);
+      if (!inTrigger && !inDropdown) {
         setIsOpen(false);
       }
     };
+
+    const handleScrollOrResize = () => {
+      if (isOpen) setIsOpen(false);
+    };
     
     document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
     };
-  }, []);
+  }, [isOpen]);
   
   const toggleMenu = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!isOpen && buttonRef.current) {
+      const rect = buttonRef.current.getBoundingClientRect();
+      const menuWidth = 188;
+      const estHeight = Math.min(items.length * 40 + 12, 340);
+      const rawLeft = position === 'right' ? rect.right - menuWidth : rect.left;
+      const clampedLeft = Math.max(8, Math.min(rawLeft, window.innerWidth - menuWidth - 8));
+      const openAbove = rect.bottom + estHeight + 8 > window.innerHeight && rect.top > estHeight + 8;
+      const top = openAbove ? Math.max(8, rect.top - estHeight - 5) : rect.bottom + 5;
+      setCoords({ top, left: clampedLeft });
+    }
     setIsOpen(!isOpen);
   };
   
@@ -51,21 +77,20 @@ const ActionMenu: React.FC<ActionMenuProps> = ({
       <button
         ref={buttonRef}
         onClick={toggleMenu}
-        className="p-2 text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
+        className={buttonClassName || "btn-secondary p-2"}
+        title="More options"
         aria-label="More options"
       >
         <MoreVertical className="h-4 w-4" />
       </button>
       
-      {isOpen && (
+      {isOpen && ReactDOM.createPortal(
         <div 
-          className={`fixed z-[1000] bg-white dark:bg-gray-800 rounded-lg shadow-xl border border-gray-200 dark:border-gray-700 py-1 w-[180px] animate-scale-in`}
+          ref={dropdownRef}
+          className="fixed z-[9999] bg-white dark:bg-gray-800 rounded-lg shadow-xl border border-gray-200 dark:border-gray-700 py-1 w-[188px]"
           style={{
-            top: buttonRef.current ? buttonRef.current.getBoundingClientRect().bottom + 5 : 0,
-            left: position === 'right' 
-              ? (buttonRef.current ? buttonRef.current.getBoundingClientRect().right - 180 : 0)
-              : (buttonRef.current ? buttonRef.current.getBoundingClientRect().left : 0),
-            transformOrigin: position === 'right' ? 'top right' : 'top left'
+            top: coords.top,
+            left: coords.left
           }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -80,7 +105,8 @@ const ActionMenu: React.FC<ActionMenuProps> = ({
               <span className="text-sm font-medium truncate-1-line">{item.label}</span>
             </button>
           ))}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

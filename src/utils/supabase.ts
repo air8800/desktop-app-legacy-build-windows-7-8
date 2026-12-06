@@ -261,6 +261,7 @@ export const getPrintJobs = async (shopId: string) => {
     .from('print_jobs')
     .select('*')
     .eq('shop_id', shopId)
+    .eq('payment_status', 'paid')
     .neq('file_url', '__uploading__')
     .order('created_at', { ascending: false })
 
@@ -375,18 +376,72 @@ export const syncCostConfigs = async (shopId: string, configs: any[]) => {
   }
 }
 
+const costConfigsCache = new Map<string, { data: any; time: number }>();
+
+export const clearCostConfigsCache = () => {
+  costConfigsCache.clear();
+};
+
 export const getCostConfigs = async (shopId: string) => {
+  const cached = costConfigsCache.get(shopId);
+  if (cached && Date.now() - cached.time < 60000) {
+    return { data: cached.data, error: null };
+  }
+
   console.log('📊 Fetching cost configs for shop:', shopId)
 
-  const { data, error } = await supabase
-    .from('cost_configs')
-    .select('*')
-    .eq('shop_id', shopId)
-    .eq('is_active', true)
+  let data: any = null;
+  let error: any = null;
+
+  try {
+    const res = await supabase
+      .from('cost_configs')
+      .select('*')
+      .eq('shop_id', shopId)
+      .eq('is_active', true)
+    
+    data = res.data;
+    error = res.error;
+  } catch (err) {
+    error = err;
+  }
+
+  // 🔥 NEW: Fallback to localStorage if Supabase is empty or failed
+  if (!data || data.length === 0 || error) {
+    console.warn('⚠️ Supabase returned empty cost configs or error, attempting local storage fallback...', error);
+    try {
+      const localStr = localStorage.getItem('cost-configs');
+      if (localStr) {
+        const localConfigs = JSON.parse(localStr);
+        if (Array.isArray(localConfigs) && localConfigs.length > 0) {
+          data = localConfigs.map(c => ({
+            shop_id: shopId,
+            paper_size: c.paperSize,
+            color_mode: c.colorMode,
+            print_type: c.printType,
+            base_price: c.basePricePerPage,
+            bulk_tiers: c.tiers ? c.tiers.map((t: any) => ({
+              id: t.id,
+              name: t.name,
+              minQuantity: t.minQuantity,
+              maxQuantity: t.maxQuantity,
+              pricePerPage: t.pricePerPage
+            })) : [],
+            is_active: true
+          }));
+          error = null;
+          console.log('✅ Recovered cost configs from local storage:', data.length);
+        }
+      }
+    } catch (e) {
+      console.error('Failed to parse local cost configs fallback:', e);
+    }
+  }
 
   if (error) {
     console.error('❌ Error fetching cost configs:', error)
   } else {
+    costConfigsCache.set(shopId, { data, time: Date.now() });
     console.log('✅ Cost configs fetched:', data?.length || 0, 'configs')
     // Log the bulk tiers to verify they're properly stored
     data?.forEach(config => {
@@ -553,8 +608,8 @@ export const subscribeToNewJobs = (shopId: string, callback: (job: PrintJob) => 
         console.log('🔔 NEW PRINT JOB RECEIVED:', payload.new)
         callback(payload.new as PrintJob)
 
-        // Show desktop notification if available
-        if ('Notification' in window && Notification.permission === 'granted') {
+        // Show desktop notification only for paid print jobs
+        if (payload.new?.payment_status === 'paid' && 'Notification' in window && Notification.permission === 'granted') {
           new Notification('New Print Job!', {
             body: `${payload.new.shop_order_number ? `ID - ${payload.new.shop_order_number}` : 'New order'} · ${payload.new.copies} copies of ${payload.new.filename}`,
             icon: NOTIFICATION_ICON_URL
@@ -758,12 +813,15 @@ export const calculateOrderCost = async (shopId: string, orderData: {
     console.log('📊 Checking bulk tiers for', orderData.copies, 'copies:', matchingConfig.bulk_tiers)
 
     const applicableTier = matchingConfig.bulk_tiers
-      .filter((tier: any) => orderData.copies >= tier.minQuantity)
-      .filter((tier: any) => tier.maxQuantity === null || orderData.copies <= tier.maxQuantity)
-      .sort((a: any, b: any) => b.minQuantity - a.minQuantity)[0] // Get the highest applicable tier
+      .filter((tier: any) => orderData.copies >= (tier.minQuantity ?? tier.min_pages ?? 0))
+      .filter((tier: any) => {
+        const maxQty = tier.maxQuantity ?? tier.max_pages ?? null;
+        return maxQty === null || orderData.copies <= maxQty;
+      })
+      .sort((a: any, b: any) => (b.minQuantity ?? b.min_pages ?? 0) - (a.minQuantity ?? a.min_pages ?? 0))[0] // Get the highest applicable tier
 
     if (applicableTier) {
-      pricePerPage = applicableTier.pricePerPage
+      pricePerPage = applicableTier.pricePerPage ?? applicableTier.price_per_page ?? pricePerPage
       appliedTier = applicableTier
       console.log('✅ Applied bulk tier:', applicableTier)
     }
@@ -855,12 +913,12 @@ export const createOrUpdateShopWithId = async (shopId: string, shopData: any, ow
         ? parseFloat(String(shopData.longitude))
         : null,
       business_details: shopData.businessDetails || undefined,
-      owner_id: ownerId || null,
+      ...(ownerId ? { owner_id: ownerId } : {}),
       is_active: true
     }
 
     if (existingShop) {
-      // Update existing shop
+      // Update existing shop without clobbering existing owner_id when ownerId is omitted
       const { data, error } = await updateShop(shopId, shopRecord)
       if (error) throw error
       console.log('✅ Shop updated in database:', data)
@@ -869,7 +927,7 @@ export const createOrUpdateShopWithId = async (shopId: string, shopData: any, ow
       // Create new shop with specific ID
       const { data, error } = await supabase
         .from('shops')
-        .insert(shopRecord)
+        .insert({ ...shopRecord, owner_id: ownerId || null })
         .select()
         .single()
 

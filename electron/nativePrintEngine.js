@@ -278,7 +278,7 @@ const createNupLayout = async (pdfBytes, nupPages, targetPaperSize = 'A4', nupOr
       return pdfBytes;
     }
 
-    const sourcePdf = await PDFDocument.load(pdfBytes);
+    const sourcePdf = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
     const newPdf = await PDFDocument.create();
 
     const sourcePages = sourcePdf.getPages();
@@ -416,7 +416,7 @@ const resizePdfToPaperSize = async (pdfBytes, targetPaperSize = 'A4', nupPages =
     console.log(`⏱️ Processing started...`);
     console.log(`📦 Input file size: ${(pdfBytes.length / 1024 / 1024).toFixed(2)} MB`);
 
-    const sourcePdf = await PDFDocument.load(pdfBytes);
+    const sourcePdf = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
     const newPdf = await PDFDocument.create();
 
     const sourcePages = sourcePdf.getPages();
@@ -573,26 +573,35 @@ const resizePdfToPaperSize = async (pdfBytes, targetPaperSize = 'A4', nupPages =
 };
 
 const duplicatePdfPages = async (pdfBytes, copies) => {
-  if (copies <= 1) return pdfBytes;
+  if (copies <= 1) return { pdfBytes, duplicated: true };
+  if (pdfBytes.length > 30 * 1024 * 1024) {
+    console.log(`⚠️ Skipping in-memory page duplication for large PDF (${(pdfBytes.length / 1024 / 1024).toFixed(1)} MB)`);
+    return { pdfBytes, duplicated: false };
+  }
   try {
-    console.log(`📄 Duplicating PDF pages (${copies} copies) to avoid multiple spool jobs...`);
-    const sourcePdf = await PDFDocument.load(pdfBytes);
-    const newPdf = await PDFDocument.create();
+    const sourcePdf = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
     const sourcePages = sourcePdf.getPages();
-    
+    if (sourcePages.length * copies > 150) {
+      console.log(`⚠️ Skipping in-memory page duplication (${sourcePages.length} pages * ${copies} copies = ${sourcePages.length * copies} > 150)`);
+      return { pdfBytes, duplicated: false };
+    }
+
+    console.log(`📄 Duplicating PDF pages (${copies} copies) to avoid multiple spool jobs...`);
+    const newPdf = await PDFDocument.create();
+
     // Copy all pages once to get templates
     const copiedPages = await newPdf.copyPages(sourcePdf, sourcePages.map((_, i) => i));
-    
+
     for (let i = 0; i < copies; i++) {
       copiedPages.forEach((page) => newPdf.addPage(page));
     }
-    
+
     const newPdfBytes = await newPdf.save();
     console.log(`✅ PDF pages duplicated. New size: ${(newPdfBytes.length / 1024 / 1024).toFixed(2)} MB`);
-    return newPdfBytes;
+    return { pdfBytes: newPdfBytes, duplicated: true };
   } catch (error) {
     console.error('❌ PDF page duplication failed:', error);
-    return pdfBytes;
+    return { pdfBytes, duplicated: false };
   }
 };
 
@@ -612,9 +621,12 @@ const processPdf = async (inputPath, options = {}) => {
     console.log('🔄 Processing PDF with pdf-lib:', { paperSize, nupPages, nupOrientation, colorMode, copies, contentScale, contentRotation });
 
     let pdfBytes = fs.readFileSync(inputPath);
+    let preDuplicated = true;
 
     if (copies > 1) {
-      pdfBytes = await duplicatePdfPages(pdfBytes, copies);
+      const dupResult = await duplicatePdfPages(pdfBytes, copies);
+      pdfBytes = dupResult.pdfBytes;
+      preDuplicated = dupResult.duplicated;
     }
 
     if (nupPages > 1) {
@@ -638,7 +650,8 @@ const processPdf = async (inputPath, options = {}) => {
     return {
       success: true,
       outputPath,
-      originalPath: inputPath
+      originalPath: inputPath,
+      preDuplicated
     };
 
   } catch (error) {
@@ -646,7 +659,8 @@ const processPdf = async (inputPath, options = {}) => {
     return {
       success: false,
       error: error.message,
-      outputPath: inputPath
+      outputPath: inputPath,
+      preDuplicated: false
     };
   }
 };
@@ -819,6 +833,7 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
       printFilePath = processResult.outputPath;
       console.log('📄 Using processed PDF:', printFilePath);
     }
+    const remainingCopies = (processResult.success && processResult.preDuplicated) ? 1 : copies;
 
     // Helper to clean up temp files after printing
     const cleanupTemp = () => {
@@ -835,19 +850,21 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
     if (isPDFtoPrinterAvailable(isDev)) {
       console.log('🚀 Using PDFtoPrinter (primary — free, vectors preserved)...');
       try {
-        const result = await printWithPDFtoPrinter(printFilePath, printerName, {
-          copies: 1, // Pages already duplicated by processPdf
-          paperSize,
-          colorMode,
-          nupOrientation: 'portrait'
-        }, isDev);
+        for (let copyIdx = 0; copyIdx < remainingCopies; copyIdx++) {
+          await printWithPDFtoPrinter(printFilePath, printerName, {
+            copies: 1,
+            paperSize,
+            colorMode,
+            nupOrientation: 'portrait'
+          }, isDev);
+        }
 
         console.log('✅ PDFtoPrinter print succeeded!');
         cleanupTemp();
         return {
           success: true,
           engine: 'PDFtoPrinter',
-          message: `Print job sent to ${printerName} via PDFtoPrinter: ${copies} copies (pre-duplicated), ${paperSize}, ${colorMode}`,
+          message: `Print job sent to ${printerName} via PDFtoPrinter: ${copies} copies${remainingCopies === 1 && copies > 1 ? ' (pre-duplicated)' : ''}, ${paperSize}, ${colorMode}`,
           paperSize,
           copies,
           colorMode
@@ -861,7 +878,7 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
     if (isSumatraAvailable(isDev)) {
       console.log('⚠️ Falling back to SumatraPDF (last resort)...');
       const result = await printWithSumatra(printFilePath, printerName, {
-        copies: 1, // Pages already duplicated by processPdf
+        copies: remainingCopies,
         paperSize,
         colorMode,
         printType,
@@ -872,7 +889,7 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
       return {
         success: true,
         engine: 'SumatraPDF',
-        message: `Print job sent to ${printerName} via SumatraPDF: ${copies} copies (pre-duplicated), ${paperSize}, ${colorMode}`,
+        message: `Print job sent to ${printerName} via SumatraPDF: ${copies} copies${remainingCopies === 1 && copies > 1 ? ' (pre-duplicated)' : ''}, ${paperSize}, ${colorMode}`,
         paperSize,
         copies,
         colorMode

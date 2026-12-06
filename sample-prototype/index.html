@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>PRINTGET — Books &amp; Pen, Stickers &amp; Poster, Document Care</title>
+  <meta name="description" content="Shop books & pen, stickers & poster, and document care. Personalize or buy clean standard. Direct courier doorstep delivery.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="mobile-app">
+
+  <div class="screen-shell">
+
+    <!-- Minimalist Header: PRINTGET ONLY -->
+    <header class="studio-nav">
+      <div class="nav-brand">
+        <span class="brand-wordmark">PRINTGET</span>
+      </div>
+
+      <div class="nav-right">
+        <button class="nav-bag-trigger" id="openBagBtn" aria-label="Open Bag">
+          <span class="bag-label">Bag</span>
+          <span class="bag-count-pill" id="bagCountPill">0</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Creative Editorial Tag & Tagline (Pure objects, infinitely yours to define) -->
+    <section class="creative-intro-section">
+      <div class="creative-intro-inner">
+        <span class="creative-edition-tag">PRINTGET ARCHIVE</span>
+        <h1 class="creative-hero-title">Pure objects.<br><em>Infinitely yours to define.</em></h1>
+      </div>
+    </section>
+
+    <!-- Category Tabs (Fits in single screen, no horizontal scroll) -->
+    <nav class="category-tabs-bar" aria-label="Categories">
+      <div class="category-tabs-grid">
+        <button class="cat-tab-btn active" data-category="books-pens">Books &amp; Pen</button>
+        <button class="cat-tab-btn" data-category="stickers-posters">Stickers &amp; Poster</button>
+        <button class="cat-tab-btn" data-category="document-care">Document Care</button>
+      </div>
+    </nav>
+
+    <!-- Main Editorial Product Showcase Feed -->
+    <main class="showcase-feed" id="showcaseFeed">
+      <!-- Products rendered dynamically by app.js with live personal customization -->
+    </main>
+
+    <!-- Floating Persistent Bag Pill (Appears when bag > 0) -->
+    <div class="floating-bag-pill" id="floatingBagPill" onclick="openBagDrawer()">
+      <div class="pill-left">
+        <span class="pill-dot"></span>
+        <span class="pill-summary" id="pillSummaryText">1 Object</span>
+      </div>
+      <div class="pill-right">
+        <span class="pill-total" id="pillTotalText">₹299</span>
+        <span class="pill-cta">Checkout →</span>
+      </div>
+    </div>
+
+  </div> <!-- End screen-shell -->
+
+  <!-- ========================================================
+       MODALS & SLIDE-UP DRAWERS (NATIVE BOTTOM SHEETS)
+       ======================================================== -->
+
+  <!-- 1. Universal Personalization Canvas Sheet (Opens ONLY when user clicks '✦ Personalize') -->
+  <div class="drawer-backdrop" id="customizerBackdrop">
+    <div class="bottom-sheet" id="customizerSheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <span class="sheet-meta" id="modalObjectMeta">COMPLIMENTARY PERSONALIZATION</span>
+          <h2 class="sheet-title" id="modalObjectTitle">Personalize Your Object</h2>
+        </div>
+        <button class="sheet-close" onclick="closeCustomizerModal()">✕</button>
+      </div>
+
+      <div class="sheet-content">
+        <!-- Live Visual Preview Hero of Selected Product -->
+        <div class="canvas-preview-hero" id="modalCanvasVisual">
+          <!-- Rendered dynamically by app.js with live customization -->
+        </div>
+
+        <div class="canvas-custom-controls">
+          <label class="control-label">Choose Personalization Type</label>
+          <div class="co-mode-tabs" id="modalModeTabs">
+            <button class="co-mode-btn active" data-mode="identity">Name &amp; Tag</button>
+            <button class="co-mode-btn" data-mode="photo">Photo / Loved One</button>
+            <button class="co-mode-btn" data-mode="quote">Custom Quote</button>
+          </div>
+
+          <!-- Mode 1: Name & Tag -->
+          <div class="co-mode-panel active" id="modalPanelIdentity">
+            <div class="co-input-cluster">
+              <div class="co-field">
+                <span class="co-prefix">NAME:</span>
+                <input type="text" id="modalStudentName" value="Riya Sharma" placeholder="Your Name" autocomplete="off">
+              </div>
+              <div class="co-field">
+                <span class="co-prefix">TAG / CITY:</span>
+                <input type="text" id="modalCampusName" value="Mumbai" placeholder="City, College or Note" autocomplete="off">
+              </div>
+            </div>
+          </div>
+
+          <!-- Mode 2: Photo / Loved One -->
+          <div class="co-mode-panel" id="modalPanelPhoto">
+            <div class="photo-co-cluster">
+              <div class="photo-upload-row">
+                <input type="file" id="modalPhotoFileInput" accept="image/*" class="d-none">
+                <button class="btn-upload-photo" onclick="document.getElementById('modalPhotoFileInput').click()">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  <span id="modalUploadPhotoBtnText">Upload Photo (Partner, Friends, Pet)</span>
+                </button>
+                <div class="photo-thumb-preview" id="modalPhotoThumbPreview" title="Active Photo">
+                  <img id="modalActivePhotoImg" src="" alt="Preview">
+                </div>
+              </div>
+
+              <div class="co-field mt-2">
+                <span class="co-prefix">CAPTION:</span>
+                <input type="text" id="modalPhotoCaptionInput" value="For My Best Friends • 2026" placeholder="e.g. Love You Always / Forever Besties">
+              </div>
+
+              <div class="photo-quick-presets">
+                <span class="preset-label">Quick samples:</span>
+                <button class="preset-thumb-btn active" onclick="selectModalPhotoPreset('friends')" title="Friends Memory">Friends</button>
+                <button class="preset-thumb-btn" onclick="selectModalPhotoPreset('couple')" title="Couple / Loved One">Loved One</button>
+                <button class="preset-thumb-btn" onclick="selectModalPhotoPreset('pet')" title="Pet">Pet</button>
+                <button class="preset-thumb-btn" onclick="selectModalPhotoPreset('campus')" title="Memories">Memories</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mode 3: Custom Quote / Mantra -->
+          <div class="co-mode-panel" id="modalPanelQuote">
+            <div class="co-field">
+              <span class="co-prefix">QUOTE:</span>
+              <input type="text" id="modalQuoteInput" value="Focus on what matters, let go of the rest" placeholder="Enter your favorite quote or mantra">
+            </div>
+            <div class="co-field mt-2">
+              <span class="co-prefix">BY / INITIALS:</span>
+              <input type="text" id="modalQuoteAuthorInput" value="Marcus Aurelius • RS" placeholder="Author name or your initials">
+            </div>
+          </div>
+
+          <!-- Save CTA Bar -->
+          <div class="bespoke-cta-bar mt-3">
+            <div>
+              <span class="bespoke-price-val" id="modalObjectPriceText">₹299</span>
+              <span class="bespoke-sub">Free Personalization Included</span>
+            </div>
+            <button class="btn-dark-cta" id="modalConfirmBtn" onclick="confirmPersonalizedToBag()">
+              Save &amp; Add Custom Edition to Bag
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Shopping Bag / Cart Drawer -->
+  <div class="drawer-backdrop" id="bagBackdrop">
+    <div class="bottom-sheet" id="bagSheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <span class="sheet-meta">EXPRESS DISPATCH</span>
+          <h2 class="sheet-title">Your Bag</h2>
+        </div>
+        <button class="sheet-close" onclick="closeBagDrawer()">✕</button>
+      </div>
+
+      <!-- Free Express Shipping Progress -->
+      <div class="shipping-progress-banner">
+        <div class="progress-text-row">
+          <span id="shippingProgressText">Free express shipping on orders above ₹399</span>
+          <strong id="shippingStatusValue">₹0</strong>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="shippingProgressFill" style="width: 0%;"></div>
+        </div>
+      </div>
+
+      <div class="bag-items-scroll" id="bagItemsList">
+        <!-- Items rendered dynamically -->
+      </div>
+
+      <div class="sheet-footer">
+        <div class="subtotal-breakdown">
+          <div class="breakdown-line">
+            <span>Subtotal</span>
+            <span id="bagSubtotalValue">₹0</span>
+          </div>
+          <div class="breakdown-line">
+            <span>Direct Courier Delivery</span>
+            <span class="free-shipping-green" id="bagShippingValue">FREE</span>
+          </div>
+          <div class="breakdown-line total-line">
+            <span>Total Payable</span>
+            <span id="bagTotalValue">₹0</span>
+          </div>
+        </div>
+
+        <button class="btn-dark-cta w-100" id="btnOpenCheckout" onclick="openCheckoutDrawer()">
+          <span>Proceed to Checkout</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+        </button>
+
+        <p class="doorstep-guarantee-note">
+          Insured Direct Courier • Tracked Delivery • 100% Encrypted UPI
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Direct Doorstep Address Checkout Drawer -->
+  <div class="drawer-backdrop" id="checkoutBackdrop">
+    <div class="bottom-sheet sheet-tall" id="checkoutSheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <span class="sheet-meta">DOORSTEP DELIVERY</span>
+          <h2 class="sheet-title">Delivery Details</h2>
+        </div>
+        <button class="sheet-close" onclick="closeCheckoutDrawer()">✕</button>
+      </div>
+
+      <div class="sheet-content">
+        <form id="hostelDeliveryForm" onsubmit="handleConfirmOrder(event)">
+          <div class="form-row">
+            <label class="form-field-label" for="inpName">Full Name *</label>
+            <input type="text" id="inpName" class="minimal-input" placeholder="e.g. Riya Sharma" required>
+          </div>
+
+          <div class="form-row">
+            <label class="form-field-label" for="inpPhone">WhatsApp Number *</label>
+            <input type="tel" id="inpPhone" class="minimal-input" placeholder="10-digit mobile for courier tracking" pattern="[0-9]{10}" required>
+          </div>
+
+          <div class="form-row">
+            <label class="form-field-label" for="inpHostel">Complete Address (House / Flat / Hostel / Office) *</label>
+            <input type="text" id="inpHostel" class="minimal-input" placeholder="e.g. Flat 304, Green Heights, Sector 12" required>
+          </div>
+
+          <div class="form-grid-split">
+            <div class="form-row">
+              <label class="form-field-label" for="inpCampus">City / Locality</label>
+              <input type="text" id="inpCampus" class="minimal-input" placeholder="e.g. Mumbai" required>
+            </div>
+            <div class="form-row">
+              <label class="form-field-label" for="inpPincode">Pincode *</label>
+              <input type="text" id="inpPincode" class="minimal-input" placeholder="e.g. 400076" pattern="[0-9]{6}" required>
+            </div>
+          </div>
+
+          <div class="payment-method-box">
+            <label class="form-field-label">Instant Payment</label>
+            <div class="upi-method-badge">
+              <span class="upi-dot">●</span>
+              <div>
+                <strong>1-Click Instant UPI (GPay / PhonePe / Paytm)</strong>
+                <small>Secure encrypted payment • Zero fees</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="checkout-submit-bar">
+            <div class="checkout-amount-display">
+              <span>Payable:</span>
+              <strong id="checkoutPayableText">₹0</strong>
+            </div>
+            <button type="submit" class="btn-dark-cta w-100">
+              Confirm & Pay with UPI
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Order Confirmation Drawer -->
+  <div class="drawer-backdrop" id="successBackdrop">
+    <div class="bottom-sheet" id="successSheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-content text-center py-4">
+        <div class="success-glyph">✓</div>
+        <h2 class="sheet-title mb-1">Order Confirmed</h2>
+        <p class="success-subtext" id="successDesc">
+          Your order has been received. Dispatched directly to your doorstep.
+        </p>
+
+        <div class="receipt-card">
+          <div class="receipt-line">
+            <span>Order Code</span>
+            <strong id="receiptCode">PG-9142</strong>
+          </div>
+          <div class="receipt-line">
+            <span>Customer Name</span>
+            <strong id="receiptStudentEdition">Riya Sharma</strong>
+          </div>
+          <div class="receipt-line">
+            <span>Delivery Destination</span>
+            <span id="receiptDest">Direct Doorstep</span>
+          </div>
+          <div class="receipt-line">
+            <span>Estimated Courier Dispatch</span>
+            <span>Within 24 Hours</span>
+          </div>
+          <div class="receipt-line">
+            <span>Shipping</span>
+            <strong class="text-success">Express Tracked Delivery</strong>
+          </div>
+        </div>
+
+        <button class="btn-dark-cta w-100" onclick="closeSuccessDrawer()">
+          Continue Shopping
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Hub -->
+  <div class="toast-hub" id="toastHub"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

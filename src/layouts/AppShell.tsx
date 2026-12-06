@@ -2,6 +2,7 @@ import React from 'react';
 import { Outlet } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import UpdateBanner from '../components/UpdateBanner';
+import BackgroundSyncer from '../components/BackgroundSyncer';
 
 interface AppShellProps {
   isSidebarOpen: boolean;
@@ -23,6 +24,7 @@ const AppShell: React.FC<AppShellProps> = ({
   padded = true,
 }) => (
   <div className="flex h-screen app-background text-gray-900 dark:text-gray-100 overflow-hidden">
+    <BackgroundSyncer />
     <Sidebar
       isOpen={isSidebarOpen}
       toggleSidebar={toggleSidebar}

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { PaperSize, CostConfigItem, CostTier } from '../types';
 import { Plus, Trash2, IndianRupee, Calculator, AlertTriangle, TrendingUp, Target, CheckCircle, Edit3, Save, X, RefreshCw } from 'lucide-react';
 import { syncCostConfigs } from '../utils/supabase';
+import { getStoredSession } from '../utils/sessionStorage';
 
 interface CostConfigProps {
   customSizes: any[];
@@ -52,9 +53,11 @@ const CostConfig: React.FC<CostConfigProps> = ({
     setIsSyncing(true);
     try {
       const shopId = localStorage.getItem('shop-id');
-      const currentUser = JSON.parse(localStorage.getItem('user-session') || '{}');
+      const storedSession = await getStoredSession();
+      const legacyUser = JSON.parse(localStorage.getItem('user-session') || '{}');
+      const userId = storedSession?.user?.id || legacyUser.id;
       
-      if (shopId && currentUser.id) {
+      if (shopId && userId) {
         console.log('🔄 Syncing cost configs to database...', {
           shopId,
           configCount: updatedConfigs.length,

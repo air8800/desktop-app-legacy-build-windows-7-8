@@ -4,6 +4,7 @@ import {
   renderNupPreview,
   renderSinglePageOnPaper,
   applyGrayscaleFilter,
+  applyScanCleanToPdfBytes,
   calculateNupOptimalScale,
   calculatePaperOptimalScale,
   drawSettingsIndicators,
@@ -18,12 +19,13 @@ import {
   mapSourceCropToPaperCrop
 } from '../utils/pdfTransformations';
 import { getCachedPrinters, getDefaultPrinter } from '../utils/printerCache';
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Printer, Download, FileText, AlertTriangle, RefreshCw, Maximize, Minimize, Settings, X, RotateCcw, RotateCw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Printer, Download, FileText, AlertTriangle, RefreshCw, Maximize, Minimize, Settings, X, RotateCcw, RotateCw, Sparkles } from 'lucide-react';
 import { CropOverlay, CropRect } from './CropOverlay';
 import { PageSetting } from '../types';
 
 interface PdfPreviewProps {
   fileUrl: string;
+  fallbackUrl?: string;
   jobData?: {
     paper_size?: string;
     copies?: number;
@@ -42,10 +44,12 @@ interface PdfPreviewProps {
     nupPages: number;
     nupOrientation: string;
     excludedPages?: number[];
-    contentScale?: number;
-    contentRotation?: number;
-    contentOffsetX?: number;
-    contentOffsetY?: number;
+    contentScale?: PageSetting<number> | number;
+    contentRotation?: PageSetting<number> | number;
+    contentOffsetX?: PageSetting<number> | number;
+    contentOffsetY?: PageSetting<number> | number;
+    contentCrop?: PageSetting<CropRect | null>;
+    preProcessedPath?: string;
   }) => Promise<void>;
   onClose?: () => void;
   isProcessing?: boolean; // New prop to control external processing state
@@ -54,7 +58,8 @@ interface PdfPreviewProps {
 }
 
 const PdfPreview: React.FC<PdfPreviewProps> = ({
-  fileUrl,
+  fileUrl: propFileUrl,
+  fallbackUrl,
   jobData,
   onPrint,
   onClose,
@@ -62,6 +67,13 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   isDownloading = false,
   downloadProgress = 0
 }) => {
+  const [fileUrl, setFileUrl] = useState(propFileUrl);
+  
+  // Sync fileUrl from props when it changes
+  useEffect(() => {
+    setFileUrl(propFileUrl);
+  }, [propFileUrl]);
+
   const mountStart = performance.now();
   // Use a ref to log only on mount, not every render
   const isFirstRender = useRef(true);
@@ -110,6 +122,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const [contentOffsetX, setContentOffsetX] = useState<PageSetting<number>>({ global: 0, overrides: {} });
   const [contentOffsetY, setContentOffsetY] = useState<PageSetting<number>>({ global: 0, overrides: {} });
   const [contentCrop, setContentCrop] = useState<PageSetting<CropRect | null>>({ global: null, overrides: {} });
+  const [scanClean, setScanClean] = useState<PageSetting<number>>({ global: 0, overrides: {} });
   const [editMode, setEditMode] = useState<'all' | 'current'>('all');
   const [isCropMode, setIsCropMode] = useState<boolean>(false);
   const [initialCropBeforeEdit, setInitialCropBeforeEdit] = useState<CropRect | null>(null);
@@ -167,22 +180,62 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const totalSheets = totalPages > 0 ? calculateTotalSheets(totalPages, nupPages, excludedPagesArray) : 0;
   const currentPage = nupPages > 1 ? getSheetStartPage(currentSheet, nupPages, totalPages, excludedPagesArray) : currentSheet;
 
+  const thumbsCacheRef = useRef<Map<number, string>>(new Map());
+  const lastThumbSettingsKeyRef = useRef<string>('');
+
   // Generate page thumbnails — uses the same renderSinglePageOnPaper pipeline
   // as the main preview so orientation, rotation, scale, and paper fit all match.
   useEffect(() => {
     if (totalPages === 0 || isLoading || error || isProcessing) return;
 
-    // Re-generate whenever any setting that affects appearance changes
+    const settingsKey = [
+      totalPages,
+      fileUrl,
+      paperSize,
+      contentScale,
+      contentRotation,
+      contentOffsetX,
+      contentOffsetY,
+      contentCrop,
+      scanClean,
+      colorMode,
+      marginSetting
+    ].join('|');
+
+    if (settingsKey !== lastThumbSettingsKeyRef.current) {
+      thumbsCacheRef.current = new Map();
+      lastThumbSettingsKeyRef.current = settingsKey;
+      setThumbnails(new Map());
+    }
+
+    const pagesToRender: number[] = [];
+    if (totalPages <= 40) {
+      for (let p = 1; p <= totalPages; p++) {
+        if (!thumbsCacheRef.current.has(p)) pagesToRender.push(p);
+      }
+    } else {
+      const startPage = Math.max(1, currentPage - 10);
+      const endPage = Math.min(totalPages, currentPage + 15);
+      if (!thumbsCacheRef.current.has(1)) pagesToRender.push(1);
+      for (let p = startPage; p <= endPage; p++) {
+        if (p !== 1 && !thumbsCacheRef.current.has(p)) pagesToRender.push(p);
+      }
+    }
+
+    if (pagesToRender.length === 0) {
+      setThumbnailsGenerating(false);
+      return;
+    }
+
     let cancelled = false;
     setThumbnailsGenerating(true);
-    setThumbnails(new Map()); // clear stale thumbs immediately
 
     const generateThumbnails = async () => {
       const THUMB_SCALE = 0.20; // Small scale for thumbnails
       const marginFactor = marginSetting === 'off' ? 1.0 : marginSetting === 'low' ? 0.97 : 0.92;
-      const newThumbs = new Map<number, string>();
 
-      for (let p = 1; p <= totalPages; p++) {
+      for (let idx = 0; idx < pagesToRender.length; idx++) {
+        const p = pagesToRender[idx];
         if (cancelled) break;
         try {
           const offscreen = document.createElement('canvas');
@@ -200,13 +253,18 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             contentRotation,
             contentOffsetX,
             contentOffsetY,
-            contentCrop
+            contentCrop,
+            scanClean,
+            colorMode !== 'BW'
           );
           const dataUrl = offscreen.toDataURL('image/jpeg', 0.65);
-          newThumbs.set(p, dataUrl);
-          // Stream thumbnails progressively
-          if (p % 3 === 0 || p === totalPages) {
-            setThumbnails(new Map(newThumbs));
+          thumbsCacheRef.current.set(p, dataUrl);
+          // Stream thumbnails progressively and yield on large batches
+          if ((idx + 1) % 3 === 0 || idx === pagesToRender.length - 1) {
+            if (!cancelled) {
+              setThumbnails(new Map(thumbsCacheRef.current));
+            }
+            await new Promise(resolve => setTimeout(resolve, 0));
           }
         } catch (e) {
           console.warn(`Thumbnail gen failed for page ${p}:`, e);
@@ -214,7 +272,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       }
 
       if (!cancelled) {
-        setThumbnails(new Map(newThumbs));
+        setThumbnails(new Map(thumbsCacheRef.current));
         setThumbnailsGenerating(false);
       }
     };
@@ -222,7 +280,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
     generateThumbnails();
 
     return () => { cancelled = true; };
-  }, [totalPages, isLoading, error, fileUrl, isProcessing, paperSize, contentScale, contentRotation, contentOffsetX, contentOffsetY, contentCrop, marginSetting]);
+  }, [totalPages, currentPage, isLoading, error, fileUrl, isProcessing, paperSize, contentScale, contentRotation, contentOffsetX, contentOffsetY, contentCrop, scanClean, colorMode, marginSetting]);
 
   // Scroll the active thumbnail into view when page changes
   useEffect(() => {
@@ -248,6 +306,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
     setThumbnails(new Map());
     setThumbnailsGenerating(false);
     setExcludedPages(new Set());
+    setScanClean({ global: 0, overrides: {} });
 
     // Decouple PDF loading from mount to ensure instant modal appearance
     if (!isProcessing) {
@@ -308,7 +367,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
         setIsEnhancing(false);
       }
     };
-  }, [currentSheet, scale, isLoading, error, fileUrl, totalPages, colorMode, printType, nupPages, nupOrientation, paperSize, optimalScale, isProcessing, marginSetting, contentScale, contentRotation, contentOffsetX, contentOffsetY, isCropMode ? null : contentCrop, isCropMode, excludedPages]);
+  }, [currentSheet, scale, isLoading, error, fileUrl, totalPages, colorMode, printType, nupPages, nupOrientation, paperSize, optimalScale, isProcessing, marginSetting, contentScale, contentRotation, contentOffsetX, contentOffsetY, scanClean, isCropMode ? null : contentCrop, isCropMode, excludedPages]);
   // Handle N-up mode change
   const handleNupChange = (newNupPages: number) => {
     setNupPages(newNupPages);
@@ -433,7 +492,9 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           contentOffsetX,
           contentOffsetY,
           excludedPagesArray,
-          isCropMode ? undefined : contentCrop
+          isCropMode ? undefined : contentCrop,
+          scanClean,
+          colorMode !== 'BW'
         );
       } else {
         // Render single page fitted onto paper-sized canvas
@@ -451,7 +512,9 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           contentRotation,
           contentOffsetX,
           contentOffsetY,
-          isCropMode ? undefined : contentCrop
+          isCropMode ? undefined : contentCrop,
+          scanClean,
+          colorMode !== 'BW'
         );
       }
 
@@ -741,6 +804,14 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       console.error(`❌ Error loading PDF (attempt ${retryCount + 1}/${maxRetries + 1}):`, err);
       console.log('⏱️ [PDF TIMING] loadPdf() ERROR at +', (performance.now() - loadStartTime).toFixed(2), 'ms');
 
+      if (retryCount >= 1 && fallbackUrl && fileUrl.startsWith('local-pdf:')) {
+        console.warn(`🔄 local-pdf failed (File missing?). Falling back to remote URL: ${fallbackUrl}`);
+        setLoadingStatus('Local file missing. Falling back to remote URL...');
+        setFileUrl(fallbackUrl);
+        setRetryCount(0); // Reset for the new URL
+        return; // useEffect will trigger loadPdf again with the new URL
+      }
+
       if (retryCount < maxRetries) {
         console.log(`🔄 Retrying... (${retryCount + 1}/${maxRetries})`);
         setLoadingStatus(`Retrying (${retryCount + 1}/${maxRetries})...`);
@@ -830,6 +901,16 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
     setIsPrinting(true);
 
     try {
+      const hasScanClean = scanClean.global > 0 || Object.values(scanClean.overrides).some((v) => v > 0);
+      let preProcessedPath: string | undefined;
+      if (hasScanClean && window.electron?.saveTempProcessedPdf) {
+        const cleanedBytes = await applyScanCleanToPdfBytes(fileUrl, scanClean, colorMode !== 'BW');
+        const saved = await window.electron.saveTempProcessedPdf(cleanedBytes);
+        if (saved?.success && saved.processedPath) {
+          preProcessedPath = saved.processedPath;
+        }
+      }
+
       const printOptions = {
         printerName: printerName,
         paperSize: paperSize,
@@ -843,7 +924,8 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
         excludedPages: Array.from(excludedPages),
         contentOffsetX: contentOffsetX,
         contentOffsetY: contentOffsetY,
-        contentCrop: contentCrop
+        contentCrop: contentCrop,
+        preProcessedPath
       };
 
       console.log('🖨️ PdfPreview: Printing with options:', printOptions);
@@ -1428,6 +1510,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     setContentOffsetX({ global: 0, overrides: {} });
                     setContentOffsetY({ global: 0, overrides: {} });
                     setContentCrop({ global: null, overrides: {} });
+                    setScanClean({ global: 0, overrides: {} });
                   }}
                   className="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 font-medium transition-colors"
                 >
@@ -1478,6 +1561,59 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                   onChange={(e) => updateSetting(setContentScale, parseFloat(e.target.value), currentSheet)}
                   className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                 />
+              </div>
+
+              {/* Clear Dark Photo / Scan Clean */}
+              <div className="pt-3 border-t border-gray-100 dark:border-gray-700">
+                <div className="flex justify-between items-center mb-2">
+                  <span className="inline-flex items-center gap-1.5 text-sm text-gray-700 dark:text-gray-300 font-medium">
+                    <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                    Clean Dark Scan:
+                  </span>
+                  <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                    {(scanClean.overrides[currentSheet] ?? scanClean.global) === 0
+                      ? 'Off'
+                      : `${scanClean.overrides[currentSheet] ?? scanClean.global}%`}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1 mb-2">
+                  {([
+                    { label: 'Off', val: 0 },
+                    { label: 'Light', val: 45 },
+                    { label: 'Med', val: 68 },
+                    { label: 'Strong', val: 88 }
+                  ] as const).map((preset) => {
+                    const currVal = scanClean.overrides[currentSheet] ?? scanClean.global;
+                    const active = Math.abs(currVal - preset.val) <= 3;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => updateSetting(setScanClean, preset.val, currentSheet)}
+                        className={`py-1.5 px-1 text-[11px] font-medium rounded border transition-colors ${
+                          active
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value={scanClean.overrides[currentSheet] ?? scanClean.global}
+                  onChange={(e) => updateSetting(setScanClean, parseInt(e.target.value, 10) || 0, currentSheet)}
+                  className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                  title="Whitens dark/blackish camera shadows while keeping text crisp"
+                />
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                  Clears dark gray shadows from photo-taken PDFs.
+                </p>
               </div>
 
               {/* Position Reset (only show if offset exists) */}

@@ -147,12 +147,16 @@ const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
               <span className="text-xs font-bold text-blue-600 dark:text-blue-400">{state.percent}%</span>
             )}
           </div>
-          {state.status === 'downloading' && (
+          {state.status === 'downloading' ? (
             <div className="w-full h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
               <div 
                 className="h-full bg-blue-500 rounded-full transition-all duration-300 ease-out"
                 style={{ width: `${state.percent}%` }}
               />
+            </div>
+          ) : (
+            <div className="w-full h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+              <div className="h-full w-1/2 bg-blue-500 rounded-full animate-pulse" />
             </div>
           )}
         </div>
