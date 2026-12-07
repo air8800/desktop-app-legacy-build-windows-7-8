@@ -409,6 +409,7 @@ const Dashboard: React.FC = () => {
         }
 
         console.log(`🔔 PAID ORDER ${eventType} via real-time:`, newJob);
+        window.electron?.whatsappSyncPaidJobs?.([newJob]).catch(() => {});
 
         setJobs(prevJobs => {
           const exists = prevJobs.some(job => job.id === newJob.id);
@@ -442,6 +443,7 @@ const Dashboard: React.FC = () => {
 
         if (latestJobs) {
           console.log('📊 Found new jobs via polling:', latestJobs.length);
+          window.electron?.whatsappSyncPaidJobs?.(latestJobs).catch(() => {});
 
           setJobs(prevJobs => {
             // Find truly new jobs (not in prev list)

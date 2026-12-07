@@ -176,10 +176,15 @@ class WhatsAppBot {
         this.jobs = new Map();
         this.jobsFilePath = path.join(this.userDataPath, 'wa-jobs.json');
         this.loadJobs();
+
+        // Persistent WhatsApp Connect history keyed by Login ID (ownerId / shopId)
+        this.connectHistoryPath = path.join(this.userDataPath, 'wa-connect-history.json');
+        this.connectHistoryStore = { byLogin: {} };
+        this.loadConnectHistory();
         
         // Load shopConfig from disk (persisted from last session so it's available before renderer loads)
         this.shopConfigPath = path.join(this.userDataPath, 'wa-shop-config.json');
-        this.shopConfig = { shopId: '', printers: [], costs: [] };
+        this.shopConfig = { shopId: '', ownerId: '', userEmail: '', printers: [], costs: [] };
         this.loadShopConfig();
         
         this.pollMessages = new Map();
@@ -191,6 +196,7 @@ class WhatsAppBot {
         this._unpaidExpiryTimers = new Map();
         this._senderGapStats = new Map();
         this._lastOrphanSweepAt = 0;
+        this._lastPaidSyncAt = 0;
         this._lastProgressEmitAt = new Map();
 
         this._rescheduleAllUnpaidExpiries();
@@ -621,6 +627,83 @@ class WhatsAppBot {
         ).catch(() => {});
     }
 
+    /** Builds clean bilingual expiry notice shared across 45-min mid-chat and 2-hour unpaid expiries. */
+    _buildOrderExpiredText(lang = 'en_mr', reason = 'payment') {
+        if (lang === 'hi') {
+            if (reason === 'idle_45m') {
+                return "✓ *ऑर्डर समय समाप्त*\n\n45 मिनट तक कोई जवाब न मिलने के कारण आपका पेंडिंग ऑर्डर समाप्त हो गया है।\n\nनया ऑर्डर शुरू करने के लिए कभी भी अपनी फ़ाइलें भेजें।";
+            }
+            if (reason === 'idle_2h') {
+                return "✓ *ऑर्डर समय समाप्त*\n\n2 घंटे तक कोई जवाब न मिलने के कारण आपका पेंडिंग ऑर्डर समाप्त हो गया है।\n\nनया ऑर्डर शुरू करने के लिए कभी भी अपनी फ़ाइलें भेजें।";
+            }
+            return "✓ *ऑर्डर समय समाप्त*\n\n2 घंटे के भीतर पेमेंट पूरा न होने के कारण आपका पेंडिंग ऑर्डर समाप्त हो गया है।\n\nनया ऑर्डर शुरू करने के लिए कभी भी अपनी फ़ाइलें भेजें।";
+        }
+
+        if (reason === 'idle_45m') {
+            return "✓ *Order Expired*\n\nYour pending print order expired because there was no reply for 45 minutes.\n\nSend your files anytime to start a fresh order.\n\n────────────\n\n45 मिनिटांत कोणतीही प्रतिक्रिया न मिळाल्यामुळे तुमची ऑर्डर रद्द झाली आहे.\n\nनवीन ऑर्डरसाठी कधीही फाईल्स पाठवा.";
+        }
+        if (reason === 'idle_2h') {
+            return "✓ *Order Expired*\n\nYour pending print order expired because there was no reply for 2 hours.\n\nSend your files anytime to start a fresh order.\n\n────────────\n\n2 तासांत कोणताही प्रतिसाद न मिळाल्यामुळे तुमची ऑर्डर रद्द झाली आहे.\n\nनवीन ऑर्डरसाठी कधीही फाईल्स पाठवा.";
+        }
+        return "✓ *Order Expired*\n\nYour pending print order expired because payment was not completed within 2 hours.\n\nSend your files anytime to start a fresh order.\n\n────────────\n\n2 तासांत पेमेंट पूर्ण न झाल्यामुळे तुमची ऑर्डर रद्द झाली आहे.\n\nनवीन ऑर्डरसाठी कधीही फाईल्स पाठवा.";
+    }
+
+    async _sendOrderExpiredMessage(sender, lang = 'en_mr', reason = 'payment') {
+        if (!sender || sender.endsWith('@g.us') || sender === 'status@broadcast') return;
+        if (this.status !== 'CONNECTED' || !this.sock) return;
+        const expiryMsg = this._buildOrderExpiredText(lang, reason);
+        await this.sendMessageWithTyping(sender, { text: expiryMsg }, 800).catch(() => {});
+    }
+
+    /** Flushes any expiry messages queued while WhatsApp socket was offline at startup/reconnect. */
+    async _flushPendingExpiryNotices() {
+        if (this.status !== 'CONNECTED' || !this.sock) return;
+        const now = Date.now();
+        let changed = false;
+        for (const job of this.jobs.values()) {
+            const pending = job?._pendingExpiryNotice;
+            if (!pending || job._expiryNotified) continue;
+            delete job._pendingExpiryNotice;
+            if (now - (pending.queuedAt || now) < 12 * 60 * 60 * 1000 && pending.sender) {
+                job._expiryNotified = true;
+                changed = true;
+                await this._sendOrderExpiredMessage(pending.sender, pending.lang || 'en_mr', pending.reason || 'payment');
+            }
+        }
+        if (changed) {
+            this.saveJobs();
+        }
+    }
+
+    /** Marks an unpaid/idle order expired, cleans local/cloud state, and sends/queues the bilingual notice once. */
+    _markOrderExpiredAndClean(job, jobId, { reason = 'payment', notifyCustomer = false, now = Date.now() } = {}) {
+        if (!job || job.status === 'CANCELLED') return;
+        const sender = job.senderJid;
+        const lang = job.lang || 'en_mr';
+        const lastActivity = job.updatedAt || job.timestamp || now;
+        const ageRecent = now - lastActivity < 24 * 60 * 60 * 1000;
+
+        this._abortBatchesForSenderOrJob(sender, jobId);
+        this._clearMergeNotifyTimer(jobId);
+        this._clearUnpaidExpiryTimer(jobId);
+        this._deleteJobFiles(job, jobId, reason);
+        this._deleteUnpaidSupabaseJobAsync(jobId);
+
+        job.status = 'CANCELLED';
+        job.expiredReason = reason;
+        job.cancelledAt = now;
+        job.updatedAt = now;
+
+        if (notifyCustomer && sender && !job._expiryNotified && ageRecent) {
+            if (this.status === 'CONNECTED' && this.sock) {
+                job._expiryNotified = true;
+                this._sendOrderExpiredMessage(sender, lang, reason).catch(() => {});
+            } else {
+                job._pendingExpiryNotice = { sender, lang, reason, queuedAt: now };
+            }
+        }
+    }
+
     /** Expires an unpaid payment-link order after 2 hours and informs the customer cleanly. */
     async _expireUnpaidJob(jobId) {
         const job = this.jobs.get(jobId);
@@ -631,24 +714,10 @@ class WhatsAppBot {
         const paidOnline = await this._isJobPaid(job);
         if (paidOnline) return;
 
-        const sender = job.senderJid;
-        const lang = job.lang || 'en_mr';
-        this._abortBatchesForSenderOrJob(sender, jobId);
-        this._deleteJobFiles(job, jobId, 'expired 2h unpaid');
-        this._deleteUnpaidSupabaseJobAsync(jobId);
-        job.status = 'CANCELLED';
-        job.cancelledAt = Date.now();
-        job.updatedAt = Date.now();
+        this._markOrderExpiredAndClean(job, jobId, { reason: 'payment', notifyCustomer: true });
         this.saveJobs();
         this.broadcastJobs();
         console.log(`[WA] Expired unpaid order ${jobId} after 2 hours`);
-
-        if (sender) {
-            const expiryMsg = lang === 'hi'
-                ? "✓ *ऑर्डर समय समाप्त*\n\n2 घंटे के भीतर पेमेंट पूरा न होने के कारण आपका पेंडिंग ऑर्डर समाप्त हो गया है।\n\nनया ऑर्डर शुरू करने के लिए कभी भी अपनी फ़ाइलें भेजें।"
-                : "✓ *Order Expired*\n\nYour pending print order expired because payment was not completed within 2 hours.\n\nSend your files anytime to start a fresh order.\n\n────────────\n\n2 तासांत पेमेंट पूर्ण न झाल्यामुळे तुमची ऑर्डर रद्द झाली आहे.\n\nनवीन ऑर्डरसाठी कधीही फाईल्स पाठवा.";
-            await this.sendMessageWithTyping(sender, { text: expiryMsg }, 800).catch(() => {});
-        }
     }
 
     _getFollowUpAnchorAt(job) {
@@ -768,6 +837,7 @@ class WhatsAppBot {
             totalPages,
             _mergedFilesCount: filesCount,
             filesCount,
+            _trackMidChatExpiry: true,
             lang: sourceJob.lang || 'en_mr',
             timestamp: Date.now(),
             updatedAt: Date.now()
@@ -967,6 +1037,7 @@ class WhatsAppBot {
         this.isPaused = Boolean(paused);
         this.saveBotState();
         console.log(`[WA] Bot ${this.isPaused ? 'PAUSED' : 'RESUMED'} by user`);
+        this._updateCurrentConnectHistoryStatus(this.isPaused ? 'PAUSED' : 'CONNECTED');
         this.broadcastStatus();
         return { success: true, isPaused: this.isPaused };
     }
@@ -1285,6 +1356,7 @@ class WhatsAppBot {
                     console.warn('[WA] QR generation timed out after 35s');
                     this._logConnection('QR generation watchdog timeout after 35s');
                     this._safeCloseSocket();
+                    this._updateCurrentConnectHistoryStatus('DISCONNECTED');
                     this.status = 'DISCONNECTED';
                     this.statusDetail = null;
                     this.lastError = 'Timed out connecting to WhatsApp servers (35s). Check your internet/firewall and click "Reset Session & Fresh QR".';
@@ -1365,6 +1437,7 @@ class WhatsAppBot {
                     this._reconnectAttempts405 = 0;
                     this._qrRetryCount = 0;
                     this._safeCloseSocket();
+                    this._updateCurrentConnectHistoryStatus('DISCONNECTED');
                     this.status = 'DISCONNECTED';
                     this.qrCode = null;
                     this.user = null;
@@ -1489,6 +1562,11 @@ class WhatsAppBot {
                     this.ownPhone = this._normalizeBareId(this.sock.user?.id) || this.ownPhone;
                     this.ownLid = this._normalizeBareId(this.sock.user?.lid || this.sock.authState?.creds?.me?.lid) || this.ownLid;
                     console.log(`[WA] Own identity stored: phone=${this.ownPhone}, lid=${this.ownLid}`);
+                    this._recordConnectHistory(
+                        this.ownPhone,
+                        this.sock.user?.name || this.sock.authState?.creds?.me?.name || null,
+                        'CONNECTED'
+                    );
                     // Clean up any corrupted LID map entries that point to our own number
                     // (except for our own LID which is legitimate)
                     const ownLid = this.ownLid;
@@ -1505,6 +1583,7 @@ class WhatsAppBot {
                     }
                 }
                 this.broadcastStatus();
+                this._flushPendingExpiryNotices().catch(() => {});
             }
         });
 
@@ -1753,6 +1832,9 @@ class WhatsAppBot {
 
             if (job.status === 'CANCELLED') {
                 const cancelledAt = job.cancelledAt || lastActivity;
+                if (job._pendingExpiryNotice && !job._expiryNotified && now - cancelledAt < 12 * 60 * 60 * 1000) {
+                    continue;
+                }
                 // Keep UI-cancelled jobs briefly if recent; drop immediately once past grace period or missing file
                 if (!job.filePath || !fs.existsSync(job.filePath) || now - cancelledAt > PRINTED_GRACE_MS) {
                     this._deleteJobFiles(job, id, 'cancelled');
@@ -1772,9 +1854,15 @@ class WhatsAppBot {
                 now - lastActivity > ABORTED_IDLE_MS
             ) {
                 console.log(`[WA-CLEANUP] Expiring idle ${job.status} job ${id}`);
-                this._clearMergeNotifyTimer(id);
-                this._deleteJobFiles(job, id, 'abandoned');
-                this.jobs.delete(id);
+                const shouldNotify = Boolean(job._trackMidChatExpiry) && (now - lastActivity < 24 * 60 * 60 * 1000);
+                this._markOrderExpiredAndClean(job, id, {
+                    reason: 'idle_45m',
+                    notifyCustomer: shouldNotify,
+                    now
+                });
+                if (!shouldNotify) {
+                    this.jobs.delete(id);
+                }
                 changed = true;
                 continue;
             }
@@ -1797,11 +1885,13 @@ class WhatsAppBot {
                     continue;
                 }
                 console.log(`[WA-CLEANUP] Expiring 2h idle ${job.status} job ${id}`);
-                this._clearMergeNotifyTimer(id);
-                this._deleteJobFiles(job, id, '2h idle');
-                this._deleteUnpaidSupabaseJobAsync(id);
-                job.status = 'CANCELLED';
-                job.cancelledAt = now;
+                const reason = job.paymentLinkSentAt ? 'payment' : 'idle_2h';
+                const shouldNotify = Boolean(job._trackMidChatExpiry || job._trackUnpaidExpiry) && (now - lastActivity < 24 * 60 * 60 * 1000);
+                this._markOrderExpiredAndClean(job, id, {
+                    reason,
+                    notifyCustomer: shouldNotify,
+                    now
+                });
                 changed = true;
                 continue;
             }
@@ -1931,6 +2021,9 @@ class WhatsAppBot {
         if (Date.now() - this._lastOrphanSweepAt >= 15 * 60 * 1000) {
             this.sweepOrphanFiles();
         }
+        if (Date.now() - (this._lastPaidSyncAt || 0) >= 20 * 1000) {
+            this._syncPaidStatusesFromSupabase().catch(() => {});
+        }
     }
 
     saveLidMap() {
@@ -2027,11 +2120,23 @@ class WhatsAppBot {
         }
     }
 
-    removeJob(jobId, { onlyIfFinished = false, cancelOnly = false } = {}) {
+    _isPrintedJob(job) {
+        if (!job) return false;
+        return job.status === 'COMPLETED'
+            || job.status === 'PRINTED'
+            || job._preAppendStatus === 'COMPLETED'
+            || job._preAppendStatus === 'PRINTED';
+    }
+
+    removeJob(jobId, { onlyIfPrinted = false, onlyIfFinished = false, cancelOnly = false } = {}) {
         const job = this.jobs.get(jobId);
         if (!job) return { success: false, removed: false };
 
-        const isFinished = job.status === 'COMPLETED' || job.status === 'PRINTED' || job.status === 'CANCELLED';
+        if (onlyIfPrinted && !this._isPrintedJob(job)) {
+            return { success: false, removed: false, blockedUnprinted: true, error: 'Only printed jobs can be deleted.' };
+        }
+
+        const isFinished = this._isPrintedJob(job) || job.status === 'CANCELLED';
         if (onlyIfFinished && !isFinished) {
             return { success: false, removed: false, skippedActive: true };
         }
@@ -2048,18 +2153,349 @@ class WhatsAppBot {
             return { success: true, cancelled: true };
         }
 
+        this._clearUnpaidExpiryTimer(jobId);
+        this._clearMergeNotifyTimer(jobId);
         this._deleteJobFiles(job, jobId, 'removed');
+        this._deleteUnpaidSupabaseJobAsync(jobId);
         this.jobs.delete(jobId);
         this.broadcastJobs();
         return { success: true, removed: true };
     }
 
+    // ── WhatsApp Connect Number History (per Login ID) ─────────────────────────
+
+    _getConnectHistoryKey(explicitLoginId = null) {
+        const key = String(explicitLoginId || this.shopConfig?.ownerId || this.shopConfig?.shopId || '').trim();
+        return key || 'local';
+    }
+
+    _ensureHistoryBucket(bucketKey) {
+        if (!this.connectHistoryStore || typeof this.connectHistoryStore !== 'object') {
+            this.connectHistoryStore = { byLogin: {} };
+        }
+        if (!this.connectHistoryStore.byLogin || typeof this.connectHistoryStore.byLogin !== 'object') {
+            this.connectHistoryStore.byLogin = {};
+        }
+        if (!this.connectHistoryStore.byLogin[bucketKey]) {
+            this.connectHistoryStore.byLogin[bucketKey] = { entries: [], deletedPhones: {} };
+        }
+        const b = this.connectHistoryStore.byLogin[bucketKey];
+        if (!Array.isArray(b.entries)) b.entries = [];
+        if (!b.deletedPhones || typeof b.deletedPhones !== 'object') b.deletedPhones = {};
+        return b;
+    }
+
+    _migrateHistoryBucketIfNeeded(fromKey, toKey) {
+        if (!fromKey || !toKey || fromKey === toKey) return;
+        const store = this.connectHistoryStore?.byLogin;
+        if (!store || !store[fromKey]) return;
+        const src = this._ensureHistoryBucket(fromKey);
+        const dst = this._ensureHistoryBucket(toKey);
+        const byPhone = new Map(dst.entries.map(e => [String(e.id), e]));
+        for (const entry of src.entries) {
+            if (!entry?.id) continue;
+            const existing = byPhone.get(String(entry.id));
+            if (!existing) {
+                byPhone.set(String(entry.id), { ...entry, loginId: toKey });
+            } else {
+                byPhone.set(String(entry.id), {
+                    ...existing,
+                    loginId: toKey,
+                    firstConnectedAt: Math.min(existing.firstConnectedAt || Infinity, entry.firstConnectedAt || Infinity),
+                    lastConnectedAt: Math.max(existing.lastConnectedAt || 0, entry.lastConnectedAt || 0),
+                    lastDisconnectedAt: Math.max(existing.lastDisconnectedAt || 0, entry.lastDisconnectedAt || 0) || null,
+                    connectionCount: Math.max(existing.connectionCount || 1, entry.connectionCount || 1),
+                    displayName: existing.displayName || entry.displayName || null,
+                    userEmail: existing.userEmail || entry.userEmail || null,
+                    shopId: existing.shopId || entry.shopId || null,
+                });
+            }
+        }
+        for (const [phone, ts] of Object.entries(src.deletedPhones || {})) {
+            dst.deletedPhones[phone] = Math.max(dst.deletedPhones[phone] || 0, Number(ts) || 0);
+        }
+        dst.entries = Array.from(byPhone.values());
+        delete store[fromKey];
+        this.saveConnectHistory();
+    }
+
+    loadConnectHistory() {
+        try {
+            if (!this.connectHistoryPath) return;
+            const data = this._readJsonWithBackup(this.connectHistoryPath);
+            if (data && typeof data === 'object') {
+                this.connectHistoryStore = { byLogin: data.byLogin && typeof data.byLogin === 'object' ? data.byLogin : {} };
+            }
+        } catch (e) {
+            console.error('[WA] Failed to load connect history:', e.message);
+        }
+    }
+
+    saveConnectHistory() {
+        try {
+            if (!this.connectHistoryPath) return;
+            this._writeJsonAtomic(this.connectHistoryPath, this.connectHistoryStore);
+        } catch (e) {
+            console.error('[WA] Failed to save connect history:', e.message);
+        }
+    }
+
+    _recordConnectHistory(phone, displayName = null, status = 'CONNECTED', { onlyIfMissingAndNotDeleted = false, skipCountIncrement = false } = {}) {
+        const digits = String(phone || '').replace(/\D/g, '');
+        if (!digits) return;
+        const bucketKey = this._getConnectHistoryKey();
+        const bucket = this._ensureHistoryBucket(bucketKey);
+
+        if (onlyIfMissingAndNotDeleted && bucket.deletedPhones[digits]) {
+            return;
+        }
+
+        const now = Date.now();
+        const idx = bucket.entries.findIndex(e => String(e.id) === digits);
+        const existing = idx >= 0 ? bucket.entries[idx] : null;
+        if (onlyIfMissingAndNotDeleted && existing) {
+            return;
+        }
+
+        const effectiveStatus = (this.isPaused && status === 'CONNECTED') ? 'PAUSED' : status;
+        const shouldBumpCount = !skipCountIncrement && (
+            !existing || existing.status === 'DISCONNECTED' || existing.status === 'REMOVED'
+        );
+
+        const nextEntry = {
+            id: digits,
+            phoneNumber: `+${digits}`,
+            displayName: displayName || existing?.displayName || null,
+            loginId: bucketKey,
+            userEmail: this.shopConfig?.userEmail || existing?.userEmail || null,
+            shopId: this.shopConfig?.shopId || existing?.shopId || null,
+            firstConnectedAt: existing?.firstConnectedAt || now,
+            lastConnectedAt: now,
+            lastDisconnectedAt: null,
+            connectionCount: existing ? (shouldBumpCount ? (existing.connectionCount || 1) + 1 : (existing.connectionCount || 1)) : 1,
+            status: effectiveStatus
+        };
+
+        if (idx >= 0) {
+            bucket.entries[idx] = nextEntry;
+        } else {
+            bucket.entries.unshift(nextEntry);
+        }
+
+        // Record was newly connected after any prior deletion
+        if (bucket.deletedPhones[digits] && now > bucket.deletedPhones[digits]) {
+            delete bucket.deletedPhones[digits];
+        }
+
+        this.saveConnectHistory();
+        this.broadcastConnectHistory();
+    }
+
+    _updateCurrentConnectHistoryStatus(nextStatus, phoneOverride = null) {
+        const rawPhone = phoneOverride || this.ownPhone || this._normalizeBareId(this.user?.id);
+        const digits = String(rawPhone || '').replace(/\D/g, '');
+        if (!digits) return;
+
+        const bucketKey = this._getConnectHistoryKey();
+        const bucket = this._ensureHistoryBucket(bucketKey);
+        const idx = bucket.entries.findIndex(e => String(e.id) === digits);
+        if (idx < 0) return;
+
+        const now = Date.now();
+        const entry = bucket.entries[idx];
+        bucket.entries[idx] = {
+            ...entry,
+            status: nextStatus,
+            ...(nextStatus === 'DISCONNECTED' || nextStatus === 'REMOVED' ? { lastDisconnectedAt: now } : {}),
+            ...(nextStatus === 'CONNECTED' ? { lastConnectedAt: now, lastDisconnectedAt: null } : {}),
+        };
+        this.saveConnectHistory();
+        this.broadcastConnectHistory();
+    }
+
+    getConnectHistoryState(explicitLoginId = null) {
+        const bucketKey = this._getConnectHistoryKey(explicitLoginId);
+        const bucket = this._ensureHistoryBucket(bucketKey);
+        const currentDigits = String(this.ownPhone || this._normalizeBareId(this.user?.id) || '').replace(/\D/g, '');
+
+        const sorted = [...bucket.entries].map(entry => {
+            if (currentDigits && String(entry.id) === currentDigits && this.status === 'CONNECTED') {
+                return { ...entry, status: this.isPaused ? 'PAUSED' : 'CONNECTED' };
+            }
+            if (entry.status === 'CONNECTED' || entry.status === 'PAUSED') {
+                return { ...entry, status: 'DISCONNECTED' };
+            }
+            return entry;
+        }).sort((a, b) => (b.lastConnectedAt || 0) - (a.lastConnectedAt || 0));
+
+        return {
+            loginId: bucketKey,
+            entries: sorted,
+            deletedPhones: { ...bucket.deletedPhones }
+        };
+    }
+
+    getConnectHistory(explicitLoginId = null) {
+        return this.getConnectHistoryState(explicitLoginId).entries;
+    }
+
+    deleteConnectHistoryEntry(entryId, explicitLoginId = null) {
+        const digits = String(entryId || '').replace(/\D/g, '') || String(entryId || '').trim();
+        if (!digits) return this.getConnectHistoryState(explicitLoginId);
+
+        const bucketKey = this._getConnectHistoryKey(explicitLoginId);
+        const bucket = this._ensureHistoryBucket(bucketKey);
+        bucket.entries = bucket.entries.filter(e => String(e.id) !== digits && String(e.phoneNumber) !== String(entryId));
+        bucket.deletedPhones[digits] = Date.now();
+        this.saveConnectHistory();
+        this.broadcastConnectHistory();
+        return this.getConnectHistoryState(explicitLoginId);
+    }
+
+    clearConnectHistory(explicitLoginId = null) {
+        const bucketKey = this._getConnectHistoryKey(explicitLoginId);
+        const bucket = this._ensureHistoryBucket(bucketKey);
+        const now = Date.now();
+        for (const entry of bucket.entries) {
+            if (entry?.id) bucket.deletedPhones[String(entry.id)] = now;
+        }
+        bucket.entries = [];
+        this.saveConnectHistory();
+        this.broadcastConnectHistory();
+        return this.getConnectHistoryState(explicitLoginId);
+    }
+
+    mergeRemoteConnectHistory(remoteState, explicitLoginId = null) {
+        const bucketKey = this._getConnectHistoryKey(explicitLoginId);
+        const bucket = this._ensureHistoryBucket(bucketKey);
+        if (!remoteState || typeof remoteState !== 'object') {
+            return this.getConnectHistoryState(explicitLoginId);
+        }
+
+        const remoteEntries = Array.isArray(remoteState.entries) ? remoteState.entries : [];
+        const remoteDeleted = remoteState.deletedPhones && typeof remoteState.deletedPhones === 'object' ? remoteState.deletedPhones : {};
+
+        for (const [phone, ts] of Object.entries(remoteDeleted)) {
+            bucket.deletedPhones[phone] = Math.max(bucket.deletedPhones[phone] || 0, Number(ts) || 0);
+        }
+
+        const merged = new Map();
+        for (const e of [...bucket.entries, ...remoteEntries]) {
+            const id = String(e?.id || String(e?.phoneNumber || '').replace(/\D/g, ''));
+            if (!id) continue;
+            const deletedAt = bucket.deletedPhones[id] || 0;
+            if (deletedAt && (e.lastConnectedAt || 0) <= deletedAt) continue;
+
+            const prev = merged.get(id);
+            if (!prev) {
+                merged.set(id, { ...e, id, loginId: bucketKey });
+            } else {
+                const newer = (e.lastConnectedAt || 0) >= (prev.lastConnectedAt || 0) ? e : prev;
+                merged.set(id, {
+                    ...newer,
+                    id,
+                    loginId: bucketKey,
+                    firstConnectedAt: Math.min(prev.firstConnectedAt || Infinity, e.firstConnectedAt || Infinity),
+                    lastConnectedAt: Math.max(prev.lastConnectedAt || 0, e.lastConnectedAt || 0),
+                    connectionCount: Math.max(prev.connectionCount || 1, e.connectionCount || 1),
+                    displayName: newer.displayName || prev.displayName || e.displayName || null,
+                    userEmail: newer.userEmail || prev.userEmail || e.userEmail || null,
+                    shopId: newer.shopId || prev.shopId || e.shopId || null,
+                });
+            }
+        }
+
+        bucket.entries = Array.from(merged.values());
+        this.saveConnectHistory();
+        this.broadcastConnectHistory();
+        return this.getConnectHistoryState(explicitLoginId);
+    }
+
+    broadcastConnectHistory() {
+        if (this.sendEventToRenderer) {
+            this.sendEventToRenderer('whatsapp-connect-history-update', this.getConnectHistoryState());
+        }
+    }
+
+    // ── Live Paid Sync from Supabase & Dashboard ───────────────────────────────
+
+    applyPaidJobUpdates(paidJobs = []) {
+        if (!Array.isArray(paidJobs) || paidJobs.length === 0) return false;
+        let changed = false;
+        const now = Date.now();
+
+        for (const item of paidJobs) {
+            const job = item?.id ? this.jobs.get(item.id) : null;
+            if (!job || job.status === 'CANCELLED') continue;
+
+            const isCompleted = item.job_status === 'completed';
+            const nextStatus = isCompleted ? 'COMPLETED' : 'PAID';
+            const wasLocallyPaid = this._isLocallyPaid(job);
+
+            if (item.shop_order_number && !job.shopOrderNumber) {
+                job.shopOrderNumber = String(item.shop_order_number);
+                if (!this.jobOrderNumbers) this.jobOrderNumbers = new Map();
+                this.jobOrderNumbers.set(job.id, String(item.shop_order_number));
+                changed = true;
+            }
+
+            if (!wasLocallyPaid || (isCompleted && job.status !== 'COMPLETED' && job.status !== 'PRINTED')) {
+                this._clearUnpaidExpiryTimer(job.id);
+                job.paidAt = job.paidAt || now;
+                if (job.status === 'APPEND_CONFIRMATION' || job.status === 'APPEND_WAITING') {
+                    job._preAppendStatus = nextStatus;
+                } else {
+                    job.status = nextStatus;
+                }
+                job.updatedAt = now;
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            this.saveJobs();
+            this.broadcastJobs();
+        }
+        return changed;
+    }
+
+    async _syncPaidStatusesFromSupabase() {
+        this._lastPaidSyncAt = Date.now();
+        if (!this.shopConfig?.shopId) return false;
+
+        const candidates = [];
+        for (const job of this.jobs.values()) {
+            if (!job?.id || job.status === 'CANCELLED' || this._isLocallyPaid(job)) continue;
+            if (job.status === 'READY' || job.status === 'CONFIGURING' || job.status === 'WAITING_FILES'
+                || job.status === 'APPEND_CONFIRMATION' || job.status === 'APPEND_WAITING') {
+                candidates.push(job.id);
+            }
+        }
+        if (candidates.length === 0) return false;
+
+        try {
+            const { data, error } = await supabase
+                .from('print_jobs')
+                .select('id, payment_status, job_status, shop_order_number')
+                .in('id', candidates);
+            if (error || !Array.isArray(data)) return false;
+
+            const paidRows = data.filter(row => row.payment_status === 'paid' || row.job_status === 'completed');
+            return this.applyPaidJobUpdates(paidRows);
+        } catch (err) {
+            console.warn('[WA] Paid sync skipped:', err?.message || err);
+            return false;
+        }
+    }
+
     saveShopConfig() {
         try {
             if (!this.shopConfigPath) return;
-            // Only persist shopId and costs (not full printer objects — to keep file lean)
+            // Only persist shopId, ownerId, userEmail, and costs (keep file lean)
             const toSave = {
                 shopId: this.shopConfig?.shopId || '',
+                ownerId: this.shopConfig?.ownerId || '',
+                userEmail: this.shopConfig?.userEmail || '',
                 costs: this.shopConfig?.costs || []
             };
             this._writeJsonAtomic(this.shopConfigPath, toSave);
@@ -2073,8 +2509,14 @@ class WhatsAppBot {
         try {
             if (this.shopConfigPath) {
                 const saved = this._readJsonWithBackup(this.shopConfigPath);
-                if (saved?.shopId) {
-                    this.shopConfig = { shopId: saved.shopId, printers: [], costs: saved.costs || [] };
+                if (saved?.shopId || saved?.ownerId) {
+                    this.shopConfig = {
+                        shopId: saved.shopId || '',
+                        ownerId: saved.ownerId || '',
+                        userEmail: saved.userEmail || '',
+                        printers: [],
+                        costs: saved.costs || []
+                    };
                     console.log(`[WA] Loaded shopConfig from disk (shopId: ${saved.shopId}, costs: ${(saved.costs || []).length})`);
                 }
             }
@@ -2088,9 +2530,40 @@ class WhatsAppBot {
      * Persists config to disk and flushes any pending Supabase upserts that
      * were queued because shopId wasn't available yet when the job arrived.
      */
-    async setShopConfig(config) {
-        this.shopConfig = config;
+    async setShopConfig(config = {}) {
+        const prev = this.shopConfig || {};
+        const shopSwitched = Boolean(config.shopId && prev.shopId && config.shopId !== prev.shopId);
+        this.shopConfig = {
+            shopId: config.shopId || prev.shopId || '',
+            ownerId: shopSwitched ? (config.ownerId || '') : (config.ownerId || prev.ownerId || ''),
+            userEmail: shopSwitched ? (config.userEmail || '') : (config.userEmail || prev.userEmail || ''),
+            printers: Array.isArray(config.printers) && config.printers.length > 0 ? config.printers : (shopSwitched ? [] : (prev.printers || [])),
+            costs: Array.isArray(config.costs) && config.costs.length > 0 ? config.costs : (shopSwitched ? [] : (prev.costs || [])),
+        };
         this.saveShopConfig();
+
+        const targetKey = this._getConnectHistoryKey();
+        if (targetKey !== 'local') {
+            this._migrateHistoryBucketIfNeeded('local', targetKey);
+            if (this.shopConfig.shopId && this.shopConfig.ownerId && this.shopConfig.shopId !== this.shopConfig.ownerId) {
+                this._migrateHistoryBucketIfNeeded(this.shopConfig.shopId, this.shopConfig.ownerId);
+            }
+        }
+
+        if (this.status === 'CONNECTED' && (this.ownPhone || this.user?.id)) {
+            this._recordConnectHistory(
+                this.ownPhone || this._normalizeBareId(this.user?.id),
+                this.sock?.user?.name || this.sock?.authState?.creds?.me?.name || null,
+                'CONNECTED',
+                { onlyIfMissingAndNotDeleted: true, skipCountIncrement: true }
+            );
+        } else {
+            this.broadcastConnectHistory();
+        }
+
+        if (this.shopConfig.shopId) {
+            this._syncPaidStatusesFromSupabase().catch(() => {});
+        }
 
         // Flush any jobs that were received before shopConfig was ready
         if (this._pendingSupabaseUpserts && this._pendingSupabaseUpserts.size > 0 && config.shopId) {
@@ -2394,6 +2867,7 @@ class WhatsAppBot {
                             totalPages: reportedPages || 0,
                             filesCount: 1,
                             _mergedFilesCount: 0,
+                            _trackMidChatExpiry: true,
                             timestamp: Date.now(),
                             updatedAt: Date.now()
                         };
@@ -3281,6 +3755,7 @@ class WhatsAppBot {
                 dpUrl: null,
                 pollStep: 0,
                 settings: {},
+                _trackMidChatExpiry: true,
                 timestamp: Date.now()
             };
 
@@ -4080,6 +4555,7 @@ class WhatsAppBot {
         this._reconnectAttempts405 = 0;
 
         const existingSock = this.sock;
+        const prevPhone = this.ownPhone || this._normalizeBareId(this.user?.id);
         if (existingSock && this.status === 'CONNECTED') {
             try {
                 await Promise.race([
@@ -4098,6 +4574,9 @@ class WhatsAppBot {
         this.user = null;
         this.ownPhone = null;
         this.ownLid = null;
+        if (prevPhone) {
+            this._updateCurrentConnectHistoryStatus('REMOVED', prevPhone);
+        }
         this.botSentMessageIds.clear();
         this._presenceStates.clear();
         this._senderGapStats.clear();
@@ -4145,14 +4624,20 @@ class WhatsAppBot {
     // Removed duplicate definition here.
 
     clearJobs() {
+        let removedCount = 0;
         for (const [id, job] of Array.from(this.jobs.entries())) {
+            if (!this._isPrintedJob(job)) continue;
             this._clearUnpaidExpiryTimer(id);
             this._clearMergeNotifyTimer(id);
-            this._deleteJobFiles(job, id, 'clearJobs');
+            this._deleteJobFiles(job, id, 'clearPrinted');
+            this.jobs.delete(id);
+            removedCount++;
         }
-        this.jobs.clear();
-        this.broadcastJobs();
-        this.sweepOrphanFiles();
+        if (removedCount > 0) {
+            this.broadcastJobs();
+            this.sweepOrphanFiles();
+        }
+        return removedCount;
     }
 
     async sendTextMessage(phoneNumber, text) {
@@ -4192,11 +4677,21 @@ class WhatsAppBot {
     }
 
     getJobs() {
-        return Array.from(this.jobs.values()).map(j => (
-            j.status === 'CANCELLED'
-                ? { id: j.id, status: 'CANCELLED', cancelledAt: j.cancelledAt, timestamp: j.timestamp }
-                : { ...j, isPaid: this._isLocallyPaid(j) }
-        ));
+        return Array.from(this.jobs.values()).map(j => {
+            if (j.status === 'CANCELLED') {
+                return { id: j.id, status: 'CANCELLED', cancelledAt: j.cancelledAt, timestamp: j.timestamp };
+            }
+            const isPaid = this._isLocallyPaid(j);
+            const mergedFilesCount = Math.max(1, Number(j._mergedFilesCount || j.filesCount || 1));
+            const hasLocalFile = Boolean(j.filePath && fs.existsSync(j.filePath));
+            return {
+                ...j,
+                isPaid,
+                paymentStatus: isPaid ? 'paid' : 'pending',
+                mergedFilesCount,
+                hasLocalFile,
+            };
+        });
     }
 
     broadcastJobs() {

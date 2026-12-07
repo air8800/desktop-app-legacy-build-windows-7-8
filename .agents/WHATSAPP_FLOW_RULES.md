@@ -19,7 +19,8 @@ Easy-to-maintain reference for the WhatsApp print ordering flow, timing windows,
 
 - **Automatic Merging:** All PDFs and images sent while an order is still active (receiving, configuring settings, or on hold) automatically merge into that same order. Images convert cleanly to 1-page PDFs first; any single corrupted or password-locked PDF is skipped with a clear warning while all valid files still merge.
 - **No Premature Cutoffs:**
-  - Do **not** end a `"wait"` hold with a 5-minute timer. Only completely inactive/abandoned half-configured sessions idle for 45+ minutes are cleaned up in the background.
+  - Do **not** end a `"wait"` hold with a 5-minute timer.
+  - Abandoned mid-chat sessions (while downloading/configuring, before any payment link) inactive for **45 minutes** expire cleanly, delete temporary files + pending cloud record, and send the bilingual **Order Expired** WhatsApp message.
   - **Only `"done"` (plus confirming before print) or Payment `"Paid"` ends merging.**
 - **Typing Copies While on `"wait"` Hold:**
   - If a customer is holding an order (`wait` / *Add more files*) and types a copy number (e.g. `2`), **merge any already-downloaded files right away**, **save `2` copies**, **keep the order on hold**, and reply:

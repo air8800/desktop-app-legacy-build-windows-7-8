@@ -76,8 +76,15 @@ function App() {
           }
 
           if (shopId) {
+            window.electron?.whatsappSetShopConfig?.({
+              shopId,
+              ownerId: currentUser?.id || '',
+              userEmail: currentUser?.email || '',
+            }).catch(() => {});
+
             const result = await getPrintJobs(shopId);
             if (result.data) {
+              window.electron?.whatsappSyncPaidJobs?.(result.data).catch(() => {});
               const printHistory = JSON.parse(localStorage.getItem('printHistory') || '{}');
               const enriched = result.data.map((job: any) => {
                 const history = printHistory[job.id];
@@ -90,6 +97,7 @@ function App() {
               unsubscribeJobs = subscribeToNewJobs(shopId, () => {
                 getPrintJobs(shopId!).then((res) => {
                   if (res.data) {
+                    window.electron?.whatsappSyncPaidJobs?.(res.data).catch(() => {});
                     const printHistory = JSON.parse(localStorage.getItem('printHistory') || '{}');
                     const enriched = res.data.map((job: any) => {
                       const history = printHistory[job.id];
@@ -116,7 +124,7 @@ function App() {
       clearInterval(interval);
       if (unsubscribeJobs?.unsubscribe) unsubscribeJobs.unsubscribe();
     };
-  }, [isAuthenticated, needsOnboarding]);
+  }, [isAuthenticated, needsOnboarding, currentUser?.id, currentUser?.email]);
 
   // Mark shop live while the app is open — don't block UI
   useEffect(() => {
@@ -323,7 +331,7 @@ function App() {
               <Route index element={<Dashboard />} />
               <Route path="printers" element={<Printers />} />
               <Route path="settings" element={<Settings currentUser={currentUser} />} />
-              <Route path="connect" element={<ConnectPage />} />
+              <Route path="connect" element={<ConnectPage currentUser={currentUser} />} />
               <Route path="about" element={<AboutPage />} />
               <Route path="contact" element={<ContactPage />} />
               <Route path="cookie-policy" element={<CookiePolicyPage />} />

@@ -135,9 +135,54 @@ interface Window {
     whatsappGetJobs: () => Promise<{ success: boolean, jobs?: any[], error?: string }>;
     whatsappClearJobs: () => Promise<{ success: boolean; error?: string }>;
     whatsappRemoveJob: (jobId: string, options?: any) => Promise<{ success: boolean; error?: string }>;
+    whatsappSetShopConfig: (config: {
+      shopId?: string;
+      ownerId?: string;
+      userEmail?: string;
+      printers?: any[];
+      costs?: any[];
+    }) => Promise<{ success: boolean; error?: string }>;
+    whatsappSyncPaidJobs: (paidJobs: Array<{
+      id: string;
+      job_status?: string;
+      shop_order_number?: number | null;
+    }>) => Promise<{ success: boolean; updated?: boolean; error?: string }>;
+    whatsappGetConnectHistory: (loginId?: string) => Promise<{
+      success: boolean;
+      loginId?: string;
+      entries?: any[];
+      deletedPhones?: Record<string, number>;
+      error?: string;
+    }>;
+    whatsappDeleteConnectHistory: (entryId: string, loginId?: string) => Promise<{
+      success: boolean;
+      loginId?: string;
+      entries?: any[];
+      deletedPhones?: Record<string, number>;
+      error?: string;
+    }>;
+    whatsappClearConnectHistory: (loginId?: string) => Promise<{
+      success: boolean;
+      loginId?: string;
+      entries?: any[];
+      deletedPhones?: Record<string, number>;
+      error?: string;
+    }>;
+    whatsappMergeConnectHistory: (remoteState: any, loginId?: string) => Promise<{
+      success: boolean;
+      loginId?: string;
+      entries?: any[];
+      deletedPhones?: Record<string, number>;
+      error?: string;
+    }>;
     
     onWhatsappQR: (callback: (qr: string) => void) => () => void;
     onWhatsappStatus: (callback: (status: any) => void) => () => void;
     onWhatsappJobs: (callback: (jobs: any[]) => void) => () => void;
+    onWhatsappConnectHistory: (callback: (state: {
+      loginId?: string;
+      entries?: any[];
+      deletedPhones?: Record<string, number>;
+    }) => void) => () => void;
   };
 }

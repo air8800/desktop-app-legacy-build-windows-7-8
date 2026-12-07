@@ -393,6 +393,7 @@ ipcMain.handle('whatsapp-status', async () => {
 
 ipcMain.handle('whatsapp-get-jobs', async () => {
   if (whatsappBot) {
+      whatsappBot._syncPaidStatusesFromSupabase?.().catch(() => {});
       return { success: true, jobs: whatsappBot.getJobs() };
   }
   return { success: false, error: 'Bot not initialized' };
@@ -408,9 +409,49 @@ ipcMain.handle('whatsapp-clear-jobs', async () => {
 
 ipcMain.handle('whatsapp-remove-job', async (_event, jobId, options) => {
   if (whatsappBot && jobId) {
-      return whatsappBot.removeJob(jobId, options || {});
+      const opts = options || {};
+      return whatsappBot.removeJob(jobId, {
+          ...opts,
+          onlyIfPrinted: !opts.cancelOnly
+      });
   }
   return { success: false, error: 'Bot not initialized or missing jobId' };
+});
+
+ipcMain.handle('whatsapp-sync-paid-jobs', async (_event, paidJobs) => {
+  if (whatsappBot) {
+      const updated = whatsappBot.applyPaidJobUpdates(paidJobs || []);
+      return { success: true, updated };
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
+ipcMain.handle('whatsapp-get-connect-history', async (_event, loginId) => {
+  if (whatsappBot) {
+      return { success: true, ...whatsappBot.getConnectHistoryState(loginId || null) };
+  }
+  return { success: false, entries: [], deletedPhones: {}, error: 'Bot not initialized' };
+});
+
+ipcMain.handle('whatsapp-delete-connect-history', async (_event, entryId, loginId) => {
+  if (whatsappBot && entryId) {
+      return { success: true, ...whatsappBot.deleteConnectHistoryEntry(entryId, loginId || null) };
+  }
+  return { success: false, error: 'Bot not initialized or missing entryId' };
+});
+
+ipcMain.handle('whatsapp-clear-connect-history', async (_event, loginId) => {
+  if (whatsappBot) {
+      return { success: true, ...whatsappBot.clearConnectHistory(loginId || null) };
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
+ipcMain.handle('whatsapp-merge-connect-history', async (_event, remoteState, loginId) => {
+  if (whatsappBot) {
+      return { success: true, ...whatsappBot.mergeRemoteConnectHistory(remoteState, loginId || null) };
+  }
+  return { success: false, error: 'Bot not initialized' };
 });
 
 ipcMain.handle('read-local-file', async (event, filePath) => {

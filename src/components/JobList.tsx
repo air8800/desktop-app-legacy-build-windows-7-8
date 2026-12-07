@@ -145,7 +145,9 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     }
     actionItems.push(createOpenFileAction(() => handleOpenForPrinting(job)));
     actionItems.push(createDownloadAction(() => downloadFile(job.file_url, job.filename)));
-    actionItems.push(createDeleteAction(() => handleDeleteJob(job)));
+    if (job.job_status === 'completed') {
+      actionItems.push(createDeleteAction(() => handleDeleteJob(job)));
+    }
 
     return (
       <div
@@ -1871,48 +1873,42 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     }
   };
 
-  // Handle delete job
+  // Handle delete job — only printed (completed) jobs can be deleted
   const handleDeleteJob = (job: PrintJob) => {
+    if (job.job_status !== 'completed') {
+      window.dispatchEvent(new CustomEvent('show-notification', {
+        detail: {
+          type: 'error',
+          message: 'Only printed jobs can be deleted.'
+        }
+      }));
+      return;
+    }
     setSelectedJob(job);
     setShowDeleteConfirmation(true);
   };
 
-  // Confirm delete job
-  // Behavior split by job status:
-  //  - Incomplete (pending / printing / cancelled / failed): mark job_status='cancelled' on Supabase
-  //    so the customer's web app sees it as cancelled, then hide locally.
-  //  - Completed: hide locally only. The server row is left untouched.
+  // Confirm delete job (only completed/printed jobs; hides locally while leaving server record intact)
   const confirmDeleteJob = async () => {
     if (!selectedJob) return;
+    if (selectedJob.job_status !== 'completed') {
+      setShowDeleteConfirmation(false);
+      return;
+    }
 
     setIsDeleting(true);
 
-    const isCompleted = selectedJob.job_status === 'completed';
-
     try {
-      if (!isCompleted) {
-        const { error } = await updatePrintJob(selectedJob.id, {
-          job_status: 'cancelled',
-          updated_at: new Date().toISOString()
-        });
-
-        if (error) {
-          throw new Error(error.message);
-        }
-      }
-
       setDeletedJobIds(prev => new Set(prev).add(selectedJob.id));
 
-      // Clean up local cached web/WhatsApp files when the user deletes a job
+      // Clean up local cached web/WhatsApp files when the user clears a printed job
       window.electron?.downloadDelete?.(selectedJob.id).catch(() => {});
-      (window.electron as any)?.whatsappRemoveJob?.(selectedJob.id).catch(() => {});
+      (window.electron as any)?.whatsappRemoveJob?.(selectedJob.id, { onlyIfPrinted: true }).catch(() => {});
 
       const event = new CustomEvent('show-notification', {
         detail: {
           type: 'success',
-          message: isCompleted
-            ? `Job "${truncateFilename(selectedJob.filename, 20)}" removed from dashboard`
-            : `Job "${truncateFilename(selectedJob.filename, 20)}" cancelled and removed`
+          message: `Job "${truncateFilename(selectedJob.filename, 20)}" removed from dashboard`
         }
       });
       window.dispatchEvent(event);
@@ -2444,16 +2440,18 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                 Open File
               </button>
 
-              <button
-                onClick={() => {
-                  setShowJobDetails(false);
-                  handleDeleteJob(selectedJob);
-                }}
-                className="btn-danger"
-              >
-                <Trash2 className="h-4 w-4 mr-2" />
-                Delete Job
-              </button>
+              {selectedJob.job_status === 'completed' && (
+                <button
+                  onClick={() => {
+                    setShowJobDetails(false);
+                    handleDeleteJob(selectedJob);
+                  }}
+                  className="btn-danger"
+                >
+                  <Trash2 className="h-4 w-4 mr-2" />
+                  Delete Job
+                </button>
+              )}
             </div>
           </div>
         </Modal>
@@ -2465,11 +2463,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         onClose={() => setShowDeleteConfirmation(false)}
         onConfirm={confirmDeleteJob}
         title="Delete Job"
-        message={
-          selectedJob?.job_status === 'completed'
-            ? `Remove "${selectedJob?.filename}" from your dashboard? The job remains on the server (this only hides it locally).`
-            : `Delete "${selectedJob?.filename}"? This will cancel the job on the server and remove it from your dashboard.`
-        }
+        message={`Remove printed job "${selectedJob?.filename}" from your dashboard? The job remains on the server (this only hides it locally).`}
         confirmText="Delete Job"
         cancelText="Cancel"
         type="delete"
