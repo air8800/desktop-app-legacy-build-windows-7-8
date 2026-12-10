@@ -10,11 +10,26 @@ const STORAGE_KEY = 'printer-configs';
 const CUSTOM_SIZES_KEY = 'custom-paper-sizes';
 const COST_CONFIGS_KEY = 'cost-configs';
 
+const safeParseJson = <T,>(raw: string | null, fallback: T): T => {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+};
+
 const Printers: React.FC = () => {
   const [printers, setPrinters] = useState<Printer[]>([]);
-  const [printerConfigs, setPrinterConfigs] = useState<PrinterConfigItem[]>([]);
-  const [costConfigs, setCostConfigs] = useState<CostConfigItem[]>([]);
-  const [customSizes, setCustomSizes] = useState<any[]>([]); // Array of CustomPaperSize
+  const [printerConfigs, setPrinterConfigs] = useState<PrinterConfigItem[]>(() =>
+    safeParseJson<PrinterConfigItem[]>(localStorage.getItem(STORAGE_KEY), [])
+  );
+  const [costConfigs, setCostConfigs] = useState<CostConfigItem[]>(() =>
+    safeParseJson<CostConfigItem[]>(localStorage.getItem(COST_CONFIGS_KEY), [])
+  );
+  const [customSizes, setCustomSizes] = useState<any[]>(() =>
+    safeParseJson<any[]>(localStorage.getItem(CUSTOM_SIZES_KEY), [])
+  ); // Array of CustomPaperSize
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'list' | 'config' | 'cost'>('list');
   const [syncStatus, setSyncStatus] = useState<{
@@ -51,30 +66,13 @@ const Printers: React.FC = () => {
   useEffect(() => {
     loadPrinters();
     
-    // Load saved configurations
-    const savedConfigs = localStorage.getItem(STORAGE_KEY);
-    if (savedConfigs) {
-      setPrinterConfigs(JSON.parse(savedConfigs));
+    // Re-register persisted custom sizes with backend immediately
+    const parsedSizes = safeParseJson<any[]>(localStorage.getItem(CUSTOM_SIZES_KEY), []);
+    if (parsedSizes.length > 0 && window.electron?.registerCustomPaperSizes) {
+      window.electron.registerCustomPaperSizes(parsedSizes).catch(console.error);
     }
     
-    // Load custom sizes
-    const savedSizes = localStorage.getItem(CUSTOM_SIZES_KEY);
-    if (savedSizes) {
-      const parsedSizes = JSON.parse(savedSizes);
-      setCustomSizes(parsedSizes);
-      // Register with backend immediately
-      if (window.electron && window.electron.registerCustomPaperSizes) {
-        window.electron.registerCustomPaperSizes(parsedSizes).catch(console.error);
-      }
-    }
-    
-    // Load cost configurations
-    const savedCostConfigs = localStorage.getItem(COST_CONFIGS_KEY);
-    if (savedCostConfigs) {
-      setCostConfigs(JSON.parse(savedCostConfigs));
-    }
-    
-    // 🔥 NEW: Initial sync to database
+    // Initial sync to database
     initialSyncToDatabase();
   }, []);
 
@@ -129,6 +127,12 @@ const Printers: React.FC = () => {
       
       if (!shopId) {
         console.warn('No shop ID found for force sync');
+        window.dispatchEvent(new CustomEvent('show-notification', {
+          detail: {
+            type: 'warning',
+            message: 'Shop profile is still loading. Please try syncing again in a moment.'
+          }
+        }));
         return;
       }
       
@@ -138,20 +142,32 @@ const Printers: React.FC = () => {
       
       if (result.success) {
         console.log('✅ All configurations synced to database successfully!');
+        setSyncStatus({ lastSynced: new Date().toISOString(), syncing: false, error: null });
         
-        // Show success notification
-        const event = new CustomEvent('show-notification', {
+        window.dispatchEvent(new CustomEvent('show-notification', {
           detail: {
             type: 'success',
             message: 'All configurations synced! Web app updated.'
           }
-        });
-        window.dispatchEvent(event);
+        }));
       } else {
         console.error('❌ Error syncing configurations:', result.error);
+        setSyncStatus(prev => ({ ...prev, error: result.error || 'Sync failed' }));
+        window.dispatchEvent(new CustomEvent('show-notification', {
+          detail: {
+            type: 'error',
+            message: `Sync failed: ${result.error || 'Please check connection.'}`
+          }
+        }));
       }
     } catch (error) {
       console.error('❌ Error in force sync:', error);
+      window.dispatchEvent(new CustomEvent('show-notification', {
+        detail: {
+          type: 'error',
+          message: 'Error syncing configurations. Please check connection.'
+        }
+      }));
     } finally {
       setIsForceSyncing(false);
     }
@@ -173,6 +189,9 @@ const Printers: React.FC = () => {
   const handleCostConfigUpdate = (newCostConfigs: CostConfigItem[]) => {
     setCostConfigs(newCostConfigs);
     localStorage.setItem(COST_CONFIGS_KEY, JSON.stringify(newCostConfigs));
+    if (window.electron?.whatsappSetShopConfig) {
+      window.electron.whatsappSetShopConfig({ costs: newCostConfigs }).catch(() => {});
+    }
   };
 
   const tabs = [

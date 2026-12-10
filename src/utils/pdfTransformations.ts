@@ -103,9 +103,9 @@ export const applyScanCleanFilter = (
   const imageData = context.getImageData(0, 0, w, h);
   const data = imageData.data;
 
-  // Coarse grid (around ~28x36 blocks) for fast local illumination estimation
-  const cols = Math.max(8, Math.min(40, Math.round(w / 24)));
-  const rows = Math.max(8, Math.min(56, Math.round(h / 24)));
+  // Finer coarse grid (~16px cells) for accurate local illumination estimation even in folds & corners
+  const cols = Math.max(10, Math.min(56, Math.round(w / 16)));
+  const rows = Math.max(12, Math.min(72, Math.round(h / 16)));
   const gridBg = new Float32Array(cols * rows);
   const cellW = w / cols;
   const cellH = h / rows;
@@ -131,8 +131,8 @@ export const applyScanCleanFilter = (
           samples++;
         }
       }
-      // Pick ~88th percentile as local paper whiteness (resists dark text strokes)
-      const target = Math.max(1, Math.floor(samples * 0.88));
+      // ~80th percentile captures true local paper luminance while resisting text strokes & bright edge slivers
+      const target = Math.max(1, Math.floor(samples * 0.80));
       let acc = 0;
       let bgBin = 63;
       for (let b = 0; b < 64; b++) {
@@ -142,36 +142,64 @@ export const applyScanCleanFilter = (
           break;
         }
       }
-      gridBg[gy * cols + gx] = Math.max(48, bgBin * 4 + 2);
+      gridBg[gy * cols + gx] = Math.max(38, bgBin * 4 + 2);
     }
   }
 
-  // Smooth the grid once (3x3 box pass) so uneven lighting transitions seamlessly
+  // Repair tiny isolated dark-ink blocks surrounded by bright paper, while preserving true corners/edges/creases
+  const cleanedGrid = new Float32Array(gridBg);
+  for (let gy = 1; gy < rows - 1; gy++) {
+    for (let gx = 1; gx < cols - 1; gx++) {
+      const idx = gy * cols + gx;
+      const center = gridBg[idx];
+      let brightNeighbors = 0;
+      let neighborSum = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nv = gridBg[(gy + dy) * cols + (gx + dx)];
+          if (nv >= center + 48) brightNeighbors++;
+          neighborSum += nv;
+        }
+      }
+      if (brightNeighbors >= 6) {
+        cleanedGrid[idx] = neighborSum / 8;
+      }
+    }
+  }
+
+  // Bilateral 5x5 smooth so uneven shadows stay crisp along folds/corners without bright neighbors washing out shadow tracking
   const smoothedBg = new Float32Array(cols * rows);
   for (let gy = 0; gy < rows; gy++) {
     for (let gx = 0; gx < cols; gx++) {
+      const center = cleanedGrid[gy * cols + gx];
       let sum = 0;
-      let cnt = 0;
-      for (let dy = -1; dy <= 1; dy++) {
+      let wSum = 0;
+      for (let dy = -2; dy <= 2; dy++) {
         const ny = gy + dy;
         if (ny < 0 || ny >= rows) continue;
-        for (let dx = -1; dx <= 1; dx++) {
+        for (let dx = -2; dx <= 2; dx++) {
           const nx = gx + dx;
           if (nx < 0 || nx >= cols) continue;
-          sum += gridBg[ny * cols + nx];
-          cnt++;
+          const nv = cleanedGrid[ny * cols + nx];
+          const diff = nv - center;
+          const spatialW = 1 / (1 + dx * dx + dy * dy);
+          const rangeW = Math.exp(-(diff * diff) / (2 * 34 * 34));
+          const weight = spatialW * rangeW;
+          sum += nv * weight;
+          wSum += weight;
         }
       }
-      smoothedBg[gy * cols + gx] = sum / cnt;
+      smoothedBg[gy * cols + gx] = wSum > 0 ? sum / wSum : center;
     }
   }
 
   const sNorm = clampedStrength / 100;
-  // White point: lifts dark gray paper pixels cleanly to white; higher strength lifts darker shadows
-  const whiteCutoff = 0.88 - 0.16 * sNorm;
-  const blackFloor = 0.20 + 0.22 * sNorm;
-  const invSpan = 1 / Math.max(0.08, whiteCutoff - blackFloor);
-  const contrastGamma = 1.15 + 0.55 * sNorm;
+  // White point: lifts shadowed paper & dark corner gradients to clean white without crushing fold/edge digits
+  const whiteCutoff = 0.87 - 0.17 * sNorm;
+  const blackFloor = 0.14 + 0.14 * sNorm;
+  const invSpan = 1 / Math.max(0.10, whiteCutoff - blackFloor);
+  const contrastGamma = 1.04 + 0.36 * sNorm;
 
   for (let y = 0; y < h; y++) {
     const fy = (y + 0.5) / cellH - 0.5;
@@ -199,13 +227,13 @@ export const applyScanCleanFilter = (
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       const ratio = lum / localBg;
 
+      // Dark outer-edge camera border / deep shadowed vignette corner with minimal detail shouldn't crush nearby paper
       if (ratio >= whiteCutoff) {
         data[i] = 255;
         data[i + 1] = 255;
         data[i + 2] = 255;
       } else {
         let t = Math.max(0, Math.min(1, (ratio - blackFloor) * invSpan));
-        // Darken lower tones & brighten upper paper tones cleanly
         t = Math.pow(t, contrastGamma);
         const targetLum = t * 255;
         if (!keepColor) {
@@ -214,16 +242,202 @@ export const applyScanCleanFilter = (
           data[i + 1] = v;
           data[i + 2] = v;
         } else {
+          // Desaturate upper paper tones softly so yellow/warm paper casts near margins vanish cleanly while vivid ink keeps color
+          const grayLum = Math.max(0, Math.min(255, targetLum));
           const factor = lum > 4 ? targetLum / lum : 0;
-          data[i] = Math.max(0, Math.min(255, Math.round(r * factor)));
-          data[i + 1] = Math.max(0, Math.min(255, Math.round(g * factor)));
-          data[i + 2] = Math.max(0, Math.min(255, Math.round(b * factor)));
+          const cr = Math.max(0, Math.min(255, r * factor));
+          const cg = Math.max(0, Math.min(255, g * factor));
+          const cb = Math.max(0, Math.min(255, b * factor));
+          const neutralBlend = t > 0.45 ? Math.min(1, Math.pow((t - 0.45) / 0.55, 1.15)) : 0;
+          data[i] = Math.round(cr * (1 - neutralBlend) + grayLum * neutralBlend);
+          data[i + 1] = Math.round(cg * (1 - neutralBlend) + grayLum * neutralBlend);
+          data[i + 2] = Math.round(cb * (1 - neutralBlend) + grayLum * neutralBlend);
         }
       }
     }
   }
 
   context.putImageData(imageData, 0, 0);
+};
+
+/**
+ * Computes whether a rendered page canvas looks like a photographed/shadowed dark scan
+ * rather than a clean digital white PDF or solid dark graphic, returning recommended
+ * scanClean strength (0 = clean/off, 48 = Light, 68 = Med, 86 = Strong).
+ */
+export const analyzeCanvasForDarkScan = (canvas: HTMLCanvasElement): number => {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return 0;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 16 || h < 16) return 0;
+
+  const imageData = ctx.getImageData(0, 0, w, h);
+  const data = imageData.data;
+
+  const cols = 8;
+  const rows = 10;
+  const cellW = w / cols;
+  const cellH = h / rows;
+  const hist = new Uint16Array(64);
+  const cellPaper: number[] = [];
+  let edgeSum = 0;
+  let edgeCnt = 0;
+  let centerSum = 0;
+  let centerCnt = 0;
+  let brightWhiteCells = 0;
+  let grayShadowCells = 0;
+  let inkedShadowCells = 0;
+
+  for (let gy = 0; gy < rows; gy++) {
+    const y0 = Math.floor(gy * cellH);
+    const y1 = Math.min(h, Math.floor((gy + 1) * cellH));
+    const stepY = Math.max(1, Math.floor((y1 - y0) / 8));
+    for (let gx = 0; gx < cols; gx++) {
+      const x0 = Math.floor(gx * cellW);
+      const x1 = Math.min(w, Math.floor((gx + 1) * cellW));
+      const stepX = Math.max(1, Math.floor((x1 - x0) / 8));
+
+      hist.fill(0);
+      let samples = 0;
+      for (let y = y0; y < y1; y += stepY) {
+        const rowOff = y * w * 4;
+        for (let x = x0; x < x1; x += stepX) {
+          const i = rowOff + x * 4;
+          const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          hist[Math.max(0, Math.min(63, lum >> 2))]++;
+          samples++;
+        }
+      }
+      if (samples === 0) continue;
+
+      const t15 = Math.max(1, Math.floor(samples * 0.15));
+      const t88 = Math.max(1, Math.floor(samples * 0.88));
+      let acc = 0;
+      let bin15 = 0;
+      let bin88 = 63;
+      let got15 = false;
+      for (let b = 0; b < 64; b++) {
+        acc += hist[b];
+        if (!got15 && acc >= t15) {
+          bin15 = b;
+          got15 = true;
+        }
+        if (acc >= t88) {
+          bin88 = b;
+          break;
+        }
+      }
+
+      const p15 = bin15 * 4 + 2;
+      const p88 = bin88 * 4 + 2;
+      cellPaper.push(p88);
+      const isEdgeOrCorner = gy === 0 || gy === rows - 1 || gx === 0 || gx === cols - 1;
+      if (isEdgeOrCorner) {
+        edgeSum += p88;
+        edgeCnt++;
+      } else {
+        centerSum += p88;
+        centerCnt++;
+      }
+      if (p88 >= 238) brightWhiteCells++;
+      if (p88 >= 72 && p88 < 236) {
+        grayShadowCells++;
+        if (p88 - p15 >= 18) inkedShadowCells++;
+      }
+    }
+  }
+
+  if (cellPaper.length === 0) return 0;
+  const sorted = [...cellPaper].sort((a, b) => a - b);
+  const medianPaper = sorted[Math.floor(sorted.length * 0.5)];
+  const p10Paper = sorted[Math.floor(sorted.length * 0.1)];
+  const p90Paper = sorted[Math.floor(sorted.length * 0.9)];
+  const totalCells = cellPaper.length;
+
+  const whiteFraction = brightWhiteCells / totalCells;
+  const shadowFraction = grayShadowCells / totalCells;
+  const inkedShadowFraction = inkedShadowCells / totalCells;
+  const unevenness = p90Paper - p10Paper;
+  const edgeMean = edgeCnt > 0 ? edgeSum / edgeCnt : medianPaper;
+  const centerMean = centerCnt > 0 ? centerSum / centerCnt : medianPaper;
+  const hasDarkEdgeOrCornerVignette =
+    edgeMean < centerMean - 22 && p10Paper < 195 && grayShadowCells >= Math.max(4, Math.floor(totalCells * 0.12));
+
+  // Clean digital PDFs have mostly pure white paper background without dark corner/edge vignette
+  if (medianPaper >= 238 && whiteFraction >= 0.72 && !hasDarkEdgeOrCornerVignette) {
+    return 0;
+  }
+
+  // Solid very-dark graphics without text/paper contrast should stay untouched
+  if (medianPaper < 70 && inkedShadowFraction < 0.15) {
+    return 0;
+  }
+
+  const looksLikeDarkPhotoScan =
+    hasDarkEdgeOrCornerVignette
+    || (shadowFraction >= 0.30 && (inkedShadowFraction >= 0.12 || medianPaper >= 115))
+    || (medianPaper < 232 && unevenness >= 20 && shadowFraction >= 0.20);
+
+  if (!looksLikeDarkPhotoScan) {
+    return 0;
+  }
+
+  if (medianPaper >= 198 && edgeMean >= 165) return 48; // Light
+  if (medianPaper >= 152 && edgeMean >= 120) return 68; // Med
+  return 86; // Strong
+};
+
+/**
+ * Samples up to 3 representative pages at lightweight resolution to detect whether a PDF
+ * contains dark camera shadows and returns recommended scanClean strength (0 if clean).
+ */
+export const detectPdfDarkScanStrength = async (
+  fileUrl: string,
+  totalPages: number
+): Promise<number> => {
+  if (!fileUrl || totalPages <= 0) return 0;
+  try {
+    const pdfDocument = await getCachedPdfDocument(fileUrl);
+    const samplePages = Array.from(new Set([
+      1,
+      totalPages > 2 ? Math.ceil(totalPages / 2) : 1,
+      totalPages > 1 ? totalPages : 1
+    ])).slice(0, 3);
+
+    const detectedValues: number[] = [];
+    for (const p of samplePages) {
+      const page = await pdfDocument.getPage(p);
+      const baseVp = page.getViewport({ scale: 1.0, rotation: page.rotate || 0 });
+      const sampleScale = Math.max(0.12, Math.min(0.45, 180 / Math.max(1, baseVp.width)));
+      const vp = page.getViewport({ scale: sampleScale, rotation: page.rotate || 0 });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(16, Math.round(vp.width));
+      canvas.height = Math.max(16, Math.round(vp.height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({
+        canvasContext: ctx,
+        viewport: vp,
+        intent: 'display',
+        annotationMode: 0
+      }).promise;
+
+      detectedValues.push(analyzeCanvasForDarkScan(canvas));
+    }
+
+    const positives = detectedValues.filter((v) => v > 0).sort((a, b) => a - b);
+    if (positives.length === 0) return 0;
+    return positives[Math.floor(positives.length / 2)];
+  } catch (err) {
+    console.warn('Auto dark-scan detection skipped:', err);
+    return 0;
+  }
 };
 
 /**

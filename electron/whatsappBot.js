@@ -181,11 +181,17 @@ class WhatsAppBot {
         this.connectHistoryPath = path.join(this.userDataPath, 'wa-connect-history.json');
         this.connectHistoryStore = { byLogin: {} };
         this.loadConnectHistory();
+
+        // Persistent WhatsApp shared-files history keyed by Login ID (survives expiry & file cleanup)
+        this.sharedFilesHistoryPath = path.join(this.userDataPath, 'wa-shared-files-history.json');
+        this.sharedFilesHistoryStore = { byLogin: {} };
+        this.loadSharedFilesHistory();
         
         // Load shopConfig from disk (persisted from last session so it's available before renderer loads)
         this.shopConfigPath = path.join(this.userDataPath, 'wa-shop-config.json');
         this.shopConfig = { shopId: '', ownerId: '', userEmail: '', printers: [], costs: [] };
         this.loadShopConfig();
+        this._syncCurrentJobsToSharedFilesHistory();
         
         this.pollMessages = new Map();
         this.pendingBatches = new Map();
@@ -609,6 +615,7 @@ class WhatsAppBot {
                     }
                     job.paidAt = job.paidAt || Date.now();
                     this._clearUnpaidExpiryTimer(job.id);
+                    this._recordJobInSharedFilesHistory(job);
                     this.saveJobs();
                     this.broadcastJobs();
                     return true;
@@ -693,6 +700,7 @@ class WhatsAppBot {
         job.expiredReason = reason;
         job.cancelledAt = now;
         job.updatedAt = now;
+        this._recordJobInSharedFilesHistory(job);
 
         if (notifyCustomer && sender && !job._expiryNotified && ageRecent) {
             if (this.status === 'CONNECTED' && this.sock) {
@@ -819,6 +827,10 @@ class WhatsAppBot {
             }
             : {};
 
+        const copiedFileNames = Array.isArray(sourceJob.pendingOriginalFileNames) && sourceJob.pendingOriginalFileNames.length > 0
+            ? this._appendUniqueFileNames([], sourceJob.pendingOriginalFileNames)
+            : [newFileName];
+
         const newJob = {
             id: newJobId,
             sender: sourceJob.sender,
@@ -826,6 +838,7 @@ class WhatsAppBot {
             senderJid: sourceJob.senderJid,
             dpUrl: sourceJob.dpUrl || null,
             fileName: newFileName,
+            originalFileNames: copiedFileNames,
             filePath: newFilePath,
             status,
             isDownloading: false,
@@ -846,11 +859,13 @@ class WhatsAppBot {
         delete sourceJob.pendingAppendPath;
         delete sourceJob.pendingPagesCount;
         delete sourceJob.pendingFilesCount;
+        delete sourceJob.pendingOriginalFileNames;
         if (sourceJob._preAppendStatus) {
             sourceJob.status = sourceJob._preAppendStatus;
             delete sourceJob._preAppendStatus;
         }
         this.jobs.set(newJobId, newJob);
+        this._recordJobInSharedFilesHistory(newJob);
         return newJob;
     }
 
@@ -1879,6 +1894,7 @@ class WhatsAppBot {
                     delete job.pendingAppendPath;
                     delete job.pendingPagesCount;
                     delete job.pendingFilesCount;
+                    delete job.pendingOriginalFileNames;
                     job.status = job._preAppendStatus || 'PAID';
                     delete job._preAppendStatus;
                     changed = true;
@@ -2116,6 +2132,7 @@ class WhatsAppBot {
             }
             job.printedAt = now;
             job.updatedAt = now;
+            this._recordJobInSharedFilesHistory(job);
             this.broadcastJobs();
         }
     }
@@ -2149,6 +2166,7 @@ class WhatsAppBot {
             job.status = 'CANCELLED';
             job.cancelledAt = now;
             job.updatedAt = now;
+            this._recordJobInSharedFilesHistory(job);
             this.broadcastJobs();
             return { success: true, cancelled: true };
         }
@@ -2417,6 +2435,305 @@ class WhatsAppBot {
         }
     }
 
+    // ── WhatsApp Shared Files History (per Login ID, Printed-Only Deletion) ──
+
+    _appendUniqueFileNames(existingList = [], newNames = []) {
+        const out = [];
+        const seen = new Set();
+        for (const item of [...(Array.isArray(existingList) ? existingList : []), ...(Array.isArray(newNames) ? newNames : [])]) {
+            const clean = String(item || '').trim();
+            if (!clean) continue;
+            const key = clean.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(clean);
+        }
+        return out;
+    }
+
+    _ensureSharedFilesBucket(bucketKey) {
+        if (!this.sharedFilesHistoryStore || typeof this.sharedFilesHistoryStore !== 'object') {
+            this.sharedFilesHistoryStore = { byLogin: {} };
+        }
+        if (!this.sharedFilesHistoryStore.byLogin || typeof this.sharedFilesHistoryStore.byLogin !== 'object') {
+            this.sharedFilesHistoryStore.byLogin = {};
+        }
+        if (!this.sharedFilesHistoryStore.byLogin[bucketKey]) {
+            this.sharedFilesHistoryStore.byLogin[bucketKey] = { entries: [], deletedIds: {} };
+        }
+        const b = this.sharedFilesHistoryStore.byLogin[bucketKey];
+        if (!Array.isArray(b.entries)) b.entries = [];
+        if (!b.deletedIds || typeof b.deletedIds !== 'object') b.deletedIds = {};
+        return b;
+    }
+
+    _migrateSharedFilesBucketIfNeeded(fromKey, toKey) {
+        if (!fromKey || !toKey || fromKey === toKey) return;
+        const store = this.sharedFilesHistoryStore?.byLogin;
+        if (!store || !store[fromKey]) return;
+        const src = this._ensureSharedFilesBucket(fromKey);
+        const dst = this._ensureSharedFilesBucket(toKey);
+        const byId = new Map(dst.entries.map(e => [String(e.id), e]));
+        for (const entry of src.entries) {
+            if (!entry?.id) continue;
+            const prev = byId.get(String(entry.id));
+            if (!prev) {
+                byId.set(String(entry.id), { ...entry, loginId: toKey });
+            } else {
+                const newer = (entry.updatedAt || 0) >= (prev.updatedAt || 0) ? entry : prev;
+                byId.set(String(entry.id), {
+                    ...newer,
+                    loginId: toKey,
+                    originalFileNames: this._appendUniqueFileNames(prev.originalFileNames, entry.originalFileNames),
+                    sharedAt: Math.min(prev.sharedAt || Infinity, entry.sharedAt || Infinity),
+                    updatedAt: Math.max(prev.updatedAt || 0, entry.updatedAt || 0),
+                    paidAt: Math.max(prev.paidAt || 0, entry.paidAt || 0) || null,
+                    printedAt: Math.max(prev.printedAt || 0, entry.printedAt || 0) || null,
+                });
+            }
+        }
+        for (const [id, ts] of Object.entries(src.deletedIds || {})) {
+            dst.deletedIds[id] = Math.max(dst.deletedIds[id] || 0, Number(ts) || 0);
+        }
+        dst.entries = Array.from(byId.values());
+        delete store[fromKey];
+        this.saveSharedFilesHistory();
+    }
+
+    loadSharedFilesHistory() {
+        try {
+            if (!this.sharedFilesHistoryPath) return;
+            const data = this._readJsonWithBackup(this.sharedFilesHistoryPath);
+            if (data && typeof data === 'object') {
+                this.sharedFilesHistoryStore = { byLogin: data.byLogin && typeof data.byLogin === 'object' ? data.byLogin : {} };
+            }
+        } catch (e) {
+            console.error('[WA] Failed to load shared files history:', e.message);
+        }
+    }
+
+    saveSharedFilesHistory() {
+        try {
+            if (!this.sharedFilesHistoryPath) return;
+            this._writeJsonAtomic(this.sharedFilesHistoryPath, this.sharedFilesHistoryStore);
+        } catch (e) {
+            console.error('[WA] Failed to save shared files history:', e.message);
+        }
+    }
+
+    _deriveSharedHistoryOrderStatus(job, prevEntry = null) {
+        if (this._isPrintedJob(job) || prevEntry?.orderStatus === 'PRINTED') return 'PRINTED';
+        if (this._isLocallyPaid(job) || prevEntry?.paymentStatus === 'paid') return 'PAID';
+        if (job?.status === 'CANCELLED') {
+            return job.expiredReason ? 'EXPIRED' : 'CANCELLED';
+        }
+        if (job?.status === 'READY' || job?.paymentLinkSentAt) return 'READY';
+        return 'CONFIGURING';
+    }
+
+    _recordJobInSharedFilesHistory(job, { silent = false } = {}) {
+        if (!job?.id) return;
+        const bucketKey = this._getConnectHistoryKey();
+        const bucket = this._ensureSharedFilesBucket(bucketKey);
+        const now = Date.now();
+        const id = String(job.id);
+        const activityTs = job.updatedAt || job.timestamp || now;
+        const deletedAt = bucket.deletedIds[id] || 0;
+        if (deletedAt && activityTs <= deletedAt) return;
+
+        const idx = bucket.entries.findIndex(e => String(e.id) === id);
+        const prev = idx >= 0 ? bucket.entries[idx] : null;
+
+        const isPrinted = this._isPrintedJob(job) || prev?.orderStatus === 'PRINTED';
+        const isPaid = isPrinted || this._isLocallyPaid(job) || prev?.paymentStatus === 'paid';
+        const orderStatus = this._deriveSharedHistoryOrderStatus(job, prev);
+        const connectedPhone = this._getOwnPhone()
+            || (this.user?.id ? this._normalizeBareId(this.user.id) : null)
+            || prev?.connectedPhone
+            || null;
+
+        const names = this._appendUniqueFileNames(
+            prev?.originalFileNames || [],
+            Array.isArray(job.originalFileNames) && job.originalFileNames.length > 0
+                ? job.originalFileNames
+                : (job.fileName ? [job.fileName] : [])
+        );
+
+        const nextEntry = {
+            id,
+            loginId: bucketKey,
+            shopId: this.shopConfig?.shopId || prev?.shopId || null,
+            connectedPhone,
+            customerName: job.sender || prev?.customerName || 'Customer',
+            customerPhone: (job.phoneNumber && job.phoneNumber !== 'Resolving...')
+                ? job.phoneNumber
+                : (prev?.customerPhone || job.phoneNumber || ''),
+            fileName: job.fileName || prev?.fileName || 'Document.pdf',
+            originalFileNames: names,
+            filesCount: Math.max(1, Number(job._mergedFilesCount || job.filesCount || names.length || prev?.filesCount || 1)),
+            totalPages: Math.max(0, Number(job.totalPages ?? prev?.totalPages ?? 0)),
+            totalBytes: Math.max(0, Number(job.totalBytes ?? prev?.totalBytes ?? 0)),
+            totalCost: Number(job.totalCost ?? prev?.totalCost ?? 0),
+            shopOrderNumber: job.shopOrderNumber || this.jobOrderNumbers?.get(id) || prev?.shopOrderNumber || null,
+            paymentStatus: isPaid ? 'paid' : 'pending',
+            orderStatus,
+            expiredReason: orderStatus === 'EXPIRED' ? (job.expiredReason || prev?.expiredReason || 'expired') : null,
+            sharedAt: Math.min(prev?.sharedAt || Infinity, job.timestamp || now),
+            updatedAt: now,
+            paidAt: isPaid ? (job.paidAt || prev?.paidAt || now) : null,
+            printedAt: isPrinted ? (job.printedAt || prev?.printedAt || now) : null,
+            expiredAt: (orderStatus === 'EXPIRED' || orderStatus === 'CANCELLED')
+                ? (job.cancelledAt || prev?.expiredAt || now)
+                : null,
+        };
+
+        if (idx >= 0) {
+            bucket.entries[idx] = nextEntry;
+        } else {
+            bucket.entries.unshift(nextEntry);
+        }
+
+        // Keep newest 500 items capped (pruning oldest PRINTED/EXPIRED first so active/unprinted are never lost)
+        if (bucket.entries.length > 500) {
+            bucket.entries.sort((a, b) => (b.updatedAt || b.sharedAt || 0) - (a.updatedAt || a.sharedAt || 0));
+            bucket.entries = bucket.entries.slice(0, 500);
+        }
+
+        if (!silent) {
+            this.saveSharedFilesHistory();
+            this.broadcastSharedFilesHistory();
+        }
+    }
+
+    _syncCurrentJobsToSharedFilesHistory() {
+        if (!this.jobs || this.jobs.size === 0) return;
+        for (const job of this.jobs.values()) {
+            this._recordJobInSharedFilesHistory(job, { silent: true });
+        }
+        this.saveSharedFilesHistory();
+    }
+
+    getSharedFilesHistoryState(explicitLoginId = null) {
+        const bucketKey = this._getConnectHistoryKey(explicitLoginId);
+        const bucket = this._ensureSharedFilesBucket(bucketKey);
+        const entries = [...bucket.entries].sort(
+            (a, b) => (b.sharedAt || b.updatedAt || 0) - (a.sharedAt || a.updatedAt || 0)
+        );
+        return {
+            loginId: bucketKey,
+            shopId: this.shopConfig?.shopId || null,
+            entries,
+            deletedIds: { ...bucket.deletedIds },
+        };
+    }
+
+    deleteSharedFileHistoryEntry(entryId, explicitLoginId = null) {
+        const id = String(entryId || '').trim();
+        if (!id) return { success: false, ...this.getSharedFilesHistoryState(explicitLoginId) };
+        const bucketKey = this._getConnectHistoryKey(explicitLoginId);
+        const bucket = this._ensureSharedFilesBucket(bucketKey);
+        const existing = bucket.entries.find(e => String(e.id) === id);
+        if (!existing) {
+            return { success: false, ...this.getSharedFilesHistoryState(explicitLoginId) };
+        }
+        if (String(existing.orderStatus || '').toUpperCase() !== 'PRINTED') {
+            return {
+                success: false,
+                blockedUnprinted: true,
+                error: 'Only printed files can be deleted from history.',
+                ...this.getSharedFilesHistoryState(explicitLoginId),
+            };
+        }
+        bucket.entries = bucket.entries.filter(e => String(e.id) !== id);
+        bucket.deletedIds[id] = Date.now();
+        this.saveSharedFilesHistory();
+        this.broadcastSharedFilesHistory();
+        return { success: true, ...this.getSharedFilesHistoryState(explicitLoginId) };
+    }
+
+    clearPrintedSharedFilesHistory(explicitLoginId = null) {
+        const bucketKey = this._getConnectHistoryKey(explicitLoginId);
+        const bucket = this._ensureSharedFilesBucket(bucketKey);
+        const now = Date.now();
+        let removedCount = 0;
+        const kept = [];
+        for (const entry of bucket.entries) {
+            if (String(entry?.orderStatus || '').toUpperCase() === 'PRINTED') {
+                if (entry?.id) bucket.deletedIds[String(entry.id)] = now;
+                removedCount++;
+            } else {
+                kept.push(entry);
+            }
+        }
+        bucket.entries = kept;
+        this.saveSharedFilesHistory();
+        this.broadcastSharedFilesHistory();
+        return { success: true, removedCount, ...this.getSharedFilesHistoryState(explicitLoginId) };
+    }
+
+    mergeRemoteSharedFilesHistory(remoteState, explicitLoginId = null) {
+        const bucketKey = this._getConnectHistoryKey(explicitLoginId);
+        const bucket = this._ensureSharedFilesBucket(bucketKey);
+        if (!remoteState || typeof remoteState !== 'object') {
+            return this.getSharedFilesHistoryState(explicitLoginId);
+        }
+
+        const remoteEntries = Array.isArray(remoteState.entries) ? remoteState.entries : [];
+        const remoteDeleted = remoteState.deletedIds && typeof remoteState.deletedIds === 'object' ? remoteState.deletedIds : {};
+
+        for (const [id, ts] of Object.entries(remoteDeleted)) {
+            bucket.deletedIds[id] = Math.max(bucket.deletedIds[id] || 0, Number(ts) || 0);
+        }
+
+        const merged = new Map();
+        const rank = { PRINTED: 5, PAID: 4, READY: 3, CONFIGURING: 2, EXPIRED: 1, CANCELLED: 1 };
+        for (const e of [...bucket.entries, ...remoteEntries]) {
+            const id = String(e?.id || '').trim();
+            if (!id) continue;
+            const deletedAt = bucket.deletedIds[id] || 0;
+            if (deletedAt && (e.updatedAt || e.sharedAt || 0) <= deletedAt) continue;
+
+            const prev = merged.get(id);
+            if (!prev) {
+                merged.set(id, { ...e, id, loginId: bucketKey });
+            } else {
+                const eRank = rank[String(e.orderStatus || '').toUpperCase()] || 0;
+                const pRank = rank[String(prev.orderStatus || '').toUpperCase()] || 0;
+                const useE = eRank > pRank || (eRank === pRank && (e.updatedAt || 0) >= (prev.updatedAt || 0));
+                const winner = useE ? e : prev;
+                const isPrinted = winner.orderStatus === 'PRINTED' || prev.orderStatus === 'PRINTED' || e.orderStatus === 'PRINTED';
+                const isPaid = isPrinted || winner.paymentStatus === 'paid' || prev.paymentStatus === 'paid' || e.paymentStatus === 'paid';
+                merged.set(id, {
+                    ...winner,
+                    id,
+                    loginId: bucketKey,
+                    originalFileNames: this._appendUniqueFileNames(prev.originalFileNames, e.originalFileNames),
+                    filesCount: Math.max(prev.filesCount || 1, e.filesCount || 1),
+                    totalPages: Math.max(prev.totalPages || 0, e.totalPages || 0),
+                    totalCost: Math.max(prev.totalCost || 0, e.totalCost || 0),
+                    shopOrderNumber: winner.shopOrderNumber || prev.shopOrderNumber || e.shopOrderNumber || null,
+                    paymentStatus: isPaid ? 'paid' : 'pending',
+                    orderStatus: isPrinted ? 'PRINTED' : (isPaid && winner.orderStatus !== 'PRINTED' ? 'PAID' : winner.orderStatus),
+                    sharedAt: Math.min(prev.sharedAt || Infinity, e.sharedAt || Infinity),
+                    updatedAt: Math.max(prev.updatedAt || 0, e.updatedAt || 0),
+                    paidAt: Math.max(prev.paidAt || 0, e.paidAt || 0) || null,
+                    printedAt: Math.max(prev.printedAt || 0, e.printedAt || 0) || null,
+                });
+            }
+        }
+
+        bucket.entries = Array.from(merged.values());
+        this.saveSharedFilesHistory();
+        this.broadcastSharedFilesHistory();
+        return this.getSharedFilesHistoryState(explicitLoginId);
+    }
+
+    broadcastSharedFilesHistory() {
+        if (this.sendEventToRenderer) {
+            this.sendEventToRenderer('whatsapp-shared-files-history-update', this.getSharedFilesHistoryState());
+        }
+    }
+
     // ── Live Paid Sync from Supabase & Dashboard ───────────────────────────────
 
     applyPaidJobUpdates(paidJobs = []) {
@@ -2453,6 +2770,12 @@ class WhatsAppBot {
         }
 
         if (changed) {
+            for (const item of paidJobs) {
+                const updatedJob = item?.id ? this.jobs.get(item.id) : null;
+                if (updatedJob) this._recordJobInSharedFilesHistory(updatedJob, { silent: true });
+            }
+            this.saveSharedFilesHistory();
+            this.broadcastSharedFilesHistory();
             this.saveJobs();
             this.broadcastJobs();
         }
@@ -2545,10 +2868,14 @@ class WhatsAppBot {
         const targetKey = this._getConnectHistoryKey();
         if (targetKey !== 'local') {
             this._migrateHistoryBucketIfNeeded('local', targetKey);
+            this._migrateSharedFilesBucketIfNeeded('local', targetKey);
             if (this.shopConfig.shopId && this.shopConfig.ownerId && this.shopConfig.shopId !== this.shopConfig.ownerId) {
                 this._migrateHistoryBucketIfNeeded(this.shopConfig.shopId, this.shopConfig.ownerId);
+                this._migrateSharedFilesBucketIfNeeded(this.shopConfig.shopId, this.shopConfig.ownerId);
             }
         }
+        this._syncCurrentJobsToSharedFilesHistory();
+        this.broadcastSharedFilesHistory();
 
         if (this.status === 'CONNECTED' && (this.ownPhone || this.user?.id)) {
             this._recordConnectHistory(
@@ -2856,6 +3183,7 @@ class WhatsAppBot {
                             senderJid: sender,
                             dpUrl: null,
                             fileName: fileName,
+                            originalFileNames: [originalFileName],
                             filePath: null,
                             status: 'DOWNLOADING',
                             isDownloading: true,
@@ -2881,6 +3209,7 @@ class WhatsAppBot {
                             || visibleJob.status === 'APPEND_CONFIRMATION'
                             || visibleJob.status === 'APPEND_WAITING';
                         if (!isFollowUpState) {
+                            visibleJob.originalFileNames = this._appendUniqueFileNames(visibleJob.originalFileNames, [originalFileName]);
                             visibleJob.filesCount = this._recalcJobFilesCount(visibleJob);
                         }
                         if (visibleJob.status === 'DOWNLOADING' && visibleJob.filesCount > 1) {
@@ -2892,6 +3221,7 @@ class WhatsAppBot {
                         visibleJob.updatedAt = Date.now();
                     }
                     this._updateBatchDownloadProgress(currentBatch, true);
+                    this._recordJobInSharedFilesHistory(visibleJob);
                     this.saveJobs();
                     this.broadcastJobs();
                 }
@@ -3063,6 +3393,7 @@ class WhatsAppBot {
                         delete activeJob.pendingAppendPath;
                         delete activeJob.pendingPagesCount;
                         delete activeJob.pendingFilesCount;
+                        delete activeJob.pendingOriginalFileNames;
                         activeJob.status = activeJob._preAppendStatus || 'PAID';
                         delete activeJob._preAppendStatus;
                         this.saveJobs();
@@ -3085,6 +3416,7 @@ class WhatsAppBot {
                     activeJob.status = 'CANCELLED';
                     activeJob.cancelledAt = Date.now();
                     activeJob.updatedAt = Date.now();
+                    this._recordJobInSharedFilesHistory(activeJob);
                     this.saveJobs();
                     this.broadcastJobs();
 
@@ -3512,6 +3844,7 @@ class WhatsAppBot {
                         
                         let additionalPages = 0;
                         let mergedCount = 0;
+                        const mergedNames = [];
                         for (const file of validFiles) {
                             try {
                                 const fileBytes = fs.readFileSync(file.tempFilePath);
@@ -3520,6 +3853,7 @@ class WhatsAppBot {
                                 copiedPages.forEach(p => targetPdf.addPage(p));
                                 additionalPages += srcDoc.getPageCount();
                                 mergedCount++;
+                                mergedNames.push(file.originalFileName);
                             } catch (e) {
                                 console.error('[WA] Failed to merge file into pending batch PDF:', e);
                                 skippedFiles.push(file.originalFileName);
@@ -3544,6 +3878,7 @@ class WhatsAppBot {
                         fs.writeFileSync(job.pendingAppendPath, finalBuffer);
                         job.pendingFilesCount = (job.pendingFilesCount || 0) + mergedCount;
                         job.pendingPagesCount = (job.pendingPagesCount || 0) + additionalPages;
+                        job.pendingOriginalFileNames = this._appendUniqueFileNames(job.pendingOriginalFileNames, mergedNames);
                         job.updatedAt = Date.now();
 
                         if (!job._preAppendStatus && (job.status === 'READY' || job.status === 'PAID' || job.status === 'COMPLETED' || job.status === 'PRINTED')) {
@@ -3583,6 +3918,7 @@ class WhatsAppBot {
                     }
                     
                     let mergedCount = 0;
+                    const mergedNames = [];
                     for (const file of validFiles) {
                         try {
                             const fileBytes = fs.readFileSync(file.tempFilePath);
@@ -3590,6 +3926,7 @@ class WhatsAppBot {
                             const copiedPages = await targetPdf.copyPages(srcDoc, srcDoc.getPageIndices());
                             copiedPages.forEach(p => targetPdf.addPage(p));
                             mergedCount++;
+                            mergedNames.push(file.originalFileName);
                         } catch (e) {
                             console.error('[WA] Failed to merge file into active batch PDF:', e);
                             skippedFiles.push(file.originalFileName);
@@ -3610,6 +3947,7 @@ class WhatsAppBot {
                     const prevMerged = hasExistingFile ? (job._mergedFilesCount ?? job.filesCount ?? 1) : 0;
                     job._mergedFilesCount = prevMerged + mergedCount;
                     job.filesCount = this._recalcJobFilesCount(job);
+                    job.originalFileNames = this._appendUniqueFileNames(job.originalFileNames, mergedNames);
                     job.fileName = `${job._mergedFilesCount}_Files_Merged.pdf`;
                     if (!job.filePath) {
                         job.filePath = require('path').join(this.tempDir, `${job.id}_${job.fileName}`);
@@ -3670,6 +4008,7 @@ class WhatsAppBot {
                         this.broadcastJobs();
                     }
                     console.log(`[WA] Appended ${mergedCount} files to job ${job.id} (merged=${job._mergedFilesCount}, total=${job.filesCount})`);
+                    this._recordJobInSharedFilesHistory(job);
                     batch.resolveDone?.(job.id);
                     return;
                 }
@@ -3681,6 +4020,7 @@ class WhatsAppBot {
             let filePath = require('path').join(this.tempDir, `${jobId}_${finalFileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`);
             let totalPages = 1;
             let mergedCount = 0;
+            const finalizedNames = [];
 
             if (validFiles.length === 1) {
                 // Move streamed single file directly and count pages with bounded memory for large PDFs
@@ -3688,6 +4028,7 @@ class WhatsAppBot {
                 try {
                     totalPages = await this._countPdfPagesFast(singlePath, validFiles[0].reportedPages || 0);
                     mergedCount = 1;
+                    finalizedNames.push(validFiles[0].originalFileName);
                 } catch (e) {
                     console.error('[WA] Failed to parse single PDF:', e);
                     cleanupTempFiles(validFiles);
@@ -3712,6 +4053,7 @@ class WhatsAppBot {
                         const copiedPages = await mergedPdf.copyPages(srcDoc, srcDoc.getPageIndices());
                         copiedPages.forEach(p => mergedPdf.addPage(p));
                         mergedCount++;
+                        finalizedNames.push(file.originalFileName);
                     } catch (e) {
                         console.error('[WA] Failed to merge a file into batch PDF:', e);
                         skippedFiles.push(file.originalFileName);
@@ -3763,6 +4105,7 @@ class WhatsAppBot {
                 job.phoneNumber = batch.phoneNumber;
             }
             job.fileName = finalFileName;
+            job.originalFileNames = this._appendUniqueFileNames(job.originalFileNames, finalizedNames);
             job.filePath = filePath;
             job.totalPages = totalPages;
             job._mergedFilesCount = mergedCount;
@@ -3782,6 +4125,7 @@ class WhatsAppBot {
             }
             
             this.jobs.set(jobId, job);
+            this._recordJobInSharedFilesHistory(job);
             this.saveJobs();
             this.broadcastJobs();
             batch.resolveDone?.(jobId);
@@ -3920,10 +4264,13 @@ class WhatsAppBot {
 
                         delete job.pendingPagesCount;
                         delete job.pendingFilesCount;
+                        job.originalFileNames = this._appendUniqueFileNames(job.originalFileNames, job.pendingOriginalFileNames);
+                        delete job.pendingOriginalFileNames;
                         delete job._preAppendStatus;
 
                         job.status = 'READY';
                         job.forcePaymentResend = Date.now();
+                        this._recordJobInSharedFilesHistory(job);
                         this.saveJobs();
                         this.broadcastJobs();
                         console.log(`[WA] Merged follow-up files into unpaid job ${job.id}, sending updated payment link`);
@@ -4240,6 +4587,7 @@ class WhatsAppBot {
         await this.sendMessageWithTyping(sender, { text: msg }, 800);
         job.paymentLinkSentAt = Date.now();
         job._trackUnpaidExpiry = true;
+        this._recordJobInSharedFilesHistory(job);
         this.saveJobs();
         this._scheduleUnpaidExpiry(job);
         console.log(`[WA-PAY] ✅ Payment link sent successfully! (Total duration: ${Date.now() - startTime}ms)`);

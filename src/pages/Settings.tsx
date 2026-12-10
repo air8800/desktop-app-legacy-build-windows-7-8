@@ -4,7 +4,7 @@ import { Settings as SettingsIcon, User, Building, CreditCard, Globe, QrCode, Pa
 import QRUploader from '../components/QRUploader';
 import QRGenerator from '../components/QRGenerator';
 import WebAppConnection from '../components/WebAppConnection';
-import { testConnection, syncShopInfoToDatabase, syncPaymentInfo, syncBusinessDetails, fetchShopSettingsFromDatabase } from '../utils/supabase';
+import { testConnection, syncShopInfoToDatabase, syncPaymentInfo, syncBusinessDetails, syncShopTiming, fetchShopSettingsFromDatabase } from '../utils/supabase';
 import { DEFAULT_SHOP_TIMING, type ShopTiming } from '../utils/defaultShopHours';
 import {
   generateGoogleMapsLinkFromAddress,
@@ -116,20 +116,32 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
     let mergedBusinessDetails = { ...businessDetails };
     let mergedShopTiming = { ...shopTiming };
 
-    const savedShopInfo = localStorage.getItem('shop-info');
+    const parseJson = <T,>(raw: string | null): Partial<T> | null => {
+      if (!raw) return null;
+      try {
+        return JSON.parse(raw) as Partial<T>;
+      } catch {
+        return null;
+      }
+    };
+
+    const savedShopInfo = parseJson<ShopInfo>(localStorage.getItem('shop-info'));
     if (savedShopInfo) {
-      mergedShopInfo = { ...mergedShopInfo, ...JSON.parse(savedShopInfo) };
+      mergedShopInfo = { ...mergedShopInfo, ...savedShopInfo };
     }
 
-    const savedBusinessDetails = localStorage.getItem('business-details');
+    const savedBusinessDetails = parseJson<BusinessDetails>(localStorage.getItem('business-details'));
     if (savedBusinessDetails) {
-      mergedBusinessDetails = { ...mergedBusinessDetails, ...JSON.parse(savedBusinessDetails) };
+      mergedBusinessDetails = { ...mergedBusinessDetails, ...savedBusinessDetails };
     }
 
-    const savedShopTiming = localStorage.getItem('shop-timing');
+    const savedShopTiming = parseJson<ShopTiming>(localStorage.getItem('shop-timing'));
     if (savedShopTiming) {
-      mergedShopTiming = { ...mergedShopTiming, ...JSON.parse(savedShopTiming) };
+      mergedShopTiming = { ...mergedShopTiming, ...savedShopTiming };
     }
+
+    const savedPaymentInfo = parseJson<PaymentInfo>(localStorage.getItem('payment-info'));
+    let mergedPaymentInfo = savedPaymentInfo ? { ...paymentInfo, ...savedPaymentInfo } : { ...paymentInfo };
 
     const shopId = localStorage.getItem('shop-id');
     if (shopId) {
@@ -138,6 +150,10 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
         mergedShopInfo = { ...mergedShopInfo, ...dbResult.shopInfo };
         mergedBusinessDetails = { ...mergedBusinessDetails, ...dbResult.businessDetails };
         mergedShopTiming = dbResult.shopTiming;
+        if (dbResult.paymentInfo) {
+          mergedPaymentInfo = { ...mergedPaymentInfo, ...dbResult.paymentInfo };
+          localStorage.setItem('payment-info', JSON.stringify(mergedPaymentInfo));
+        }
 
         localStorage.setItem('shop-info', JSON.stringify(mergedShopInfo));
         localStorage.setItem('business-details', JSON.stringify(mergedBusinessDetails));
@@ -148,11 +164,7 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
     setShopInfo(mergedShopInfo);
     setBusinessDetails(mergedBusinessDetails);
     setShopTiming(mergedShopTiming);
-
-    const savedPaymentInfo = localStorage.getItem('payment-info');
-    if (savedPaymentInfo) {
-      setPaymentInfo(JSON.parse(savedPaymentInfo));
-    }
+    setPaymentInfo(mergedPaymentInfo);
   };
 
   const testSupabaseConnection = async () => {
@@ -201,25 +213,21 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
     try {
       localStorage.setItem('shop-info', JSON.stringify(shopInfo));
       
-      // Sync to Supabase if connected
       const shopId = localStorage.getItem('shop-id');
-      if (shopId && connectionStatus.isConnected) {
+      if (shopId) {
         const result = await syncShopInfoToDatabase(shopId, shopInfo, currentUser?.id);
         if (result.success) {
-          console.log('✅ Shop info synced to database');
+          setConnectionStatus(prev => ({ ...prev, isConnected: true, error: null }));
+        } else {
+          notify('warning', 'Shop info saved locally, but cloud sync failed.');
+          return;
         }
       }
       
-      // Show success notification
-      const event = new CustomEvent('show-notification', {
-        detail: {
-          type: 'success',
-          message: 'Shop information saved successfully!'
-        }
-      });
-      window.dispatchEvent(event);
+      notify('success', 'Shop information saved successfully!');
     } catch (error) {
       console.error('Error saving shop info:', error);
+      notify('error', 'Failed to save shop information.');
     } finally {
       setIsSaving(false);
     }
@@ -230,25 +238,21 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
     try {
       localStorage.setItem('payment-info', JSON.stringify(paymentInfo));
       
-      // Sync to Supabase if connected
       const shopId = localStorage.getItem('shop-id');
-      if (shopId && connectionStatus.isConnected) {
+      if (shopId) {
         const result = await syncPaymentInfo(shopId, paymentInfo);
         if (result.success) {
-          console.log('✅ Payment info synced to database');
+          setConnectionStatus(prev => ({ ...prev, isConnected: true, error: null }));
+        } else {
+          notify('warning', 'Payment info saved locally, but cloud sync failed.');
+          return;
         }
       }
       
-      // Show success notification
-      const event = new CustomEvent('show-notification', {
-        detail: {
-          type: 'success',
-          message: 'Payment information saved successfully!'
-        }
-      });
-      window.dispatchEvent(event);
+      notify('success', 'Payment information saved successfully!');
     } catch (error) {
       console.error('Error saving payment info:', error);
+      notify('error', 'Failed to save payment information.');
     } finally {
       setIsSaving(false);
     }
@@ -259,25 +263,21 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
     try {
       localStorage.setItem('business-details', JSON.stringify(businessDetails));
       
-      // Sync to Supabase if connected
       const shopId = localStorage.getItem('shop-id');
-      if (shopId && connectionStatus.isConnected) {
+      if (shopId) {
         const result = await syncBusinessDetails(shopId, businessDetails);
         if (result.success) {
-          console.log('✅ Business details synced to database');
+          setConnectionStatus(prev => ({ ...prev, isConnected: true, error: null }));
+        } else {
+          notify('warning', 'Business details saved locally, but cloud sync failed.');
+          return;
         }
       }
       
-      // Show success notification
-      const event = new CustomEvent('show-notification', {
-        detail: {
-          type: 'success',
-          message: 'Business details saved successfully!'
-        }
-      });
-      window.dispatchEvent(event);
+      notify('success', 'Business details saved successfully!');
     } catch (error) {
       console.error('Error saving business details:', error);
+      notify('error', 'Failed to save business details.');
     } finally {
       setIsSaving(false);
     }
@@ -295,32 +295,32 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
 
   const expandUrl = getExpandUrlFn();
 
+  const notify = (type: 'success' | 'error' | 'warning' | 'info', message: string) => {
+    window.dispatchEvent(new CustomEvent('show-notification', { detail: { type, message } }));
+  };
+
   const generateGoogleMapsLink = () => {
     if (!shopInfo.address) {
-      alert('Please enter an address first');
+      notify('warning', 'Please enter an address first.');
       return;
     }
     const mapsLink = generateGoogleMapsLinkFromAddress(shopInfo.address);
     setShopInfo(prev => ({ ...prev, googleMapsLink: mapsLink }));
-    window.dispatchEvent(new CustomEvent('show-notification', {
-      detail: { type: 'success', message: 'Google Maps link generated from address!' },
-    }));
+    notify('success', 'Google Maps link generated from address!');
   };
 
   const extractAddressFromMapsLink = async () => {
     if (!shopInfo.googleMapsLink) {
-      alert('Please enter a Google Maps link first');
+      notify('warning', 'Please enter a Google Maps link first.');
       return;
     }
     setIsExtractingAddress(true);
     try {
       const address = await extractAddressFromLink(shopInfo.googleMapsLink, expandUrl);
       setShopInfo(prev => ({ ...prev, address }));
-      window.dispatchEvent(new CustomEvent('show-notification', {
-        detail: { type: 'success', message: 'Address extracted successfully!' },
-      }));
+      notify('success', 'Address extracted successfully!');
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Invalid Google Maps link format');
+      notify('error', error instanceof Error ? error.message : 'Invalid Google Maps link format');
     } finally {
       setIsExtractingAddress(false);
     }
@@ -328,18 +328,16 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
 
   const extractCoordinatesFromMapsLink = async () => {
     if (!shopInfo.googleMapsLink) {
-      alert('Please enter a Google Maps link first');
+      notify('warning', 'Please enter a Google Maps link first.');
       return;
     }
     setIsExtractingCoords(true);
     try {
       const coords = await extractCoordsFromLink(shopInfo.googleMapsLink, expandUrl);
       setShopInfo(prev => ({ ...prev, latitude: coords.latitude, longitude: coords.longitude }));
-      window.dispatchEvent(new CustomEvent('show-notification', {
-        detail: { type: 'success', message: 'Coordinates extracted successfully!' },
-      }));
+      notify('success', 'Coordinates extracted successfully!');
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Invalid link format');
+      notify('error', error instanceof Error ? error.message : 'Invalid link format');
     } finally {
       setIsExtractingCoords(false);
     }
@@ -356,11 +354,9 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
         address: patch.address || prev.address,
         googleMapsLink: patch.googleMapsLink || prev.googleMapsLink,
       }));
-      window.dispatchEvent(new CustomEvent('show-notification', {
-        detail: { type: 'success', message: 'Location detected successfully!' },
-      }));
+      notify('success', 'Location detected successfully!');
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Failed to detect location.');
+      notify('error', error instanceof Error ? error.message : 'Failed to detect location.');
     } finally {
       setIsDetectingLocation(false);
     }
@@ -371,16 +367,21 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
     try {
       localStorage.setItem('shop-timing', JSON.stringify(shopTiming));
 
-      // Show success notification
-      const event = new CustomEvent('show-notification', {
-        detail: {
-          type: 'success',
-          message: 'Shop timing saved successfully!'
+      const shopId = localStorage.getItem('shop-id');
+      if (shopId) {
+        const result = await syncShopTiming(shopId, shopTiming);
+        if (result.success) {
+          setConnectionStatus(prev => ({ ...prev, isConnected: true, error: null }));
+        } else {
+          notify('warning', 'Saved locally, but cloud sync for shop timing failed.');
+          return;
         }
-      });
-      window.dispatchEvent(event);
+      }
+
+      notify('success', 'Shop timing saved successfully!');
     } catch (error) {
       console.error('Error saving shop timing:', error);
+      notify('error', 'Failed to save shop timing.');
     } finally {
       setIsSaving(false);
     }
@@ -807,7 +808,7 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
                     </div>
                   </div>
                   {shopInfo.latitude && shopInfo.longitude && (
-                    <p className="form-help mt-2 text-green-700">
+                    <p className="form-help mt-2 text-green-700 dark:text-green-400">
                       Location is saved to your PrintGet shop — no need to re-enter unless you move.
                     </p>
                   )}

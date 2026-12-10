@@ -136,6 +136,10 @@ contextBridge.exposeInMainWorld(
     whatsappDeleteConnectHistory: (entryId, loginId) => ipcRenderer.invoke("whatsapp-delete-connect-history", entryId, loginId),
     whatsappClearConnectHistory: (loginId) => ipcRenderer.invoke("whatsapp-clear-connect-history", loginId),
     whatsappMergeConnectHistory: (remoteState, loginId) => ipcRenderer.invoke("whatsapp-merge-connect-history", remoteState, loginId),
+    whatsappGetSharedFilesHistory: (loginId) => ipcRenderer.invoke("whatsapp-get-shared-files-history", loginId),
+    whatsappDeleteSharedFileHistory: (entryId, loginId) => ipcRenderer.invoke("whatsapp-delete-shared-file-history", entryId, loginId),
+    whatsappClearPrintedSharedHistory: (loginId) => ipcRenderer.invoke("whatsapp-clear-printed-shared-history", loginId),
+    whatsappMergeSharedFilesHistory: (remoteState, loginId) => ipcRenderer.invoke("whatsapp-merge-shared-files-history", remoteState, loginId),
     getJobCount: () => ipcRenderer.invoke('get-job-count'),
     getWaJobs: () => ipcRenderer.invoke('get-wa-jobs'),
     getPdfPageCount: (filePath) => ipcRenderer.invoke('get-pdf-page-count', filePath),
@@ -161,6 +165,11 @@ contextBridge.exposeInMainWorld(
       const handler = (_event, state) => callback(state);
       ipcRenderer.on("whatsapp-connect-history-update", handler);
       return () => ipcRenderer.removeListener("whatsapp-connect-history-update", handler);
+    },
+    onWhatsappSharedFilesHistory: (callback) => {
+      const handler = (_event, state) => callback(state);
+      ipcRenderer.on("whatsapp-shared-files-history-update", handler);
+      return () => ipcRenderer.removeListener("whatsapp-shared-files-history-update", handler);
     },
     whatsappSetShopConfig: (config) => ipcRenderer.invoke("whatsapp-set-shop-config", config),
 

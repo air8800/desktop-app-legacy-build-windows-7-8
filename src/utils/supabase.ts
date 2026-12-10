@@ -222,6 +222,7 @@ export async function fetchShopSettingsFromDatabase(shopId: string) {
     shopInfo: shopRowToLocalInfo(data),
     businessDetails: businessDetailsFromDb(data.business_details),
     shopTiming: shopTimingFromDb(data.operating_hours),
+    paymentInfo: data.payment_info && typeof data.payment_info === 'object' ? data.payment_info : null,
   }
 }
 
@@ -601,6 +602,27 @@ export const syncBusinessDetails = async (shopId: string, businessDetails: any) 
   }
 }
 
+export const syncShopTiming = async (shopId: string, shopTiming: ShopTiming) => {
+  try {
+    const { data, error } = await supabase
+      .from('shops')
+      .update({
+        operating_hours: shopTiming,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', shopId)
+      .select()
+      .single()
+
+    if (error) {
+      return { success: false, error: error.message }
+    }
+    return { success: true, data }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }
+  }
+}
+
 export interface WhatsAppConnectHistoryState {
   loginId?: string
   entries: any[]
@@ -656,6 +678,75 @@ export const syncWhatsappConnectHistoryToDb = async (shopId: string, state: What
             loginId: state.loginId || '',
             entries: state.entries || [],
             deletedPhones: state.deletedPhones || {},
+            updatedAt: Date.now(),
+          },
+        },
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', shopId)
+
+    if (error) return { success: false, error: error.message }
+    return { success: true }
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'Unknown error' }
+  }
+}
+
+export interface WhatsAppSharedFilesHistoryState {
+  loginId?: string
+  entries: any[]
+  deletedIds: Record<string, number>
+}
+
+export const fetchWhatsappSharedFilesHistoryFromDb = async (shopId: string): Promise<{ success: boolean; state?: WhatsAppSharedFilesHistoryState; error?: string }> => {
+  try {
+    if (!shopId) return { success: false, error: 'Missing shopId' }
+    const { data, error } = await supabase
+      .from('shops')
+      .select('business_details')
+      .eq('id', shopId)
+      .maybeSingle()
+
+    if (error) return { success: false, error: error.message }
+    const raw = data?.business_details?.whatsappSharedFilesHistory
+    if (!raw || typeof raw !== 'object') {
+      return { success: true, state: { entries: [], deletedIds: {} } }
+    }
+    return {
+      success: true,
+      state: {
+        loginId: raw.loginId,
+        entries: Array.isArray(raw.entries) ? raw.entries : [],
+        deletedIds: raw.deletedIds && typeof raw.deletedIds === 'object' ? raw.deletedIds : {},
+      }
+    }
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'Unknown error' }
+  }
+}
+
+export const syncWhatsappSharedFilesHistoryToDb = async (shopId: string, state: WhatsAppSharedFilesHistoryState) => {
+  try {
+    if (!shopId) return { success: false, error: 'Missing shopId' }
+    const { data: existingShop } = await supabase
+      .from('shops')
+      .select('business_details')
+      .eq('id', shopId)
+      .maybeSingle()
+
+    const existingDetails = existingShop?.business_details && typeof existingShop.business_details === 'object'
+      ? existingShop.business_details
+      : {}
+
+    const { error } = await supabase
+      .from('shops')
+      .update({
+        business_details: {
+          ...existingDetails,
+          whatsappSharedFilesHistory: {
+            loginId: state.loginId || '',
+            entries: (state.entries || []).slice(0, 300),
+            deletedIds: state.deletedIds || {},
             updatedAt: Date.now(),
           },
         },

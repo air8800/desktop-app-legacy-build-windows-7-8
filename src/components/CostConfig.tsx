@@ -54,7 +54,10 @@ const CostConfig: React.FC<CostConfigProps> = ({
     try {
       const shopId = localStorage.getItem('shop-id');
       const storedSession = await getStoredSession();
-      const legacyUser = JSON.parse(localStorage.getItem('user-session') || '{}');
+      let legacyUser: any = {};
+      try {
+        legacyUser = JSON.parse(localStorage.getItem('user-session') || '{}');
+      } catch {}
       const userId = storedSession?.user?.id || legacyUser.id;
       
       if (shopId && userId) {
@@ -209,12 +212,6 @@ const CostConfig: React.FC<CostConfigProps> = ({
     
     setValidationErrors([]);
 
-    const config = getConfigForSelection();
-    if (!config) {
-      await handleAddOrUpdateConfig();
-      return;
-    }
-
     const tierWithId: CostTier = {
       id: Date.now().toString(),
       minQuantity: newTier.minQuantity,
@@ -223,22 +220,34 @@ const CostConfig: React.FC<CostConfigProps> = ({
       name: newTier.name
     };
 
-    const updatedConfigs = costConfigs.map(c => {
-      if (c.paperSize === selectedSize && 
-          c.colorMode === selectedColorMode && 
-          c.printType === selectedPrintType) {
-        return {
-          ...c,
-          tiers: [...c.tiers, tierWithId].sort((a, b) => a.minQuantity - b.minQuantity)
-        };
-      }
-      return c;
-    });
+    const config = getConfigForSelection();
+    const updatedConfigs: CostConfigItem[] = config
+      ? costConfigs.map(c => {
+          if (c.paperSize === selectedSize &&
+              c.colorMode === selectedColorMode &&
+              c.printType === selectedPrintType) {
+            return {
+              ...c,
+              tiers: [...c.tiers, tierWithId].sort((a, b) => a.minQuantity - b.minQuantity)
+            };
+          }
+          return c;
+        })
+      : [
+          ...costConfigs,
+          {
+            paperSize: selectedSize,
+            colorMode: selectedColorMode,
+            printType: selectedPrintType,
+            basePricePerPage,
+            tiers: [tierWithId]
+          }
+        ];
 
     onCostConfigUpdate(updatedConfigs);
     setNewTier({ minQuantity: 1, maxQuantity: 10, pricePerPage: 1.0, name: '' });
     
-    // 🔥 ENHANCED: Immediate sync
+    // Immediate sync
     await syncConfigsToDatabase(updatedConfigs);
   };
 
@@ -331,6 +340,12 @@ const CostConfig: React.FC<CostConfigProps> = ({
       const shopId = localStorage.getItem('shop-id');
       if (!shopId) {
         console.warn('No shop ID found for sync');
+        window.dispatchEvent(new CustomEvent('show-notification', {
+          detail: {
+            type: 'warning',
+            message: 'Shop profile not loaded yet. Try syncing again shortly.'
+          }
+        }));
         return;
       }
       
@@ -339,20 +354,29 @@ const CostConfig: React.FC<CostConfigProps> = ({
       
       if (result.success) {
         console.log('✅ All cost configs synced successfully!');
-        
-        // Show success notification
-        const event = new CustomEvent('show-notification', {
+        window.dispatchEvent(new CustomEvent('show-notification', {
           detail: {
             type: 'success',
             message: `All cost configurations synced! ${costConfigs.length} configs updated.`
           }
-        });
-        window.dispatchEvent(event);
+        }));
       } else {
         console.warn('⚠️ Failed to sync cost configs:', result.error);
+        window.dispatchEvent(new CustomEvent('show-notification', {
+          detail: {
+            type: 'error',
+            message: `Failed to sync pricing: ${result.error || 'Please try again.'}`
+          }
+        }));
       }
     } catch (error) {
       console.error('❌ Error syncing cost configs:', error);
+      window.dispatchEvent(new CustomEvent('show-notification', {
+        detail: {
+          type: 'error',
+          message: 'Error syncing pricing configurations.'
+        }
+      }));
     } finally {
       setIsSyncing(false);
     }
@@ -513,7 +537,7 @@ const CostConfig: React.FC<CostConfigProps> = ({
                 {currentConfig.tiers.map((tier) => (
                   <div key={tier.id} className="card p-4 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200 dark:border-blue-800 hover:shadow-lg transition-all duration-300">
                     {editingTier === tier.id ? (
-                      <div className="space-y-3\" onClick={(e) => e.stopPropagation()}>
+                      <div className="space-y-3" onClick={(e) => e.stopPropagation()}>
                         <div className="form-group">
                           <label className="form-label">Tier Name</label>
                           <input
@@ -775,12 +799,14 @@ const CostConfig: React.FC<CostConfigProps> = ({
                 onClick={() => handleSetConfigForSize(config.paperSize, config.colorMode, config.printType)}
               >
                 <div className="flex justify-between items-start mb-3">
-                  <div className="flex items-center">
-                    <div className="w-10 h-10 bg-gradient-to-r from-blue-500 to-indigo-500 rounded-lg flex items-center justify-center shadow-soft mr-3">
-                      <span className="text-white font-bold text-xs">{config.paperSize}</span>
+                  <div className="flex items-center min-w-0 flex-1">
+                    <div className="w-10 h-10 bg-gradient-to-r from-blue-500 to-indigo-500 rounded-lg flex items-center justify-center shadow-soft mr-3 shrink-0" title={config.paperSize}>
+                      <span className="text-white font-bold text-xs">
+                        {config.paperSize.length > 4 ? config.paperSize.slice(0, 4) : config.paperSize}
+                      </span>
                     </div>
-                    <div>
-                      <h4 className="font-bold text-gray-900 dark:text-white">{config.paperSize}</h4>
+                    <div className="min-w-0">
+                      <h4 className="font-bold text-gray-900 dark:text-white truncate" title={config.paperSize}>{config.paperSize}</h4>
                       <p className="text-xs text-gray-600 dark:text-gray-400">{config.colorMode} • {config.printType}</p>
                     </div>
                   </div>

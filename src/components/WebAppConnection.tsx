@@ -30,15 +30,18 @@ const WebAppConnection: React.FC = () => {
   const [shopId, setShopId] = useState('');
 
   useEffect(() => {
-    // Load saved configuration
+    // Load saved configuration safely
     const savedConfig = localStorage.getItem('webapp-config');
     if (savedConfig) {
-      setConfig(JSON.parse(savedConfig));
+      try {
+        setConfig(JSON.parse(savedConfig));
+      } catch {}
     }
 
     const savedShopId = localStorage.getItem('shop-id');
     if (savedShopId) {
       setShopId(savedShopId);
+      setWebAppUrl(`https://printget.in/shop/${savedShopId}`);
     }
 
     // Check existing connection
@@ -93,10 +96,17 @@ const WebAppConnection: React.FC = () => {
   };
 
   const testConnection = async (syncManager: WebAppSyncManager) => {
-    // Test the connection by trying to sync current shop data
-    const shopInfo = JSON.parse(localStorage.getItem('shop-info') || '{}');
-    const costConfigs = JSON.parse(localStorage.getItem('cost-configs') || '[]');
-    const printerConfigs = JSON.parse(localStorage.getItem('printer-configs') || '[]');
+    const parseJson = <T,>(raw: string | null, fallback: T): T => {
+      if (!raw) return fallback;
+      try {
+        return JSON.parse(raw) as T;
+      } catch {
+        return fallback;
+      }
+    };
+    const shopInfo = parseJson<any>(localStorage.getItem('shop-info'), {});
+    const costConfigs = parseJson<any[]>(localStorage.getItem('cost-configs'), []);
+    const printerConfigs = parseJson<any[]>(localStorage.getItem('printer-configs'), []);
 
     if (shopId && shopInfo.name) {
       await syncManager.syncShopConfig({

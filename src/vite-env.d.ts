@@ -33,6 +33,10 @@ interface Window {
     // 🔥 ENHANCED: Test printer function with paper size
     testPrint: (printerName: string, paperSize?: string) =>
       Promise<{ success: boolean, command?: string, paperSize?: string, error?: string }>;
+    createTestImage?: (paperSize?: string) =>
+      Promise<{ success: boolean; path?: string; imagePath?: string; error?: string }>;
+    createTestPdf?: (paperSize?: string) =>
+      Promise<{ success: boolean; path?: string; pdfPath?: string; error?: string }>;
 
     openFileForPrinting: (fileUrl: string, filename: string) =>
       Promise<{ success: boolean, message?: string, filePath?: string, error?: string }>;
@@ -175,6 +179,36 @@ interface Window {
       deletedPhones?: Record<string, number>;
       error?: string;
     }>;
+    whatsappGetSharedFilesHistory: (loginId?: string) => Promise<{
+      success: boolean;
+      loginId?: string;
+      entries?: any[];
+      deletedIds?: Record<string, number>;
+      error?: string;
+    }>;
+    whatsappDeleteSharedFileHistory: (entryId: string, loginId?: string) => Promise<{
+      success: boolean;
+      blockedUnprinted?: boolean;
+      loginId?: string;
+      entries?: any[];
+      deletedIds?: Record<string, number>;
+      error?: string;
+    }>;
+    whatsappClearPrintedSharedHistory: (loginId?: string) => Promise<{
+      success: boolean;
+      removedCount?: number;
+      loginId?: string;
+      entries?: any[];
+      deletedIds?: Record<string, number>;
+      error?: string;
+    }>;
+    whatsappMergeSharedFilesHistory: (remoteState: any, loginId?: string) => Promise<{
+      success: boolean;
+      loginId?: string;
+      entries?: any[];
+      deletedIds?: Record<string, number>;
+      error?: string;
+    }>;
     
     onWhatsappQR: (callback: (qr: string) => void) => () => void;
     onWhatsappStatus: (callback: (status: any) => void) => () => void;
@@ -183,6 +217,11 @@ interface Window {
       loginId?: string;
       entries?: any[];
       deletedPhones?: Record<string, number>;
+    }) => void) => () => void;
+    onWhatsappSharedFilesHistory: (callback: (state: {
+      loginId?: string;
+      entries?: any[];
+      deletedIds?: Record<string, number>;
     }) => void) => () => void;
   };
 }

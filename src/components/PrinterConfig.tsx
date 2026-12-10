@@ -95,11 +95,12 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
           if (result.success && result.paperSizes) {
             setAvailablePaperSizes(result.paperSizes);
             
-            // Add any system paper sizes that aren't in our defaults or custom sizes
+            // Merge any system paper sizes safely without overwriting existing saved customSizes
+            const existingKeys = new Set(customSizes.map(s => typeof s === 'string' ? s : (s.key || s.name)));
             const systemSizes = result.paperSizes.map(size => size.key);
             const newCustomSizes = systemSizes.filter(size => 
               !DEFAULT_PAPER_SIZES.includes(size as PaperSize) && 
-              !customSizeKeys.includes(size)
+              !existingKeys.has(size)
             ).map(size => ({
               key: size,
               name: size,
@@ -409,7 +410,10 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
 
     if (configIndex >= 0) {
       if (!newConfigs[configIndex].printers.includes(selectedPrinter)) {
-        newConfigs[configIndex].printers.push(selectedPrinter);
+        newConfigs[configIndex] = {
+          ...newConfigs[configIndex],
+          printers: [...newConfigs[configIndex].printers, selectedPrinter]
+        };
       }
     } else {
       newConfigs.push({
@@ -566,7 +570,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                 >
                   {allPaperSizes.map(size => (
                     <option key={size} value={size}>
-                      {size} {availablePaperSizes.find(s => s.key === size)?.description ? `(${getPaperSizeDescription(size)})` : ''}
+                      {getFriendlyPaperSizeName(size)} {availablePaperSizes.find(s => s.key === size)?.description ? `(${getPaperSizeDescription(size)})` : ''}
                     </option>
                   ))}
                 </select>
@@ -681,7 +685,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                 <input
                   type="number"
                   value={customSizeWidth}
-                  onChange={(e) => setCustomSizeWidth(Number(e.target.value))}
+                  onChange={(e) => setCustomSizeWidth(e.target.value === '' ? '' : Number(e.target.value))}
                   placeholder="e.g., 162"
                   className="input cursor-text border-blue-300 dark:border-blue-600 focus:ring-blue-500"
                 />
@@ -692,7 +696,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                   <input
                     type="number"
                     value={customSizeHeight}
-                    onChange={(e) => setCustomSizeHeight(Number(e.target.value))}
+                    onChange={(e) => setCustomSizeHeight(e.target.value === '' ? '' : Number(e.target.value))}
                     placeholder="e.g., 229"
                     className="input cursor-text flex-1 border-blue-300 dark:border-blue-600 focus:ring-blue-500"
                   />
@@ -749,7 +753,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                     const topSizes = PRIORITY_SIZES.filter(s => p.supportedPaperSizes!.includes(s));
                     setSelectedSize((topSizes.length > 0 ? topSizes[0] : p.supportedPaperSizes[0]) as PaperSize);
                   } else {
-                    setSelectedSize('ISOA4' as PaperSize);
+                    setSelectedSize('A4' as PaperSize);
                   }
                 }}
                 className="input cursor-pointer"
@@ -960,7 +964,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                   </div>
                   <div className="min-w-0 flex-1">
                     <h3 className="font-bold text-gray-900 dark:text-white text-sm truncate" title={size}>
-                      {size} {availablePaperSizes.find(s => s.key === size)?.description ? `(${getPaperSizeDescription(size)})` : ''}
+                      {getFriendlyPaperSizeName(size)} {availablePaperSizes.find(s => s.key === size)?.description ? `(${getPaperSizeDescription(size)})` : ''}
                     </h3>
                     <p className="text-xs text-gray-600 dark:text-gray-400">
                       {sizeConfig.printers.length} printer{sizeConfig.printers.length !== 1 ? 's' : ''}

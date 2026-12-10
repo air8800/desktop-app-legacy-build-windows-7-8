@@ -5,6 +5,7 @@ import {
   renderSinglePageOnPaper,
   applyGrayscaleFilter,
   applyScanCleanToPdfBytes,
+  detectPdfDarkScanStrength,
   calculateNupOptimalScale,
   calculatePaperOptimalScale,
   drawSettingsIndicators,
@@ -123,6 +124,12 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const [contentOffsetY, setContentOffsetY] = useState<PageSetting<number>>({ global: 0, overrides: {} });
   const [contentCrop, setContentCrop] = useState<PageSetting<CropRect | null>>({ global: null, overrides: {} });
   const [scanClean, setScanClean] = useState<PageSetting<number>>({ global: 0, overrides: {} });
+  const [autoScanClean, setAutoScanClean] = useState<boolean>(() => {
+    return localStorage.getItem('printget-auto-scan-clean') !== 'false';
+  });
+  const [autoScanStatus, setAutoScanStatus] = useState<'idle' | 'detecting' | 'applied' | 'clean' | 'manual'>('idle');
+  const manualScanCleanTouchedRef = useRef<boolean>(false);
+  const autoCleanSeqRef = useRef<number>(0);
   const [editMode, setEditMode] = useState<'all' | 'current'>('all');
   const [isCropMode, setIsCropMode] = useState<boolean>(false);
   const [initialCropBeforeEdit, setInitialCropBeforeEdit] = useState<CropRect | null>(null);
@@ -179,33 +186,42 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const excludedPagesArray = Array.from(excludedPages);
   const totalSheets = totalPages > 0 ? calculateTotalSheets(totalPages, nupPages, excludedPagesArray) : 0;
   const currentPage = nupPages > 1 ? getSheetStartPage(currentSheet, nupPages, totalPages, excludedPagesArray) : currentSheet;
+  const editTargetPage = nupPages === 1 ? currentSheet : currentPage;
 
   const thumbsCacheRef = useRef<Map<number, string>>(new Map());
-  const lastThumbSettingsKeyRef = useRef<string>('');
+  const thumbPageKeysRef = useRef<Map<number, string>>(new Map());
 
   // Generate page thumbnails — uses the same renderSinglePageOnPaper pipeline
-  // as the main preview so orientation, rotation, scale, and paper fit all match.
+  // as the main preview so orientation, rotation, scale, crop, dark clean, and paper fit all match.
   useEffect(() => {
     if (totalPages === 0 || isLoading || error || isProcessing) return;
 
-    const settingsKey = [
-      totalPages,
+    const getPageThumbKey = (p: number) => JSON.stringify([
       fileUrl,
       paperSize,
-      contentScale,
-      contentRotation,
-      contentOffsetX,
-      contentOffsetY,
-      contentCrop,
-      scanClean,
+      marginSetting,
       colorMode,
-      marginSetting
-    ].join('|');
+      contentScale.overrides[p] ?? contentScale.global,
+      contentRotation.overrides[p] ?? contentRotation.global,
+      contentOffsetX.overrides[p] ?? contentOffsetX.global,
+      contentOffsetY.overrides[p] ?? contentOffsetY.global,
+      contentCrop.overrides[p] ?? contentCrop.global,
+      scanClean.overrides[p] ?? scanClean.global
+    ]);
 
-    if (settingsKey !== lastThumbSettingsKeyRef.current) {
-      thumbsCacheRef.current = new Map();
-      lastThumbSettingsKeyRef.current = settingsKey;
-      setThumbnails(new Map());
+    let invalidatedAny = false;
+    for (let p = 1; p <= totalPages; p++) {
+      const nextKey = getPageThumbKey(p);
+      if (thumbPageKeysRef.current.get(p) !== nextKey) {
+        if (thumbsCacheRef.current.has(p)) {
+          thumbsCacheRef.current.delete(p);
+          invalidatedAny = true;
+        }
+        thumbPageKeysRef.current.set(p, nextKey);
+      }
+    }
+    if (invalidatedAny) {
+      setThumbnails(new Map(thumbsCacheRef.current));
     }
 
     const pagesToRender: number[] = [];
@@ -257,7 +273,8 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             scanClean,
             colorMode !== 'BW'
           );
-          const dataUrl = offscreen.toDataURL('image/jpeg', 0.65);
+          if (cancelled) break;
+          const dataUrl = offscreen.toDataURL('image/jpeg', 0.68);
           thumbsCacheRef.current.set(p, dataUrl);
           // Stream thumbnails progressively and yield on large batches
           if ((idx + 1) % 3 === 0 || idx === pagesToRender.length - 1) {
@@ -277,9 +294,15 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       }
     };
 
-    generateThumbnails();
+    const debounceMs = thumbsCacheRef.current.size > 0 ? 110 : 0;
+    const timer = setTimeout(() => {
+      if (!cancelled) generateThumbnails();
+    }, debounceMs);
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [totalPages, currentPage, isLoading, error, fileUrl, isProcessing, paperSize, contentScale, contentRotation, contentOffsetX, contentOffsetY, contentCrop, scanClean, colorMode, marginSetting]);
 
   // Scroll the active thumbnail into view when page changes
@@ -303,10 +326,14 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
     loadPrinters(); // Always load printers
 
     // Reset thumbnails when a new file is loaded
+    thumbsCacheRef.current = new Map();
+    thumbPageKeysRef.current = new Map();
     setThumbnails(new Map());
     setThumbnailsGenerating(false);
     setExcludedPages(new Set());
     setScanClean({ global: 0, overrides: {} });
+    manualScanCleanTouchedRef.current = false;
+    setAutoScanStatus('idle');
 
     // Decouple PDF loading from mount to ensure instant modal appearance
     if (!isProcessing) {
@@ -796,6 +823,24 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       setTotalPages(pageCount);
       setCurrentSheet(1);
       setIsLoading(false);
+
+      if (autoScanClean && !manualScanCleanTouchedRef.current) {
+        const mySeq = ++autoCleanSeqRef.current;
+        setAutoScanStatus('detecting');
+        detectPdfDarkScanStrength(fileUrl, pageCount)
+          .then((strength) => {
+            if (mySeq !== autoCleanSeqRef.current || manualScanCleanTouchedRef.current) return;
+            if (strength > 0) {
+              setScanClean({ global: strength, overrides: {} });
+              setAutoScanStatus('applied');
+            } else {
+              setAutoScanStatus('clean');
+            }
+          })
+          .catch(() => {
+            if (mySeq === autoCleanSeqRef.current) setAutoScanStatus('idle');
+          });
+      }
 
       const loadEndTime = performance.now();
       console.log('⏱️ [PDF TIMING] loadPdf() completed at +', (loadEndTime - loadStartTime).toFixed(2), 'ms');
@@ -1511,6 +1556,8 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     setContentOffsetY({ global: 0, overrides: {} });
                     setContentCrop({ global: null, overrides: {} });
                     setScanClean({ global: 0, overrides: {} });
+                    manualScanCleanTouchedRef.current = true;
+                    setAutoScanStatus('manual');
                   }}
                   className="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 font-medium transition-colors"
                 >
@@ -1549,7 +1596,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                 <div className="flex justify-between items-center mb-2">
                   <span className="text-sm text-gray-600 dark:text-gray-400">Content Scale:</span>
                   <span className="text-sm font-medium text-blue-600 dark:text-blue-400">
-                    {Math.round((contentScale.overrides[currentSheet] ?? contentScale.global) * 100)}%
+                    {Math.round((contentScale.overrides[editTargetPage] ?? contentScale.global) * 100)}%
                   </span>
                 </div>
                 <input
@@ -1557,8 +1604,8 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                   min="0.5"
                   max="2.0"
                   step="0.05"
-                  value={contentScale.overrides[currentSheet] ?? contentScale.global}
-                  onChange={(e) => updateSetting(setContentScale, parseFloat(e.target.value), currentSheet)}
+                  value={contentScale.overrides[editTargetPage] ?? contentScale.global}
+                  onChange={(e) => updateSetting(setContentScale, parseFloat(e.target.value), editTargetPage)}
                   className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                 />
               </div>
@@ -1570,11 +1617,46 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                     Clean Dark Scan:
                   </span>
-                  <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                    {(scanClean.overrides[currentSheet] ?? scanClean.global) === 0
-                      ? 'Off'
-                      : `${scanClean.overrides[currentSheet] ?? scanClean.global}%`}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none" title="Automatically detect dark camera shadows and clean them">
+                      <span className="text-[11px] font-medium text-gray-600 dark:text-gray-300">Auto</span>
+                      <input
+                        type="checkbox"
+                        checked={autoScanClean}
+                        onChange={(e) => {
+                          const enabled = e.target.checked;
+                          setAutoScanClean(enabled);
+                          localStorage.setItem('printget-auto-scan-clean', enabled ? 'true' : 'false');
+                          if (!enabled) {
+                            autoCleanSeqRef.current++;
+                            manualScanCleanTouchedRef.current = false;
+                            setScanClean({ global: 0, overrides: {} });
+                            setAutoScanStatus('idle');
+                          } else if (totalPages > 0) {
+                            manualScanCleanTouchedRef.current = false;
+                            const mySeq = ++autoCleanSeqRef.current;
+                            setAutoScanStatus('detecting');
+                            detectPdfDarkScanStrength(fileUrl, totalPages)
+                              .then((strength) => {
+                                if (mySeq !== autoCleanSeqRef.current) return;
+                                setScanClean({ global: strength, overrides: {} });
+                                setAutoScanStatus(strength > 0 ? 'applied' : 'clean');
+                              })
+                              .catch(() => {
+                                if (mySeq === autoCleanSeqRef.current) setAutoScanStatus('idle');
+                              });
+                          }
+                        }}
+                        className="sr-only peer"
+                      />
+                      <span className="relative w-8 h-4 bg-gray-300 dark:bg-gray-600 rounded-full peer peer-checked:bg-blue-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:after:translate-x-4" />
+                    </label>
+                    <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 min-w-[32px] text-right">
+                      {(scanClean.overrides[editTargetPage] ?? scanClean.global) === 0
+                        ? 'Off'
+                        : `${scanClean.overrides[editTargetPage] ?? scanClean.global}%`}
+                    </span>
+                  </div>
                 </div>
                 <div className="grid grid-cols-4 gap-1 mb-2">
                   {([
@@ -1583,13 +1665,17 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     { label: 'Med', val: 68 },
                     { label: 'Strong', val: 88 }
                   ] as const).map((preset) => {
-                    const currVal = scanClean.overrides[currentSheet] ?? scanClean.global;
-                    const active = Math.abs(currVal - preset.val) <= 3;
+                    const currVal = scanClean.overrides[editTargetPage] ?? scanClean.global;
+                    const active = preset.val === 0 ? currVal === 0 : Math.abs(currVal - preset.val) <= 3;
                     return (
                       <button
                         key={preset.label}
                         type="button"
-                        onClick={() => updateSetting(setScanClean, preset.val, currentSheet)}
+                        onClick={() => {
+                          manualScanCleanTouchedRef.current = true;
+                          setAutoScanStatus('manual');
+                          updateSetting(setScanClean, preset.val, editTargetPage);
+                        }}
                         className={`py-1.5 px-1 text-[11px] font-medium rounded border transition-colors ${
                           active
                             ? 'bg-blue-600 text-white border-blue-600'
@@ -1606,25 +1692,35 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                   min="0"
                   max="100"
                   step="5"
-                  value={scanClean.overrides[currentSheet] ?? scanClean.global}
-                  onChange={(e) => updateSetting(setScanClean, parseInt(e.target.value, 10) || 0, currentSheet)}
+                  value={scanClean.overrides[editTargetPage] ?? scanClean.global}
+                  onChange={(e) => {
+                    manualScanCleanTouchedRef.current = true;
+                    setAutoScanStatus('manual');
+                    updateSetting(setScanClean, parseInt(e.target.value, 10) || 0, editTargetPage);
+                  }}
                   className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                   title="Whitens dark/blackish camera shadows while keeping text crisp"
                 />
                 <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
-                  Clears dark gray shadows from photo-taken PDFs.
+                  {autoScanClean && autoScanStatus === 'detecting'
+                    ? 'Checking pages for dark camera shadows...'
+                    : autoScanClean && autoScanStatus === 'applied'
+                      ? 'Auto-detected dark scan shadow and cleaned.'
+                      : autoScanClean && autoScanStatus === 'clean'
+                        ? 'Auto check: document background is already bright white.'
+                        : 'Clears dark gray shadows from photo-taken PDFs.'}
                 </p>
               </div>
 
               {/* Position Reset (only show if offset exists) */}
-              {((contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global) !== 0 || 
-                 (contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global) !== 0) && (
+              {((contentOffsetX.overrides[editTargetPage] ?? contentOffsetX.global) !== 0 || 
+                 (contentOffsetY.overrides[editTargetPage] ?? contentOffsetY.global) !== 0) && (
                 <div className="flex justify-between items-center mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
                   <span className="text-sm text-gray-500 dark:text-gray-400">Custom Position</span>
                   <button
                     onClick={() => {
-                      updateSetting(setContentOffsetX, 0, currentSheet);
-                      updateSetting(setContentOffsetY, 0, currentSheet);
+                      updateSetting(setContentOffsetX, 0, editTargetPage);
+                      updateSetting(setContentOffsetY, 0, editTargetPage);
                     }}
                     className="px-2 py-1 text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded transition-colors"
                   >
@@ -1639,9 +1735,9 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                   <span className="text-sm text-gray-500 dark:text-gray-400">Crop Content</span>
                   {!isCropMode && (
                     <div className="flex gap-2">
-                      {(contentCrop.overrides[currentSheet] ?? contentCrop.global) && (
+                      {(contentCrop.overrides[editTargetPage] ?? contentCrop.global) && (
                         <button
-                          onClick={() => updateSetting(setContentCrop, null, currentSheet)}
+                          onClick={() => updateSetting(setContentCrop, null, editTargetPage)}
                           className="px-2 py-1 text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 rounded transition-colors"
                         >
                           Clear Crop
@@ -1653,20 +1749,20 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                             alert("Please switch back to Normal view to apply a crop.");
                             return;
                           }
-                          const currentCrop = contentCrop.overrides[currentSheet] ?? contentCrop.global;
+                          const currentCrop = contentCrop.overrides[editTargetPage] ?? contentCrop.global;
                           setInitialCropBeforeEdit(currentCrop);
                           
                           if (currentCrop) {
                             try {
                               const pCrop = await mapSourceCropToPaperCrop(
-                                fileUrl, currentSheet,
+                                fileUrl, editTargetPage,
                                 PAPER_SIZES[paperSize as PaperSizeKey],
                                 currentCrop,
-                                contentRotation.overrides[currentSheet] ?? contentRotation.global ?? 0,
+                                contentRotation.overrides[editTargetPage] ?? contentRotation.global ?? 0,
                                 marginSetting === 'off' ? 1.0 : marginSetting === 'low' ? 0.97 : 0.92,
-                                contentScale.overrides[currentSheet] ?? contentScale.global,
-                                contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global,
-                                contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global
+                                contentScale.overrides[editTargetPage] ?? contentScale.global,
+                                contentOffsetX.overrides[editTargetPage] ?? contentOffsetX.global,
+                                contentOffsetY.overrides[editTargetPage] ?? contentOffsetY.global
                               );
                               setCropOverlayInitialCrop(pCrop);
                               cropOverlayCurrentCropRef.current = pCrop;
@@ -1686,7 +1782,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                         }}
                         className="px-2 py-1 text-xs font-medium rounded transition-colors text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50"
                       >
-                        {(contentCrop.overrides[currentSheet] ?? contentCrop.global) ? 'Edit Crop' : 'Set Crop'}
+                        {(contentCrop.overrides[editTargetPage] ?? contentCrop.global) ? 'Edit Crop' : 'Set Crop'}
                       </button>
                     </div>
                   )}
@@ -1696,7 +1792,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                   <div className="flex justify-end gap-2 mt-1">
                     <button
                       onClick={() => {
-                        updateSetting(setContentCrop, initialCropBeforeEdit, currentSheet);
+                        updateSetting(setContentCrop, initialCropBeforeEdit, editTargetPage);
                         setIsCropMode(false);
                       }}
                       className="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded transition-colors"
@@ -1709,16 +1805,16 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                         if (currentCrop) {
                           try {
                             const sourceCrop = await mapPaperCropToSourceCrop(
-                                fileUrl, currentSheet,
+                                fileUrl, editTargetPage,
                                 PAPER_SIZES[paperSize as PaperSizeKey],
                                 currentCrop,
-                                contentRotation.overrides[currentSheet] ?? contentRotation.global ?? 0,
+                                contentRotation.overrides[editTargetPage] ?? contentRotation.global ?? 0,
                                 marginSetting === 'off' ? 1.0 : marginSetting === 'low' ? 0.97 : 0.92,
-                                contentScale.overrides[currentSheet] ?? contentScale.global,
-                                contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global,
-                                contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global
+                                contentScale.overrides[editTargetPage] ?? contentScale.global,
+                                contentOffsetX.overrides[editTargetPage] ?? contentOffsetX.global,
+                                contentOffsetY.overrides[editTargetPage] ?? contentOffsetY.global
                             );
-                            updateSetting(setContentCrop, sourceCrop, currentSheet);
+                            updateSetting(setContentCrop, sourceCrop, editTargetPage);
                           } catch (e) {
                             console.error(e);
                           }
@@ -1741,18 +1837,18 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                   </label>
                   {/* Current angle label + reset */}
                   <button
-                    onClick={() => updateSetting(setContentRotation, 0, currentSheet)}
+                    onClick={() => updateSetting(setContentRotation, 0, editTargetPage)}
                     className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-semibold"
                     title="Reset to 0°"
                   >
-                    {contentRotation.overrides[currentSheet] ?? contentRotation.global}°
+                    {contentRotation.overrides[editTargetPage] ?? contentRotation.global}°
                   </button>
                 </div>
 
                 {/* 4-preset orientation picker — every angle is one click away */}
                 <div className="grid grid-cols-4 gap-1">
                   {([0, 90, 180, 270] as const).map((angle) => {
-                    const isActive = (contentRotation.overrides[currentSheet] ?? contentRotation.global) === angle;
+                    const isActive = (contentRotation.overrides[editTargetPage] ?? contentRotation.global) === angle;
                     // Small page icon rotated to preview each orientation
                     const labels: Record<number, string> = {
                       0: '0°',
@@ -1763,7 +1859,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     return (
                       <button
                         key={angle}
-                        onClick={() => updateSetting(setContentRotation, angle, currentSheet)}
+                        onClick={() => updateSetting(setContentRotation, angle, editTargetPage)}
                         title={`Rotate ${angle}°`}
                         className={`flex flex-col items-center justify-center gap-0.5 py-2 rounded-lg border text-[10px] font-semibold transition-all ${
                           isActive
@@ -1789,7 +1885,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                 {/* Fine-control incremental arrows */}
                 <div className="flex gap-1 mt-1">
                   <button
-                    onClick={() => updateSetting(setContentRotation, (prev: number) => (prev - 90 + 360) % 360, currentSheet)}
+                    onClick={() => updateSetting(setContentRotation, (prev: number) => (prev - 90 + 360) % 360, editTargetPage)}
                     className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors text-gray-600 dark:text-gray-400"
                     title="Rotate 90° counterclockwise"
                   >
@@ -1797,7 +1893,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     −90°
                   </button>
                   <button
-                    onClick={() => updateSetting(setContentRotation, (prev: number) => (prev + 90) % 360, currentSheet)}
+                    onClick={() => updateSetting(setContentRotation, (prev: number) => (prev + 90) % 360, editTargetPage)}
                     className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors text-gray-600 dark:text-gray-400"
                     title="Rotate 90° clockwise"
                   >

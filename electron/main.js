@@ -454,6 +454,34 @@ ipcMain.handle('whatsapp-merge-connect-history', async (_event, remoteState, log
   return { success: false, error: 'Bot not initialized' };
 });
 
+ipcMain.handle('whatsapp-get-shared-files-history', async (_event, loginId) => {
+  if (whatsappBot) {
+      return { success: true, ...whatsappBot.getSharedFilesHistoryState(loginId || null) };
+  }
+  return { success: false, entries: [], deletedIds: {}, error: 'Bot not initialized' };
+});
+
+ipcMain.handle('whatsapp-delete-shared-file-history', async (_event, entryId, loginId) => {
+  if (whatsappBot && entryId) {
+      return whatsappBot.deleteSharedFileHistoryEntry(entryId, loginId || null);
+  }
+  return { success: false, error: 'Bot not initialized or missing entryId' };
+});
+
+ipcMain.handle('whatsapp-clear-printed-shared-history', async (_event, loginId) => {
+  if (whatsappBot) {
+      return whatsappBot.clearPrintedSharedFilesHistory(loginId || null);
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
+ipcMain.handle('whatsapp-merge-shared-files-history', async (_event, remoteState, loginId) => {
+  if (whatsappBot) {
+      return { success: true, ...whatsappBot.mergeRemoteSharedFilesHistory(remoteState, loginId || null) };
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
 ipcMain.handle('read-local-file', async (event, filePath) => {
   try {
     const fs = require('fs');
