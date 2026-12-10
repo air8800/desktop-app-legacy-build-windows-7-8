@@ -384,6 +384,13 @@ ipcMain.handle('whatsapp-reset-qr', async () => {
   return { success: false, error: 'Bot not initialized' };
 });
 
+ipcMain.handle('whatsapp-logout-account', async () => {
+  if (whatsappBot && typeof whatsappBot.suspendForLogout === 'function') {
+      return whatsappBot.suspendForLogout();
+  }
+  return { success: false, error: 'Bot not initialized' };
+});
+
 ipcMain.handle('whatsapp-status', async () => {
   if (whatsappBot) {
       return { success: true, status: whatsappBot.getStatus() };

@@ -759,11 +759,19 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
                     </button>
                   </div>
 
-                  <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-700 flex items-start gap-2">
-                    <Lock className="w-3.5 h-3.5 text-blue-500 shrink-0 mt-0.5" />
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed">
-                      Files stay preview-locked until paid. Only completed printed orders can be deleted.
-                    </p>
+                  <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-700 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      <p className="text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed">
+                        <span className="font-semibold text-gray-800 dark:text-gray-100">One Email · One WhatsApp:</span> Each email binds to one number only. Unlink here first before moving it to another email.
+                      </p>
+                    </div>
+                    <div className="flex items-start gap-2">
+                      <Lock className="w-3.5 h-3.5 text-blue-500 shrink-0 mt-0.5" />
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed">
+                        Files stay preview-locked until paid. Only completed printed orders can be deleted.
+                      </p>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1014,7 +1022,13 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
             )}
           </div>
 
-          <div className="bg-slate-50/90 dark:bg-gray-800/70 rounded-xl border border-gray-200 dark:border-gray-700 p-4 text-left">
+          <div className="bg-slate-50/90 dark:bg-gray-800/70 rounded-xl border border-gray-200 dark:border-gray-700 p-4 text-left space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
+                <span className="font-semibold text-gray-900 dark:text-white">One Email · One WhatsApp Policy:</span> One account allows one WhatsApp number, keeping orders strictly separated per email.
+              </p>
+            </div>
             <div className="flex items-start gap-2.5">
               <Lock className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
               <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">

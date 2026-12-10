@@ -124,6 +124,7 @@ interface Window {
     whatsappDisconnect: () => Promise<{ success: boolean }>;
     whatsappPause: (paused: boolean) => Promise<{ success: boolean; isPaused?: boolean; error?: string }>;
     whatsappResetQR: () => Promise<{ success: boolean; error?: string }>;
+    whatsappLogoutAccount: () => Promise<{ success: boolean; error?: string }>;
     whatsappStatus: () => Promise<{
       success: boolean;
       status?: {

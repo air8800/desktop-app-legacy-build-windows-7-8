@@ -271,6 +271,7 @@ function App() {
     try {
       setShowCloseModal(false);
       await markShopLive(false);
+      await window.electron?.whatsappLogoutAccount?.();
       await logout();
       setJobs([]);
       setPrinters([]);

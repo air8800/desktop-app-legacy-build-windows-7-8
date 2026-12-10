@@ -132,7 +132,11 @@ class WhatsAppBot {
     constructor(userDataPath, sendEventToRenderer) {
         this.userDataPath = userDataPath;
         this.sendEventToRenderer = sendEventToRenderer;
-        this.authDir = path.join(this.userDataPath, 'whatsapp-auth');
+        this.legacyAuthDir = path.join(this.userDataPath, 'whatsapp-auth');
+        this.legacyJobsFilePath = path.join(this.userDataPath, 'wa-jobs.json');
+        this.legacyMigratedMarkerPath = path.join(this.userDataPath, '.wa-legacy-migrated');
+        this.signedOutAuthDir = path.join(this.userDataPath, 'wa-sessions', '_signed_out', 'whatsapp-auth');
+        this.authDir = this.legacyAuthDir;
         this.tempDir = path.join(this.userDataPath, 'whatsapp-files');
         this.stagingDir = path.join(this.tempDir, '_staging');
         this.errorLogPath = path.join(this.tempDir, 'whatsapp-error.log');
@@ -150,6 +154,8 @@ class WhatsAppBot {
         this._connectStartedAt = 0;
         this._rejectedWaRevs = new Set();
         this._lastTriedVersion = null;
+        this._isSignedOut = false;
+        this._policyCheckingPromise = null;
         this.waVersionPath = path.join(this.userDataPath, 'wa-version.json');
         this.connectionLogPath = path.join(this.userDataPath, 'wa-connection.log');
         this.lidToPhone = new Map();
@@ -173,9 +179,10 @@ class WhatsAppBot {
         this.lidMapPath = path.join(this.userDataPath, 'lid-mapping.json');
         this.loadLidMap();
 
-        this.jobs = new Map();
-        this.jobsFilePath = path.join(this.userDataPath, 'wa-jobs.json');
-        this.loadJobs();
+        // One Email <-> One WhatsApp Phone binding registry
+        this.phoneBindingsPath = path.join(this.userDataPath, 'wa-phone-bindings.json');
+        this.phoneBindings = { byPhone: {}, byAccount: {} };
+        this.loadPhoneBindings();
 
         // Persistent WhatsApp Connect history keyed by Login ID (ownerId / shopId)
         this.connectHistoryPath = path.join(this.userDataPath, 'wa-connect-history.json');
@@ -187,10 +194,26 @@ class WhatsAppBot {
         this.sharedFilesHistoryStore = { byLogin: {} };
         this.loadSharedFilesHistory();
         
-        // Load shopConfig from disk (persisted from last session so it's available before renderer loads)
+        // Load shopConfig FIRST so active email/account paths resolve cleanly before loading jobs
         this.shopConfigPath = path.join(this.userDataPath, 'wa-shop-config.json');
         this.shopConfig = { shopId: '', ownerId: '', userEmail: '', printers: [], costs: [] };
         this.loadShopConfig();
+
+        this.jobs = new Map();
+        const initialAccountKey = this._getConnectHistoryKey();
+        if (initialAccountKey !== 'local') {
+            this._migrateLegacySessionToAccount(initialAccountKey);
+            this.authDir = this._getAuthDirForAccount(initialAccountKey);
+            this.jobsFilePath = this._getJobsFilePathForAccount(initialAccountKey);
+        } else if (this._isExplicitlySignedOutOnDisk()) {
+            this._isSignedOut = true;
+            this.authDir = this.signedOutAuthDir;
+            this.jobsFilePath = null;
+        } else {
+            this.authDir = this.legacyAuthDir;
+            this.jobsFilePath = this.legacyJobsFilePath;
+        }
+        this.loadJobs();
         this._syncCurrentJobsToSharedFilesHistory();
         
         this.pollMessages = new Map();
@@ -1284,6 +1307,12 @@ class WhatsAppBot {
     }
 
     async connect(force = false, opts = {}) {
+        if (this._isSignedOut) {
+            this.status = 'DISCONNECTED';
+            this.lastError = 'Please sign in to your PrintGet shop account before connecting WhatsApp.';
+            this.broadcastStatus();
+            return;
+        }
         if (this.status === 'CONNECTED') return;
         if (!force && this.status === 'CONNECTING' && (this.sock || (Date.now() - this._connectStartedAt < QR_CONNECT_TIMEOUT_MS))) {
             return;
@@ -1449,10 +1478,14 @@ class WhatsAppBot {
                 // Explicit logout (401 / loggedOut): wipe auth cleanly
                 if (!shouldReconnect) {
                     console.log('WhatsApp logged out. Clearing auth...');
+                    const loggedOutPhone = this.ownPhone || this._normalizeBareId(this.user?.id);
                     this._reconnectAttempts405 = 0;
                     this._qrRetryCount = 0;
                     this._safeCloseSocket();
                     this._updateCurrentConnectHistoryStatus('DISCONNECTED');
+                    if (loggedOutPhone) {
+                        this._releasePhoneBinding(loggedOutPhone);
+                    }
                     this.status = 'DISCONNECTED';
                     this.qrCode = null;
                     this.user = null;
@@ -1565,21 +1598,74 @@ class WhatsAppBot {
                 this._clearConnectionTimers();
                 this._qrRetryCount = 0;
                 this._reconnectAttempts405 = 0;
+
+                const resolvedPhone = this._normalizeBareId(this.sock?.user?.id) || this.ownPhone;
+                const resolvedLid = this._normalizeBareId(this.sock?.user?.lid || this.sock?.authState?.creds?.me?.lid) || this.ownLid;
+                const sockUser = this.sock?.user || null;
+
+                // Enforce strict One Email <-> One WhatsApp Number Policy BEFORE accepting messages
+                let policyResolve;
+                this._policyCheckingPromise = new Promise(r => { policyResolve = r; });
+                try {
+                    const policyResult = await this._checkPhoneBindingPolicy(resolvedPhone);
+                    if (myGen !== this._connectionGen) {
+                        policyResolve();
+                        this._policyCheckingPromise = null;
+                        return;
+                    }
+                    if (!policyResult.allowed) {
+                        const conflictMsg = policyResult.reason || 'This WhatsApp number is already linked to another email account.';
+                        console.warn(`[WA-POLICY] Blocking connection for phone ${resolvedPhone}: ${conflictMsg}`);
+                        this._logConnection(`Policy blocked phone ${resolvedPhone}: ${conflictMsg}`);
+                        this._connectionGen++;
+                        try {
+                            if (this.sock) {
+                                await Promise.race([
+                                    this.sock.logout(),
+                                    new Promise(r => setTimeout(r, 1500))
+                                ]);
+                            }
+                        } catch {}
+                        this._safeCloseSocket();
+                        this._clearAuthDirSafely();
+                        this.status = 'DISCONNECTED';
+                        this.qrCode = null;
+                        this.user = null;
+                        this.ownPhone = null;
+                        this.ownLid = null;
+                        this.statusDetail = null;
+                        this.lastError = conflictMsg;
+                        this.broadcastStatus();
+                        policyResolve();
+                        this._policyCheckingPromise = null;
+                        return;
+                    }
+                } catch (policyErr) {
+                    console.warn('[WA-POLICY] Policy check skipped due to error:', policyErr?.message || policyErr);
+                }
+                if (policyResolve) policyResolve();
+                this._policyCheckingPromise = null;
+
+                if (myGen !== this._connectionGen) return;
+
                 this.statusDetail = null;
                 console.log('WhatsApp connected successfully!');
                 this._logConnection('Connected successfully (open)');
                 this.status = 'CONNECTED';
                 this.qrCode = null;
                 this.lastError = null;
-                this.user = this.sock.user;
+                this.user = sockUser;
                 // Store own phone & LID so self-chat ("Message Yourself") is recognized while customer LIDs are never mis-attributed
-                if (this.sock.user?.id || this.sock.user?.lid || this.sock.authState?.creds?.me?.lid) {
-                    this.ownPhone = this._normalizeBareId(this.sock.user?.id) || this.ownPhone;
-                    this.ownLid = this._normalizeBareId(this.sock.user?.lid || this.sock.authState?.creds?.me?.lid) || this.ownLid;
+                if (sockUser?.id || sockUser?.lid || this.sock?.authState?.creds?.me?.lid) {
+                    this.ownPhone = resolvedPhone;
+                    this.ownLid = resolvedLid;
                     console.log(`[WA] Own identity stored: phone=${this.ownPhone}, lid=${this.ownLid}`);
+                    if (this.ownPhone) {
+                        this._claimPhoneBinding(this.ownPhone);
+                    }
                     this._recordConnectHistory(
                         this.ownPhone,
-                        this.sock.user?.name || this.sock.authState?.creds?.me?.name || null,
+                        sockUser?.name || this.sock?.authState?.creds?.me?.name || null,
                         'CONNECTED'
                     );
                     // Clean up any corrupted LID map entries that point to our own number
@@ -1587,7 +1673,7 @@ class WhatsAppBot {
                     const ownLid = this.ownLid;
                     let cleaned = 0;
                     for (const [lid, phone] of this.lidToPhone.entries()) {
-                        if (this.ownPhone && phone === this.ownPhone && lid !== (ownLid + '@lid') && lid !== this.sock.user?.lid) {
+                        if (this.ownPhone && phone === this.ownPhone && lid !== (ownLid + '@lid') && lid !== sockUser?.lid) {
                             this.lidToPhone.delete(lid);
                             cleaned++;
                         }
@@ -2077,6 +2163,7 @@ class WhatsAppBot {
 
     loadJobs() {
         try {
+            if (!this.jobsFilePath) return;
             const data = this._readJsonWithBackup(this.jobsFilePath);
             if (data) {
                 let cleanedStaleDownloads = false;
@@ -2103,6 +2190,7 @@ class WhatsAppBot {
 
     saveJobs() {
         try {
+            if (!this.jobsFilePath) return;
             this._pruneJobsInMemory();
             this._writeJsonAtomic(this.jobsFilePath, Object.fromEntries(this.jobs));
         } catch(e) {
@@ -2811,7 +2899,343 @@ class WhatsAppBot {
         }
     }
 
-    saveShopConfig() {
+    // ── Per-Account Session & One-Email-One-Phone Policy Helpers ───────────────
+
+    _sanitizeAccountDirKey(accountKey) {
+        const clean = String(accountKey || '').trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+        return clean || 'local';
+    }
+
+    _getAccountSessionRoot(accountKey) {
+        const safe = this._sanitizeAccountDirKey(accountKey);
+        return path.join(this.userDataPath, 'wa-sessions', safe);
+    }
+
+    _getAuthDirForAccount(accountKey) {
+        if (!accountKey || accountKey === 'local') return this.legacyAuthDir;
+        return path.join(this._getAccountSessionRoot(accountKey), 'whatsapp-auth');
+    }
+
+    _getJobsFilePathForAccount(accountKey) {
+        if (!accountKey || accountKey === 'local') return this.legacyJobsFilePath;
+        return path.join(this._getAccountSessionRoot(accountKey), 'wa-jobs.json');
+    }
+
+    _isExplicitlySignedOutOnDisk() {
+        try {
+            if (!this.shopConfigPath) return false;
+            const saved = this._readJsonWithBackup(this.shopConfigPath);
+            return Boolean(saved && saved.signedOut === true);
+        } catch {
+            return false;
+        }
+    }
+
+    _copyDirRecursiveSync(srcDir, dstDir) {
+        if (!fs.existsSync(srcDir)) return;
+        if (!fs.existsSync(dstDir)) fs.mkdirSync(dstDir, { recursive: true });
+        for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+            const srcPath = path.join(srcDir, entry.name);
+            const dstPath = path.join(dstDir, entry.name);
+            if (entry.isDirectory()) {
+                this._copyDirRecursiveSync(srcPath, dstPath);
+            } else {
+                try { fs.copyFileSync(srcPath, dstPath); } catch {}
+            }
+        }
+    }
+
+    _migrateLegacySessionToAccount(targetAccountKey) {
+        if (!targetAccountKey || targetAccountKey === 'local') return;
+        if (fs.existsSync(this.legacyMigratedMarkerPath)) return;
+
+        const targetRoot = this._getAccountSessionRoot(targetAccountKey);
+        const targetAuth = this._getAuthDirForAccount(targetAccountKey);
+        const targetJobs = this._getJobsFilePathForAccount(targetAccountKey);
+
+        try {
+            if (!fs.existsSync(targetRoot)) fs.mkdirSync(targetRoot, { recursive: true });
+
+            if (fs.existsSync(this.legacyJobsFilePath) && !fs.existsSync(targetJobs)) {
+                fs.copyFileSync(this.legacyJobsFilePath, targetJobs);
+                const bak = `${this.legacyJobsFilePath}.bak`;
+                if (fs.existsSync(bak)) {
+                    try { fs.copyFileSync(bak, `${targetJobs}.bak`); } catch {}
+                }
+            }
+
+            if (fs.existsSync(this.legacyAuthDir) && !fs.existsSync(targetAuth)) {
+                // Only migrate legacy creds if phone isn't already bound to a different account
+                let legacyPhone = null;
+                try {
+                    const credsPath = path.join(this.legacyAuthDir, 'creds.json');
+                    if (fs.existsSync(credsPath)) {
+                        const parsed = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
+                        legacyPhone = this._normalizeBareId(parsed?.me?.id);
+                    }
+                } catch {}
+                const existingOwner = legacyPhone ? this.phoneBindings?.byPhone?.[legacyPhone] : null;
+                const matchesThis = !existingOwner || this._bindingMatchesCurrentAccount(existingOwner);
+                if (matchesThis) {
+                    this._copyDirRecursiveSync(this.legacyAuthDir, targetAuth);
+                }
+            }
+
+            fs.writeFileSync(this.legacyMigratedMarkerPath, JSON.stringify({ migratedTo: targetAccountKey, at: Date.now() }), 'utf8');
+        } catch (err) {
+            console.warn('[WA] Legacy account migration skipped:', err?.message || err);
+        }
+    }
+
+    loadPhoneBindings() {
+        try {
+            if (!this.phoneBindingsPath) return;
+            const data = this._readJsonWithBackup(this.phoneBindingsPath);
+            if (data && typeof data === 'object') {
+                this.phoneBindings = {
+                    byPhone: data.byPhone && typeof data.byPhone === 'object' ? data.byPhone : {},
+                    byAccount: data.byAccount && typeof data.byAccount === 'object' ? data.byAccount : {},
+                };
+            }
+        } catch (err) {
+            console.error('[WA] Failed to load phone bindings:', err.message);
+        }
+    }
+
+    savePhoneBindings() {
+        try {
+            if (!this.phoneBindingsPath) return;
+            this._writeJsonAtomic(this.phoneBindingsPath, this.phoneBindings);
+        } catch (err) {
+            console.error('[WA] Failed to save phone bindings:', err.message);
+        }
+    }
+
+    _bindingMatchesCurrentAccount(binding) {
+        if (!binding) return true;
+        const curOwner = String(this.shopConfig?.ownerId || '').trim();
+        const curShop = String(this.shopConfig?.shopId || '').trim();
+        const curAccount = this._getConnectHistoryKey();
+
+        if (curOwner && binding.ownerId) return binding.ownerId === curOwner;
+        if (curShop && binding.shopId) return binding.shopId === curShop;
+        if (binding.accountKey) return binding.accountKey === curAccount;
+        return false;
+    }
+
+    _syncPhoneLockToSupabaseAsync(phoneDigitsOrNull) {
+        const shopId = this.shopConfig?.shopId;
+        if (!shopId) return;
+        Promise.resolve().then(async () => {
+            try {
+                const { data: existing } = await supabase
+                    .from('shops')
+                    .select('business_details')
+                    .eq('id', shopId)
+                    .maybeSingle();
+                const baseDetails = existing?.business_details && typeof existing.business_details === 'object'
+                    ? existing.business_details
+                    : {};
+                const lockPayload = phoneDigitsOrNull
+                    ? {
+                        phone: String(phoneDigitsOrNull).replace(/\D/g, ''),
+                        ownerId: this.shopConfig?.ownerId || '',
+                        userEmail: this.shopConfig?.userEmail || '',
+                        lockedAt: Date.now(),
+                    }
+                    : null;
+                await supabase
+                    .from('shops')
+                    .update({
+                        business_details: {
+                            ...baseDetails,
+                            whatsappPhoneLock: lockPayload,
+                        },
+                        updated_at: new Date().toISOString(),
+                    })
+                    .eq('id', shopId);
+            } catch (err) {
+                console.warn('[WA-POLICY] Cloud phone lock sync skipped:', err?.message || err);
+            }
+        }).catch(() => {});
+    }
+
+    async _checkPhoneBindingPolicy(phoneDigits) {
+        const digits = String(phoneDigits || '').replace(/\D/g, '');
+        if (!digits) return { allowed: true };
+
+        const curOwner = String(this.shopConfig?.ownerId || '').trim();
+        const curShop = String(this.shopConfig?.shopId || '').trim();
+        const curEmail = String(this.shopConfig?.userEmail || '').trim();
+        const curAccount = this._getConnectHistoryKey();
+
+        if (this._isSignedOut || curAccount === 'local') {
+            return {
+                allowed: false,
+                reason: 'Please sign in to a PrintGet shop account before linking a WhatsApp number.',
+            };
+        }
+
+        // 1a. Local check: is this phone number already bound to a different email account?
+        const existingPhoneBinding = this.phoneBindings?.byPhone?.[digits];
+        if (existingPhoneBinding && !this._bindingMatchesCurrentAccount(existingPhoneBinding)) {
+            const ownerLabel = existingPhoneBinding.userEmail || existingPhoneBinding.ownerId || existingPhoneBinding.shopId || 'another email';
+            return {
+                allowed: false,
+                conflictingEmail: ownerLabel,
+                reason: `WhatsApp number +${digits} is already linked to ${ownerLabel}. Only one email per phone number is allowed. Unlink it from that account first ("Remove Number & Fresh QR") before connecting here.`,
+            };
+        }
+
+        // 1b. Local check: does this email account already hold a different bound phone number?
+        const existingAccountPhone = this.phoneBindings?.byAccount?.[curAccount];
+        if (existingAccountPhone && existingAccountPhone !== digits) {
+            return {
+                allowed: false,
+                conflictingPhone: existingAccountPhone,
+                reason: `This account (${curEmail || curAccount}) is already bound to +${existingAccountPhone}. Click "Remove Number & Fresh QR" to unlink it before linking +${digits}.`,
+            };
+        }
+
+        // 2. Cloud check (Supabase shops): block if another shop/owner currently locks this phone number
+        if (curShop) {
+            try {
+                const res = await Promise.race([
+                    supabase
+                        .from('shops')
+                        .select('id, owner_id, email, name, business_details')
+                        .neq('id', curShop),
+                    new Promise(r => setTimeout(() => r(null), 3500)),
+                ]);
+                const rows = Array.isArray(res?.data) ? res.data : [];
+                for (const row of rows) {
+                    const lock = row?.business_details?.whatsappPhoneLock;
+                    const lockPhone = String(lock?.phone || '').replace(/\D/g, '');
+                    if (!lockPhone || lockPhone !== digits) continue;
+                    // Same owner across shops? Keep strict one-email rule: check owner_id/email
+                    const sameOwner = Boolean(curOwner && row.owner_id && row.owner_id === curOwner);
+                    if (!sameOwner) {
+                        const conflictLabel = lock?.userEmail || row.email || row.name || 'another PrintGet account';
+                        return {
+                            allowed: false,
+                            conflictingEmail: conflictLabel,
+                            reason: `WhatsApp number +${digits} is already active on another account (${conflictLabel}). Only one email per phone number is allowed to prevent order mismatches. Unlink it from that account first.`,
+                        };
+                    }
+                }
+            } catch (err) {
+                console.warn('[WA-POLICY] Cloud binding check skipped:', err?.message || err);
+            }
+        }
+
+        return { allowed: true };
+    }
+
+    _claimPhoneBinding(phoneDigits) {
+        const digits = String(phoneDigits || '').replace(/\D/g, '');
+        const accountKey = this._getConnectHistoryKey();
+        if (!digits || !accountKey || accountKey === 'local') return;
+
+        if (!this.phoneBindings || typeof this.phoneBindings !== 'object') {
+            this.phoneBindings = { byPhone: {}, byAccount: {} };
+        }
+        const prevPhoneForAccount = this.phoneBindings.byAccount[accountKey];
+        if (prevPhoneForAccount && prevPhoneForAccount !== digits) {
+            if (this._bindingMatchesCurrentAccount(this.phoneBindings.byPhone[prevPhoneForAccount])) {
+                delete this.phoneBindings.byPhone[prevPhoneForAccount];
+            }
+        }
+
+        this.phoneBindings.byPhone[digits] = {
+            phone: digits,
+            accountKey,
+            ownerId: this.shopConfig?.ownerId || '',
+            shopId: this.shopConfig?.shopId || '',
+            userEmail: this.shopConfig?.userEmail || '',
+            boundAt: Date.now(),
+        };
+        this.phoneBindings.byAccount[accountKey] = digits;
+        this.savePhoneBindings();
+        this._syncPhoneLockToSupabaseAsync(digits);
+    }
+
+    _releasePhoneBinding(phoneDigits = null) {
+        const accountKey = this._getConnectHistoryKey();
+        if (!this.phoneBindings || typeof this.phoneBindings !== 'object') return;
+        const digits = String(phoneDigits || this.phoneBindings.byAccount?.[accountKey] || '').replace(/\D/g, '');
+
+        let changed = false;
+        if (digits && this.phoneBindings.byPhone?.[digits]) {
+            const owner = this.phoneBindings.byPhone[digits];
+            if (this._bindingMatchesCurrentAccount(owner)) {
+                delete this.phoneBindings.byPhone[digits];
+                changed = true;
+            }
+        }
+        if (accountKey && accountKey !== 'local' && this.phoneBindings.byAccount?.[accountKey]) {
+            delete this.phoneBindings.byAccount[accountKey];
+            changed = true;
+        }
+        if (changed) {
+            this.savePhoneBindings();
+        }
+        this._syncPhoneLockToSupabaseAsync(null);
+    }
+
+    _clearRuntimeTimersAndBatches() {
+        for (const t of this._waitingFilesTimers.values()) { try { clearTimeout(t); } catch {} }
+        this._waitingFilesTimers.clear();
+        for (const t of this._mergeNotifyTimers.values()) { try { clearTimeout(t); } catch {} }
+        this._mergeNotifyTimers.clear();
+        for (const t of this._unpaidExpiryTimers.values()) { try { clearTimeout(t); } catch {} }
+        this._unpaidExpiryTimers.clear();
+        for (const b of this.pendingBatches.values()) {
+            try { if (b.timer) clearTimeout(b.timer); } catch {}
+        }
+        this.pendingBatches.clear();
+        for (const b of this.inFlightBatches.values()) {
+            try { b._cancelled = true; } catch {}
+        }
+        this.inFlightBatches.clear();
+    }
+
+    _suspendSocketOnly() {
+        this._connectionGen++;
+        this._clearConnectionTimers();
+        this._reconnectAttempts405 = 0;
+        this._qrRetryCount = 0;
+        this._safeCloseSocket();
+        this._clearRuntimeTimersAndBatches();
+        this.status = 'DISCONNECTED';
+        this.qrCode = null;
+        this.user = null;
+        this.ownPhone = null;
+        this.ownLid = null;
+        this.statusDetail = null;
+        this.lastError = null;
+        this.botSentMessageIds.clear();
+        this._presenceStates.clear();
+        this._senderGapStats.clear();
+    }
+
+    /** Called on user Sign Out: closes active WhatsApp socket & hides previous email's orders cleanly without deleting its saved session. */
+    suspendForLogout() {
+        console.log('[WA] Suspending active session for logout/account switch...');
+        this._suspendSocketOnly();
+        this._isSignedOut = true;
+        this.shopConfig = { shopId: '', ownerId: '', userEmail: '', printers: [], costs: [] };
+        this.saveShopConfig({ signedOut: true });
+        this.jobs.clear();
+        this.jobsFilePath = null;
+        this.authDir = this.signedOutAuthDir;
+        this.broadcastStatus();
+        this.broadcastJobs();
+        this.broadcastConnectHistory();
+        this.broadcastSharedFilesHistory();
+        return { success: true };
+    }
+
+    saveShopConfig(extra = {}) {
         try {
             if (!this.shopConfigPath) return;
             // Only persist shopId, ownerId, userEmail, and costs (keep file lean)
@@ -2819,7 +3243,8 @@ class WhatsAppBot {
                 shopId: this.shopConfig?.shopId || '',
                 ownerId: this.shopConfig?.ownerId || '',
                 userEmail: this.shopConfig?.userEmail || '',
-                costs: this.shopConfig?.costs || []
+                costs: this.shopConfig?.costs || [],
+                ...(extra.signedOut ? { signedOut: true } : {}),
             };
             this._writeJsonAtomic(this.shopConfigPath, toSave);
             console.log(`[WA] shopConfig saved to disk (shopId: ${toSave.shopId})`);
@@ -2832,7 +3257,7 @@ class WhatsAppBot {
         try {
             if (this.shopConfigPath) {
                 const saved = this._readJsonWithBackup(this.shopConfigPath);
-                if (saved?.shopId || saved?.ownerId) {
+                if (saved && !saved.signedOut && (saved.shopId || saved.ownerId)) {
                     this.shopConfig = {
                         shopId: saved.shopId || '',
                         ownerId: saved.ownerId || '',
@@ -2850,23 +3275,56 @@ class WhatsAppBot {
 
     /**
      * Called from main.js IPC handler instead of directly assigning shopConfig.
-     * Persists config to disk and flushes any pending Supabase upserts that
-     * were queued because shopId wasn't available yet when the job arrived.
+     * Enforces strict per-account session/job isolation when switching accounts.
      */
     async setShopConfig(config = {}) {
         const prev = this.shopConfig || {};
+        const prevAccountKey = this._getConnectHistoryKey();
+        const prevSignedOut = this._isSignedOut;
         const shopSwitched = Boolean(config.shopId && prev.shopId && config.shopId !== prev.shopId);
+        const ownerSwitched = Boolean(config.ownerId && prev.ownerId && config.ownerId !== prev.ownerId);
+        const accountSwitched = shopSwitched || ownerSwitched;
+
         this.shopConfig = {
-            shopId: config.shopId || prev.shopId || '',
-            ownerId: shopSwitched ? (config.ownerId || '') : (config.ownerId || prev.ownerId || ''),
-            userEmail: shopSwitched ? (config.userEmail || '') : (config.userEmail || prev.userEmail || ''),
-            printers: Array.isArray(config.printers) && config.printers.length > 0 ? config.printers : (shopSwitched ? [] : (prev.printers || [])),
-            costs: Array.isArray(config.costs) && config.costs.length > 0 ? config.costs : (shopSwitched ? [] : (prev.costs || [])),
+            shopId: config.shopId || (accountSwitched ? '' : (prev.shopId || '')),
+            ownerId: accountSwitched ? (config.ownerId || '') : (config.ownerId || prev.ownerId || ''),
+            userEmail: accountSwitched ? (config.userEmail || '') : (config.userEmail || prev.userEmail || ''),
+            printers: Array.isArray(config.printers) && config.printers.length > 0 ? config.printers : (accountSwitched ? [] : (prev.printers || [])),
+            costs: Array.isArray(config.costs) && config.costs.length > 0 ? config.costs : (accountSwitched ? [] : (prev.costs || [])),
         };
-        this.saveShopConfig();
 
         const targetKey = this._getConnectHistoryKey();
-        if (targetKey !== 'local') {
+        const hasAccount = targetKey !== 'local';
+        if (hasAccount) {
+            this._isSignedOut = false;
+        }
+        this.saveShopConfig();
+
+        const targetAuthDir = this._getAuthDirForAccount(targetKey);
+        const targetJobsPath = this._getJobsFilePathForAccount(targetKey);
+
+        // Migrate any pre-existing in-memory jobs from an initial boot / legacy install (never across real account switches!)
+        if (hasAccount && (prevAccountKey === 'local' && !prevSignedOut)) {
+            if (this.jobs.size > 0 && this.jobsFilePath === this.legacyJobsFilePath) {
+                this.saveJobs();
+            }
+            this._migrateLegacySessionToAccount(targetKey);
+        }
+
+        if (accountSwitched || prevSignedOut || this.jobsFilePath !== targetJobsPath || this.authDir !== targetAuthDir) {
+            if (accountSwitched || prevSignedOut) {
+                this._suspendSocketOnly();
+            }
+            this.authDir = targetAuthDir;
+            this.jobsFilePath = targetJobsPath;
+            this.jobs.clear();
+            this.loadJobs();
+            this._rescheduleAllUnpaidExpiries();
+            this.broadcastStatus();
+            this.broadcastJobs();
+        }
+
+        if (hasAccount) {
             this._migrateHistoryBucketIfNeeded('local', targetKey);
             this._migrateSharedFilesBucketIfNeeded('local', targetKey);
             if (this.shopConfig.shopId && this.shopConfig.ownerId && this.shopConfig.shopId !== this.shopConfig.ownerId) {
@@ -2886,6 +3344,10 @@ class WhatsAppBot {
             );
         } else {
             this.broadcastConnectHistory();
+            // If user just signed in or switched accounts and this account already has its own paired session, connect it cleanly
+            if ((accountSwitched || prevSignedOut) && hasAccount && this.hasRegisteredSession()) {
+                this.connect().catch(() => {});
+            }
         }
 
         if (this.shopConfig.shopId) {
@@ -2972,6 +3434,12 @@ class WhatsAppBot {
     }
 
     async handleMessage(msg) {
+        if (this._policyCheckingPromise) {
+            try { await this._policyCheckingPromise; } catch {}
+        }
+        if (this.status !== 'CONNECTED' || this._isSignedOut) {
+            return;
+        }
         if (this.isPaused) {
             return;
         }
@@ -4916,6 +5384,11 @@ class WhatsAppBot {
 
         // Clear auth folder safely even if Windows holds a transient file lock
         this._clearAuthDirSafely();
+        if (prevPhone) {
+            this._releasePhoneBinding(prevPhone);
+        } else {
+            this._releasePhoneBinding(null);
+        }
         
         this.status = 'DISCONNECTED';
         this.qrCode = null;
