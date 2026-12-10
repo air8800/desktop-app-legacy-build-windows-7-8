@@ -4,14 +4,11 @@ import { Download, RefreshCw, Check, AlertCircle, ArrowUpRight } from 'lucide-re
 type UpdateState =
   | { status: 'idle' }
   | { status: 'checking' }
-  | { status: 'available'; version: string; totalBytes?: number }
+  | { status: 'available'; version: string }
   | {
       status: 'downloading';
       percent: number;
       version?: string;
-      downloadedBytes?: number;
-      totalBytes?: number;
-      speedBps?: number;
       retrying?: boolean;
     }
   | { status: 'staging'; version?: string }
@@ -24,18 +21,6 @@ type UpdateState =
 interface UpdateBannerProps {
   isOpen?: boolean;
 }
-
-const formatMb = (bytes?: number) => {
-  if (!bytes || bytes <= 0) return '0';
-  return (bytes / (1024 * 1024)).toFixed(1);
-};
-
-const formatSpeed = (bps?: number) => {
-  if (!bps || bps <= 0) return '';
-  const mbps = bps / (1024 * 1024);
-  if (mbps >= 1) return `${mbps.toFixed(1)} MB/s`;
-  return `${Math.max(1, Math.round(bps / 1024))} KB/s`;
-};
 
 const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
   const [state, setState] = useState<UpdateState>({ status: 'idle' });
@@ -73,7 +58,7 @@ const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
         setState(prev =>
           prev.status === 'downloaded' || prev.status === 'installing'
             ? prev
-            : { status: 'available', version: data.version, totalBytes: data.totalBytes }
+            : { status: 'available', version: data.version }
         );
         break;
       case 'not-available':
@@ -92,9 +77,6 @@ const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
                 status: 'downloading',
                 percent: Math.max(0, Math.min(100, Number(data.percent || 0))),
                 version: data.version || (prev.status === 'available' || prev.status === 'downloading' ? prev.version : undefined),
-                downloadedBytes: data.downloadedBytes,
-                totalBytes: data.totalBytes,
-                speedBps: data.speedBps,
                 retrying: Boolean(data.retrying),
               }
         );
@@ -235,12 +217,6 @@ const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
                     ? 'Resuming...'
                     : `Downloading${state.version ? ` v${state.version}` : ''}`}
                 </p>
-                {state.status === 'downloading' && state.totalBytes && state.totalBytes > 0 && (
-                  <p className="text-[10px] text-gray-500 dark:text-gray-400 tabular-nums truncate">
-                    {formatMb(state.downloadedBytes)} / {formatMb(state.totalBytes)} MB
-                    {state.speedBps && state.speedBps > 0 ? ` · ${formatSpeed(state.speedBps)}` : ''}
-                  </p>
-                )}
               </div>
             </div>
             {state.status === 'downloading' && (
