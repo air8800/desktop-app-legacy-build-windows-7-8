@@ -830,10 +830,30 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                 <button
                   onClick={handleAddPrinterQuick}
                   disabled={!selectedPrinter || !selectedSize || isSyncing}
-                  className="btn-primary px-6 shadow-large hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="btn-primary px-5 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                 >
-                  <Plus className="h-4 w-4 mr-2" />
+                  <Plus className="h-4 w-4 mr-1.5" />
                   Assign
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedPrinter}
+                  onClick={() => {
+                    const printer = printers.find(p => p.name === selectedPrinter);
+                    if (!printer) return;
+                    setConfiguringPrinter(printer);
+                    const currentAssignedSizes = new Set<string>();
+                    configs.forEach(c => {
+                      if (c.printers.includes(printer.name)) currentAssignedSizes.add(c.paperSize);
+                    });
+                    setSmartPopupSelectedSizes(currentAssignedSizes);
+                    setSizeSearchQuery('');
+                    setShowSmartPopup(true);
+                  }}
+                  className="btn-secondary px-3.5 text-xs whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                  title="Pick multiple paper sizes at once for this printer"
+                >
+                  All Sizes
                 </button>
               </div>
             </div>
@@ -846,7 +866,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
       {/* Smart Configuration Popup Modal */}
       {showSmartPopup && configuringPrinter && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in">
-          <div className="card w-full max-w-2xl bg-white dark:bg-gray-800 shadow-2xl animate-scale-in flex flex-col max-h-[85vh]">
+          <div className="w-full max-w-2xl bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-2xl flex flex-col max-h-[85vh]">
             {/* Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-gray-700 shrink-0">
               <div className="flex items-center gap-3">
@@ -951,19 +971,19 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
           return (
             <div 
               key={size} 
-              className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 p-4 transition-colors flex flex-col h-full min-h-[280px] shadow-sm"
+              className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 p-4 transition-colors flex flex-col h-full min-h-[185px] shadow-sm"
             >
               {/* Card Header */}
-              <div className="flex justify-between items-start mb-4 flex-shrink-0">
+              <div className="flex justify-between items-start mb-3 flex-shrink-0">
                 <div className="flex items-center min-w-0 flex-1">
                   <div className="w-8 h-8 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded-lg flex items-center justify-center mr-2.5 flex-shrink-0">
                     <span className="text-blue-700 dark:text-blue-300 font-bold text-xs">{size.length > 4 ? size.substring(0, 4) : size}</span>
                   </div>
                   <div className="min-w-0 flex-1">
-                    <h3 className="font-bold text-gray-900 dark:text-white text-sm truncate" title={size}>
+                    <h3 className="font-semibold text-gray-900 dark:text-white text-sm truncate" title={size}>
                       {getFriendlyPaperSizeName(size)} {availablePaperSizes.find(s => s.key === size)?.description ? `(${getPaperSizeDescription(size)})` : ''}
                     </h3>
-                    <p className="text-xs text-gray-600 dark:text-gray-400">
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
                       {sizeConfig.printers.length} printer{sizeConfig.printers.length !== 1 ? 's' : ''}
                     </p>
                   </div>
@@ -972,64 +992,59 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                 {!DEFAULT_PAPER_SIZES.includes(size as PaperSize) && (
                   <button
                     onClick={() => handleRemoveSize(size as PaperSize)}
-                    className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-all duration-200 flex-shrink-0 ml-2"
+                    className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-colors flex-shrink-0 ml-2"
                     title="Remove custom size"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 )}
               </div>
               
               {/* Printers List */}
-              <div className="flex-1 flex flex-col p-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
-                {sizeConfig.printers.length === 0 && (
-                  <div className="text-center py-4 flex-1 flex flex-col justify-center">
-                    <Wifi className="h-6 w-6 mx-auto mb-2 text-gray-400" />
-                    <p className="font-medium text-xs text-gray-500 dark:text-gray-400">No printers</p>
-                    <p className="text-xs text-gray-400 dark:text-gray-500">Assign a printer below</p>
+              <div className="flex-1 flex flex-col justify-between p-2.5 rounded-lg border border-gray-100 dark:border-gray-700 bg-slate-50/70 dark:bg-gray-900/40">
+                {sizeConfig.printers.length === 0 ? (
+                  <div className="text-center py-3 flex-1 flex flex-col justify-center">
+                    <p className="font-medium text-xs text-gray-400 dark:text-gray-500">No printer assigned</p>
                   </div>
-                )}
-                <div className="space-y-2 flex-1">
-                  {sizeConfig.printers.map((printerName) => {
-                    const printer = printers.find(p => p.name === printerName);
-                    return (
-                      <div
-                        key={`${size}-${printerName}`} 
-                        className="flex items-center justify-between p-2 rounded-lg bg-white dark:bg-gray-700 hover:shadow-md border border-gray-200 dark:border-gray-600 transition-all duration-200"
-                      >
-                        <div className="flex items-center flex-1 min-w-0">
-                          <div className={`w-2 h-2 rounded-full mr-2 flex-shrink-0 ${
-                            printer?.status === 'Ready' ? 'bg-green-500' : 'bg-yellow-500'
-                          }`}></div>
-                          <div className="flex-1 min-w-0">
-                            <p className="font-medium text-gray-900 dark:text-white text-xs truncate" title={printerName}>
-                              {printerName}
-                            </p>
-                            <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                              {printer?.status || 'Unknown'}
-                              {printer?.default && ' • Default'}
-                            </p>
+                ) : (
+                  <div className="space-y-1.5 flex-1">
+                    {sizeConfig.printers.map((printerName) => {
+                      const printer = printers.find(p => p.name === printerName);
+                      return (
+                        <div
+                          key={`${size}-${printerName}`} 
+                          className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700"
+                        >
+                          <div className="flex items-center flex-1 min-w-0">
+                            <div className={`w-2 h-2 rounded-full mr-2 flex-shrink-0 ${
+                              printer?.status === 'Ready' ? 'bg-emerald-500' : 'bg-amber-500'
+                            }`} />
+                            <div className="flex-1 min-w-0">
+                              <p className="font-medium text-gray-900 dark:text-white text-xs truncate" title={printerName}>
+                                {printerName}
+                              </p>
+                              <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
+                                {printer?.status || 'Unknown'}
+                                {printer?.default && ' · Default'}
+                              </p>
+                            </div>
                           </div>
-                        </div>
-                            
-                        <div className="flex items-center gap-1">
-
                           
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
                               handleRemovePrinter(size as PaperSize, printerName);
                             }}
-                            className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-all duration-200 ml-1 flex-shrink-0"
+                            className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-colors ml-1 flex-shrink-0"
                             title="Remove printer"
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
                 
                 {/* Inline Add Printer */}
                 <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">

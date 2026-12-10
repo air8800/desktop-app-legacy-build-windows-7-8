@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Upload, QrCode, Image, AlertCircle, Plus, Smartphone, CreditCard } from 'lucide-react';
+import { Upload, QrCode, AlertCircle, CheckCircle2 } from 'lucide-react';
 
 const QRUploader: React.FC = () => {
   const [qrImage, setQrImage] = useState<string | null>(null);
@@ -7,7 +7,6 @@ const QRUploader: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    // Load QR image from electron store on component mount
     const loadQRImage = async () => {
       try {
         if (window.electron) {
@@ -32,7 +31,7 @@ const QRUploader: React.FC = () => {
   const handleUpload = async () => {
     setIsUploading(true);
     setErrorMessage(null);
-    
+
     try {
       if (window.electron) {
         const result = await window.electron.uploadQRImage();
@@ -58,116 +57,87 @@ const QRUploader: React.FC = () => {
   };
 
   return (
-    <div className="card p-8 shadow-large">
-      <div className="flex items-center mb-8">
-        <div className="w-16 h-16 bg-gradient-secondary rounded-2xl flex items-center justify-center shadow-large mr-6">
-          <QrCode className="h-8 w-8 text-white" />
+    <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5 pb-4 border-b border-gray-100 dark:border-gray-700">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-lg flex items-center justify-center shrink-0">
+            <QrCode className="h-5 w-5" />
+          </div>
+          <div>
+            <h3 className="text-base font-semibold text-gray-900 dark:text-white">Payment QR Code</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              UPI QR displayed on printed payment slips and customer checkout
+            </p>
+          </div>
         </div>
-        <div>
-          <h2 className="text-3xl font-bold text-gray-900 dark:text-white">Payment QR Code</h2>
-          <p className="text-gray-600 dark:text-gray-400 text-lg">Upload your UPI payment QR code for customers</p>
-        </div>
+
+        <button
+          type="button"
+          onClick={handleUpload}
+          disabled={isUploading}
+          className="btn-secondary text-xs py-2 px-3.5 shrink-0 disabled:opacity-50"
+        >
+          <Upload className="h-3.5 w-3.5 mr-1.5" />
+          {isUploading ? 'Uploading...' : qrImage ? 'Change QR Image' : 'Upload QR Image'}
+        </button>
       </div>
 
-      {qrImage ? (
-        <div className="flex flex-col items-center mb-8">
-          <div className="bg-white p-8 rounded-3xl shadow-2xl mb-8 border-4 border-gray-100 dark:border-gray-600 max-w-sm">
-            <img 
-              src={qrImage} 
-              alt="Payment QR Code" 
-              className="w-full h-auto max-w-80 max-h-80 object-contain rounded-2xl"
-            />
-          </div>
-          <button
-            onClick={handleUpload}
-            disabled={isUploading}
-            className={`btn-primary shadow-large hover:shadow-xl ${isUploading ? 'opacity-50 cursor-not-allowed' : ''}`}
-          >
-            <Upload className="h-5 w-5 mr-3" />
-            {isUploading ? 'Uploading...' : 'Change QR Code'}
-          </button>
-        </div>
-      ) : (
-        <div className="mb-8">
-          <div 
-            className="flex flex-col items-center p-16 border-3 border-dashed border-gray-300 dark:border-gray-600 rounded-3xl cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-750 transition-all duration-300 hover:border-purple-400 dark:hover:border-purple-500 group bg-gradient-to-br from-gray-50/50 to-gray-100/50 dark:from-gray-800/50 dark:to-gray-700/50" 
-            onClick={handleUpload}
-          >
-            {/* FIXED: Removed demo QR, added proper icon */}
-            <div className="w-32 h-32 bg-gradient-to-br from-purple-100 to-pink-100 dark:from-purple-900/50 dark:to-pink-900/50 rounded-3xl flex items-center justify-center mb-8 group-hover:scale-110 transition-transform duration-300 shadow-large">
-              <div className="relative">
-                <QrCode className="h-16 w-16 text-purple-500 dark:text-purple-400 group-hover:text-purple-600 dark:group-hover:text-purple-300 transition-colors" />
-                <div className="absolute -bottom-2 -right-2 w-8 h-8 bg-purple-600 rounded-full flex items-center justify-center shadow-lg">
-                  <Plus className="h-5 w-5 text-white" />
-                </div>
-              </div>
-            </div>
-            <h3 className="text-2xl font-bold text-gray-700 dark:text-gray-300 mb-4 text-center">No payment QR code uploaded</h3>
-            <p className="text-lg text-gray-500 dark:text-gray-500 mb-8 text-center max-w-lg leading-relaxed">
-              Upload your UPI payment QR code (GPay, PhonePe, Paytm, etc.) that customers will use for payments
-            </p>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                handleUpload();
-              }}
-              disabled={isUploading}
-              className={`btn-primary shadow-large hover:shadow-xl ${isUploading ? 'opacity-50 cursor-not-allowed' : ''}`}
-            >
-              <Upload className="h-6 w-6 mr-3" />
-              {isUploading ? 'Uploading...' : 'Upload Payment QR Code'}
-            </button>
-          </div>
-        </div>
-      )}
-
       {errorMessage && (
-        <div className="alert-error mb-8 shadow-large">
-          <AlertCircle className="h-6 w-6 mr-3" />
-          <span className="text-lg">{errorMessage}</span>
+        <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/60 flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{errorMessage}</span>
         </div>
       )}
 
-      {/* Enhanced Instructions */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="alert-info shadow-large">
-          <div className="flex items-start">
-            <QrCode className="h-6 w-6 mr-4 mt-1 flex-shrink-0" />
-            <div>
-              <h3 className="font-bold text-lg mb-4">Payment QR Code Instructions</h3>
-              <ul className="text-base space-y-2">
-                <li>• Upload your UPI payment QR code (GPay, PhonePe, Paytm, etc.)</li>
-                <li>• Customers will see this QR code after placing orders</li>
-                <li>• Make sure the QR code is clear and scannable</li>
-                <li>• Supported formats: JPG, PNG, JPEG</li>
-                <li>• Recommended size: 300x300px or larger</li>
-              </ul>
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
+        <div className="md:col-span-5 flex flex-col items-center">
+          {qrImage ? (
+            <div
+              onClick={handleUpload}
+              className="group relative bg-white p-3.5 rounded-xl border border-gray-200 dark:border-gray-600 shadow-sm cursor-pointer hover:border-blue-400 transition-colors"
+              title="Click to replace QR image"
+            >
+              <img
+                src={qrImage}
+                alt="Payment QR Code"
+                className="w-44 h-44 object-contain rounded-lg"
+              />
             </div>
-          </div>
+          ) : (
+            <div
+              onClick={handleUpload}
+              className="w-full py-8 px-4 flex flex-col items-center justify-center border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-xl cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 hover:bg-slate-50/80 dark:hover:bg-gray-900/40 transition-colors"
+            >
+              <div className="w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-2.5">
+                <QrCode className="h-6 w-6" />
+              </div>
+              <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">
+                Click to upload UPI QR
+              </p>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
+                PNG or JPG (300×300px+)
+              </p>
+            </div>
+          )}
         </div>
 
-        <div className="card p-6 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/30 dark:to-emerald-900/30 border-green-200 dark:border-green-800">
-          <div className="flex items-start">
-            <Smartphone className="h-6 w-6 mr-4 mt-1 flex-shrink-0 text-green-600 dark:text-green-400" />
-            <div>
-              <h3 className="font-bold text-lg mb-4 text-green-800 dark:text-green-300">How Payment Works</h3>
-              <div className="space-y-3 text-sm text-green-700 dark:text-green-400">
-                <div className="flex items-center">
-                  <div className="w-6 h-6 bg-green-500 text-white rounded-full flex items-center justify-center text-xs font-bold mr-3">1</div>
-                  <span>Customer places order through web app</span>
-                </div>
-                <div className="flex items-center">
-                  <div className="w-6 h-6 bg-green-500 text-white rounded-full flex items-center justify-center text-xs font-bold mr-3">2</div>
-                  <span>They see your payment QR code with order total</span>
-                </div>
-                <div className="flex items-center">
-                  <div className="w-6 h-6 bg-green-500 text-white rounded-full flex items-center justify-center text-xs font-bold mr-3">3</div>
-                  <span>Customer scans QR and makes payment</span>
-                </div>
-                <div className="flex items-center">
-                  <div className="w-6 h-6 bg-green-500 text-white rounded-full flex items-center justify-center text-xs font-bold mr-3">4</div>
-                  <span>Order appears in your desktop app</span>
-                </div>
+        <div className="md:col-span-7 space-y-3">
+          <div className="bg-slate-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-xl p-4 space-y-2.5">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+              How Storefront Payment Works
+            </h4>
+            <div className="space-y-2 text-xs text-gray-600 dark:text-gray-300">
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+                <span>Upload your GPay, PhonePe, Paytm, or merchant UPI QR image.</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+                <span>Make sure the QR borders and modules are crisp and uncropped.</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+                <span>Paid orders sync straight into your Desktop print queue.</span>
               </div>
             </div>
           </div>

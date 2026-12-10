@@ -155,23 +155,27 @@ const CostConfig: React.FC<CostConfigProps> = ({
     return errors;
   };
 
-  const handleSetConfigForSize = (size: PaperSize, colorMode: 'Color' | 'BW', printType: 'Single' | 'Double') => {
+  const selectCombination = (size: PaperSize, colorMode: 'Color' | 'BW', printType: 'Single' | 'Double') => {
     setSelectedSize(size);
     setSelectedColorMode(colorMode);
     setSelectedPrintType(printType);
     setValidationErrors([]);
     setEditingTier(null);
     setEditingTierData(null);
-    
-    const existingConfig = costConfigs.find(c => 
-      c.paperSize === size && 
-      c.colorMode === colorMode && 
+
+    const existingConfig = costConfigs.find(c =>
+      c.paperSize === size &&
+      c.colorMode === colorMode &&
       c.printType === printType
     );
-    
+
     if (existingConfig) {
       setBasePricePerPage(existingConfig.basePricePerPage);
     }
+  };
+
+  const handleSetConfigForSize = (size: PaperSize, colorMode: 'Color' | 'BW', printType: 'Single' | 'Double') => {
+    selectCombination(size, colorMode, printType);
   };
 
   const handleAddOrUpdateConfig = async () => {
@@ -420,47 +424,63 @@ const CostConfig: React.FC<CostConfigProps> = ({
           Pricing Setup
         </h3>
         
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-          <div className="space-y-3">
-            <div className="form-group">
-              <label className="form-label">Paper Size</label>
-              <select
-                value={selectedSize}
-                onChange={(e) => setSelectedSize(e.target.value as PaperSize)}
-                className="input cursor-pointer"
-              >
-                {allPaperSizes.map(size => (
-                  <option key={size} value={size}>{size}</option>
-                ))}
-              </select>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-5">
+          <div className="form-group">
+            <label className="form-label">Paper Size</label>
+            <select
+              value={selectedSize}
+              onChange={(e) => selectCombination(e.target.value as PaperSize, selectedColorMode, selectedPrintType)}
+              className="input cursor-pointer"
+            >
+              {allPaperSizes.map(size => (
+                <option key={size} value={size}>{size}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">Color Mode</label>
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-gray-100 dark:bg-gray-700/70 border border-gray-200 dark:border-gray-600">
+              {([
+                { id: 'BW', label: 'B & W' },
+                { id: 'Color', label: 'Color' }
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => selectCombination(selectedSize, opt.id, selectedPrintType)}
+                  className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    selectedColorMode === opt.id
+                      ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
+                      : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="space-y-3">
-            <div className="form-group">
-              <label className="form-label">Color Mode</label>
-              <select
-                value={selectedColorMode}
-                onChange={(e) => setSelectedColorMode(e.target.value as 'Color' | 'BW')}
-                className="input cursor-pointer"
-              >
-                <option value="BW">Black & White</option>
-                <option value="Color">Color</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <div className="form-group">
-              <label className="form-label">Print Type</label>
-              <select
-                value={selectedPrintType}
-                onChange={(e) => setSelectedPrintType(e.target.value as 'Single' | 'Double')}
-                className="input cursor-pointer"
-              >
-                <option value="Single">Single Sided</option>
-                <option value="Double">Double Sided</option>
-              </select>
+          <div className="form-group">
+            <label className="form-label">Print Sides</label>
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-gray-100 dark:bg-gray-700/70 border border-gray-200 dark:border-gray-600">
+              {([
+                { id: 'Single', label: 'Single Side' },
+                { id: 'Double', label: 'Double Side' }
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => selectCombination(selectedSize, selectedColorMode, opt.id)}
+                  className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    selectedPrintType === opt.id
+                      ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
+                      : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
         </div>
@@ -514,24 +534,24 @@ const CostConfig: React.FC<CostConfigProps> = ({
             <button
               onClick={() => handleRemoveConfig(selectedSize, selectedColorMode, selectedPrintType)}
               disabled={isSyncing}
-              className="btn-danger shadow-large hover:shadow-xl disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 dark:text-red-400 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 px-3 py-2 rounded-lg transition-colors disabled:opacity-50"
             >
-              <Trash2 className="h-4 w-4 mr-2" />
-              Remove Configuration
+              <Trash2 className="h-3.5 w-3.5" />
+              Remove Plan
             </button>
           </div>
 
           {/* Bulk Pricing Tiers */}
           <div className="space-y-4">
-            <h4 className="font-bold text-gray-900 dark:text-white flex items-center">
-              <Calculator className="h-4 w-4 mr-2" />
+            <h4 className="font-semibold text-sm text-gray-900 dark:text-white flex items-center">
+              <Calculator className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
               Bulk Pricing Tiers
             </h4>
             
             {currentConfig.tiers.length > 0 ? (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
                 {currentConfig.tiers.map((tier) => (
-                  <div key={tier.id} className="card p-4 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200 dark:border-blue-800 hover:shadow-lg transition-all duration-300">
+                  <div key={tier.id} className="bg-white dark:bg-gray-800/80 rounded-xl border border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 p-4 transition-colors">
                     {editingTier === tier.id ? (
                       <div className="space-y-3" onClick={(e) => e.stopPropagation()}>
                         <div className="form-group">
@@ -606,22 +626,23 @@ const CostConfig: React.FC<CostConfigProps> = ({
                       </div>
                     ) : (
                       <div className="cursor-pointer" onClick={() => handleEditTier(tier)}>
-                        <div className="flex justify-between items-start mb-3">
-                          <div className="flex-1">
-                            <h5 className="font-bold text-blue-800 dark:text-blue-300">{tier.name}</h5>
-                            <p className="text-blue-600 dark:text-blue-400 text-sm">
-                              {tier.minQuantity} - {tier.maxQuantity || '∞'} pages
+                        <div className="flex justify-between items-start gap-2 mb-3">
+                          <div className="min-w-0 flex-1">
+                            <h5 className="font-semibold text-sm text-gray-900 dark:text-white truncate">{tier.name}</h5>
+                            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                              {tier.minQuantity} – {tier.maxQuantity || '∞'} pages
                             </p>
                           </div>
-                          <div className="flex gap-2">
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleEditTier(tier);
                               }}
-                              className="p-1 text-blue-600 hover:text-blue-800 hover:bg-blue-100 dark:hover:bg-blue-800 rounded transition-colors"
+                              className="p-1.5 text-gray-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-colors"
+                              title="Edit tier"
                             >
-                              <Edit3 className="h-3 w-3" />
+                              <Edit3 className="h-3.5 w-3.5" />
                             </button>
                             <button
                               onClick={(e) => {
@@ -629,25 +650,24 @@ const CostConfig: React.FC<CostConfigProps> = ({
                                 handleRemoveTier(tier.id);
                               }}
                               disabled={isSyncing}
-                              className="p-1 text-red-600 hover:text-red-800 hover:bg-red-100 dark:hover:bg-red-800 rounded transition-colors disabled:opacity-50"
+                              className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg transition-colors disabled:opacity-50"
+                              title="Delete tier"
                             >
-                              <Trash2 className="h-3 w-3" />
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </div>
                         
-                        <div className="bg-white dark:bg-gray-800 rounded-lg p-3">
-                          <div className="flex justify-between items-center">
-                            <span className="text-gray-600 dark:text-gray-400 text-sm">Price per page:</span>
-                            <span className="text-lg font-bold text-blue-600 dark:text-blue-400">₹{tier.pricePerPage.toFixed(2)}</span>
+                        <div className="bg-slate-50 dark:bg-gray-900/50 border border-gray-100 dark:border-gray-700 rounded-lg px-3 py-2.5 flex items-center justify-between">
+                          <div>
+                            <span className="text-base font-bold text-gray-900 dark:text-white tabular-nums">₹{tier.pricePerPage.toFixed(2)}</span>
+                            <span className="text-xs text-gray-500 dark:text-gray-400 ml-1">/ page</span>
                           </div>
-                          <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                            Savings: ₹{(currentConfig.basePricePerPage - tier.pricePerPage).toFixed(2)} per page
-                          </div>
-                        </div>
-                        
-                        <div className="mt-3 text-center">
-                          <span className="text-xs text-blue-600 dark:text-blue-400 font-medium">Click to edit</span>
+                          {currentConfig.basePricePerPage > tier.pricePerPage && (
+                            <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                              Save ₹{(currentConfig.basePricePerPage - tier.pricePerPage).toFixed(2)}/p
+                            </span>
+                          )}
                         </div>
                       </div>
                     )}
