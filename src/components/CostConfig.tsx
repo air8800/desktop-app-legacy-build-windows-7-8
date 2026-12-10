@@ -385,43 +385,39 @@ const CostConfig: React.FC<CostConfigProps> = ({
   const currentConfig = getConfigForSelection();
 
   return (
-    <div className="space-y-6">
-      {/* Header Section */}
-      <div className="card p-6 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200 dark:border-blue-800 shadow-large">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center">
-            <div className="w-12 h-12 bg-gradient-primary rounded-xl flex items-center justify-center shadow-large mr-4">
-              <IndianRupee className="h-6 w-6 text-white" />
-            </div>
-            <div>
-              <h2 className="text-xl font-bold text-blue-800 dark:text-blue-300">Cost Configuration</h2>
-              <p className="text-blue-600 dark:text-blue-400">Set competitive pricing with bulk discounts to maximize revenue</p>
-            </div>
+    <div className="space-y-5">
+      {/* Slim Action Toolbar */}
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-gray-900 dark:text-white">Per-Page Pricing & Tiers</h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              Set base ₹ rates by paper size, color, and side, plus bulk quantity discounts
+            </p>
           </div>
           {isSyncing && (
-            <div className="flex items-center text-blue-600 dark:text-blue-400">
-              <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mr-2"></div>
-              <span className="text-sm font-medium">Syncing to web app...</span>
-            </div>
-          )}
-          {/* 🔥 NEW: Force Sync Button */}
-          {!isSyncing && costConfigs.length > 0 && (
-            <button
-              onClick={handleForceSyncConfigs}
-              className="btn-primary shadow-large hover:shadow-xl"
-            >
-              <RefreshCw className="h-4 w-4 mr-2" />
-              Force Sync All Pricing
-            </button>
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
+              <span className="w-3 h-3 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+              Syncing…
+            </span>
           )}
         </div>
+        {!isSyncing && costConfigs.length > 0 && (
+          <button
+            onClick={handleForceSyncConfigs}
+            className="btn-secondary text-sm py-2 px-3.5 shrink-0"
+          >
+            <RefreshCw className="h-4 w-4 mr-1.5" />
+            Sync All Pricing
+          </button>
+        )}
       </div>
 
       {/* Selection Controls */}
-      <div className="card p-6 shadow-large">
-        <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center">
-          <Target className="h-5 w-5 mr-2" />
-          Configuration Setup
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 shadow-sm">
+        <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-4 flex items-center">
+          <Target className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
+          Pricing Setup
         </h3>
         
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
@@ -493,7 +489,7 @@ const CostConfig: React.FC<CostConfigProps> = ({
             <button
               onClick={handleAddOrUpdateConfig}
               disabled={isSyncing}
-              className="w-full btn-primary shadow-large hover:shadow-xl transform hover:scale-105 transition-all duration-300 disabled:opacity-50"
+              className="w-full btn-primary py-2.5 disabled:opacity-50"
             >
               <Save className="h-4 w-4 mr-2" />
               {currentConfig ? 'Update Base Price' : 'Set Base Price'}
@@ -504,7 +500,7 @@ const CostConfig: React.FC<CostConfigProps> = ({
 
       {/* Current Configuration Display */}
       {currentConfig && (
-        <div className="card p-6 shadow-large">
+        <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 shadow-sm">
           <div className="flex flex-col lg:flex-row lg:justify-between lg:items-center mb-6 gap-4">
             <div>
               <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center">
@@ -682,29 +678,29 @@ const CostConfig: React.FC<CostConfigProps> = ({
             )}
 
             {/* Add New Tier Form */}
-            <div className="card p-6 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200 dark:border-blue-800 shadow-large">
-              <h5 className="font-bold text-blue-800 dark:text-blue-300 mb-4 flex items-center">
-                <Plus className="h-4 w-4 mr-2" />
+            <div className="bg-slate-50/80 dark:bg-gray-900/40 rounded-xl border border-gray-200 dark:border-gray-700 p-5">
+              <h5 className="font-semibold text-sm text-gray-900 dark:text-white mb-4 flex items-center">
+                <Plus className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
                 Add New Bulk Pricing Tier
               </h5>
               
               <div className="space-y-4">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <div className="form-group">
-                    <label className="form-label text-blue-800 dark:text-blue-300">Tier Name</label>
+                    <label className="form-label">Tier Name</label>
                     <input
                       type="text"
                       placeholder="e.g., Small Bulk, Large Order"
                       value={newTier.name}
                       onChange={(e) => setNewTier({ ...newTier, name: e.target.value })}
-                      className="input cursor-visible border-blue-300 dark:border-blue-600 focus:ring-blue-500"
+                      className="input cursor-visible"
                       autoComplete="off"
                       spellCheck="false"
                     />
                   </div>
                   
                   <div className="form-group">
-                    <label className="form-label text-blue-800 dark:text-blue-300">Price per Page (₹)</label>
+                    <label className="form-label">Price per Page (₹)</label>
                     <div className="relative">
                       <span className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-500 font-semibold">₹</span>
                       <input
@@ -714,7 +710,7 @@ const CostConfig: React.FC<CostConfigProps> = ({
                         placeholder="0.50"
                         value={newTier.pricePerPage}
                         onChange={(e) => setNewTier({ ...newTier, pricePerPage: parseFloat(e.target.value) || 0 })}
-                        className="input pl-8 cursor-visible border-blue-300 dark:border-blue-600 focus:ring-blue-500"
+                        className="input pl-8 cursor-visible"
                       />
                     </div>
                   </div>
@@ -722,26 +718,26 @@ const CostConfig: React.FC<CostConfigProps> = ({
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                   <div className="form-group">
-                    <label className="form-label text-blue-800 dark:text-blue-300">Min Quantity</label>
+                    <label className="form-label">Min Quantity</label>
                     <input
                       type="number"
                       min="1"
                       placeholder="1"
                       value={newTier.minQuantity}
                       onChange={(e) => setNewTier({ ...newTier, minQuantity: parseInt(e.target.value) || 1 })}
-                      className="input cursor-visible border-blue-300 dark:border-blue-600 focus:ring-blue-500"
+                      className="input cursor-visible"
                     />
                   </div>
                   
                   <div className="form-group">
-                    <label className="form-label text-blue-800 dark:text-blue-300">Max Quantity (optional)</label>
+                    <label className="form-label">Max Quantity (optional)</label>
                     <input
                       type="number"
                       min={newTier.minQuantity}
                       placeholder="Leave empty for unlimited"
                       value={newTier.maxQuantity || ''}
                       onChange={(e) => setNewTier({ ...newTier, maxQuantity: e.target.value ? parseInt(e.target.value) : null })}
-                      className="input cursor-visible border-blue-300 dark:border-blue-600 focus:ring-blue-500"
+                      className="input cursor-visible"
                     />
                   </div>
                   
@@ -749,7 +745,7 @@ const CostConfig: React.FC<CostConfigProps> = ({
                     <button
                       onClick={handleAddTier}
                       disabled={!newTier.name.trim() || isSyncing}
-                      className="w-full btn-primary shadow-large hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full btn-primary py-2.5 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <Plus className="h-4 w-4 mr-2" />
                       Add Tier
@@ -763,16 +759,15 @@ const CostConfig: React.FC<CostConfigProps> = ({
       )}
 
       {/* All Configurations Overview */}
-      <div className="card p-6 shadow-large">
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 shadow-sm">
         <div className="flex justify-between items-center mb-4">
-          <h3 className="text-lg font-bold text-gray-900 dark:text-white">All Cost Configurations</h3>
+          <h3 className="text-base font-semibold text-gray-900 dark:text-white">Saved Price Plans</h3>
           
-          {/* 🔥 NEW: Force Sync Button */}
           {costConfigs.length > 0 && (
             <button
               onClick={handleForceSyncConfigs}
               disabled={isSyncing}
-              className="btn-primary shadow-large hover:shadow-xl disabled:opacity-50"
+              className="btn-secondary text-sm py-2 px-3.5 disabled:opacity-50"
             >
               {isSyncing ? (
                 <div className="flex items-center">
@@ -791,17 +786,20 @@ const CostConfig: React.FC<CostConfigProps> = ({
         
         {costConfigs.length > 0 ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
-            {costConfigs.map((config, index) => (
+            {costConfigs.map((config) => (
               <div 
                 key={`${config.paperSize}-${config.colorMode}-${config.printType}`} 
-                className="card p-4 cursor-pointer hover:shadow-xl transition-all duration-300 border-2 border-transparent hover:border-blue-200 dark:hover:border-blue-700 animate-scale-in transform hover:scale-105"
-                style={{ animationDelay: `${index * 100}ms` }}
+                className={`rounded-xl p-4 cursor-pointer transition-colors border ${
+                  selectedSize === config.paperSize && selectedColorMode === config.colorMode && selectedPrintType === config.printType
+                    ? 'border-blue-400 dark:border-blue-500 bg-blue-50/40 dark:bg-blue-950/20'
+                    : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/70 hover:border-blue-300 dark:hover:border-blue-600'
+                }`}
                 onClick={() => handleSetConfigForSize(config.paperSize, config.colorMode, config.printType)}
               >
                 <div className="flex justify-between items-start mb-3">
                   <div className="flex items-center min-w-0 flex-1">
-                    <div className="w-10 h-10 bg-gradient-to-r from-blue-500 to-indigo-500 rounded-lg flex items-center justify-center shadow-soft mr-3 shrink-0" title={config.paperSize}>
-                      <span className="text-white font-bold text-xs">
+                    <div className="w-9 h-9 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded-lg flex items-center justify-center mr-3 shrink-0" title={config.paperSize}>
+                      <span className="text-blue-700 dark:text-blue-300 font-bold text-xs">
                         {config.paperSize.length > 4 ? config.paperSize.slice(0, 4) : config.paperSize}
                       </span>
                     </div>
@@ -870,27 +868,13 @@ const CostConfig: React.FC<CostConfigProps> = ({
         )}
       </div>
 
-      {/* Real-time Status */}
-      <div className="card p-4 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200 dark:border-blue-800 shadow-large">
-        <div className="flex items-center text-blue-800 dark:text-blue-300">
-          <div className="w-3 h-3 bg-blue-500 rounded-full mr-3 animate-pulse"></div>
-          <CheckCircle className="h-5 w-5 mr-2" />
-          <span className="font-semibold">Configuration changes are automatically synced to your web app in real-time</span>
+      {/* Sync Status Footnote */}
+      <div className="bg-slate-50 dark:bg-gray-800/70 rounded-xl border border-gray-200 dark:border-gray-700 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600 dark:text-gray-300">
+        <div className="flex items-center gap-2 font-medium">
+          <CheckCircle className="h-4 w-4 text-emerald-500 shrink-0" />
+          <span>Rates & bulk discounts sync directly to your web shop and WhatsApp order quotes.</span>
         </div>
-        <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div className="flex items-center">
-            <CheckCircle className="h-3 w-3 text-blue-600 mr-2" />
-            <span>Instant price updates</span>
-          </div>
-          <div className="flex items-center">
-            <CheckCircle className="h-3 w-3 text-blue-600 mr-2" />
-            <span>Dynamic bulk discounts</span>
-          </div>
-          <div className="flex items-center">
-            <CheckCircle className="h-3 w-3 text-blue-600 mr-2" />
-            <span>Real-time cost calculator</span>
-          </div>
-        </div>
+        <span className="text-gray-400 dark:text-gray-500">Live rate calculation</span>
       </div>
     </div>
   );

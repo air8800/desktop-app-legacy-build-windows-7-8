@@ -503,53 +503,50 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
   };
 
   return (
-    <div className="space-y-6 h-full">
-      {/* Header Section */}
-      <div className="card p-6 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200 dark:border-blue-800 shadow-large">
-        <div className="flex flex-col lg:flex-row lg:justify-between lg:items-center gap-4">
-          <div className="flex items-center">
-            <div className="w-12 h-12 bg-gradient-primary rounded-xl flex items-center justify-center shadow-large mr-4">
-              <Settings className="h-6 w-6 text-white" />
-            </div>
-            <div>
-              <h2 className="text-xl font-bold text-blue-800 dark:text-blue-300">Paper Size Configuration</h2>
-              <p className="text-blue-600 dark:text-blue-400">Assign printers to different paper sizes for optimal workflow</p>
-            </div>
+    <div className="space-y-5 h-full">
+      {/* Slim Toolbar Strip (replaces redundant gradient banner) */}
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-gray-900 dark:text-white">
+              Paper Size Routing
+            </h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              Assign which printer handles each paper size automatically
+            </p>
           </div>
-          <div className="flex gap-2">
-            <button
-              onClick={() => setShowTestPrintPanel(!showTestPrintPanel)}
-              className="btn-secondary shadow-large hover:shadow-xl transform hover:scale-105 transition-all duration-300"
-            >
-              <FileText className="h-4 w-4 mr-2" />
-              Test Print Panel
-            </button>
-            <button
-              onClick={() => setShowCustomSizeInput(true)}
-              className="btn-primary shadow-large hover:shadow-xl transform hover:scale-105 transition-all duration-300"
-            >
-              <Plus className="h-4 w-4 mr-2" />
-              Add Custom Size
-            </button>
-          </div>
+          {isSyncing && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
+              <span className="w-3 h-3 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+              Syncing…
+            </span>
+          )}
         </div>
-        
-        {/* Sync Status Indicator */}
-        {isSyncing && (
-          <div className="mt-4 flex items-center text-blue-600 dark:text-blue-400">
-            <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mr-2"></div>
-            <span className="text-sm font-medium">Syncing printer configurations to web app...</span>
-          </div>
-        )}
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => setShowTestPrintPanel(!showTestPrintPanel)}
+            className="btn-secondary text-sm py-2 px-3.5"
+          >
+            <FileText className="h-4 w-4 mr-1.5" />
+            Test Print
+          </button>
+          <button
+            onClick={() => setShowCustomSizeInput(true)}
+            className="btn-primary text-sm py-2 px-3.5"
+          >
+            <Plus className="h-4 w-4 mr-1.5" />
+            Add Custom Size
+          </button>
+        </div>
       </div>
 
-      {/* 🔥 NEW: Test Print Panel */}
+      {/* Test Print Panel */}
       {showTestPrintPanel && (
-        <div className="card p-6 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/30 dark:to-emerald-900/30 border-green-200 dark:border-green-800 shadow-large animate-scale-in">
+        <div className="bg-white dark:bg-gray-800 rounded-xl border border-emerald-200 dark:border-emerald-800/70 p-5 shadow-sm">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-bold text-green-800 dark:text-green-300 flex items-center">
-              <FileText className="h-5 w-5 mr-2" />
-              Test Print Different Paper Sizes
+            <h3 className="text-base font-semibold text-gray-900 dark:text-white flex items-center">
+              <FileText className="h-4 w-4 mr-2 text-emerald-600 dark:text-emerald-400" />
+              Test Print Paper Sizes
             </h3>
             <button
               onClick={() => setShowTestPrintPanel(false)}
@@ -598,16 +595,16 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                 <button
                   onClick={createAndPrintTestImage}
                   disabled={!testPrintPrinter || isCreatingTestFile}
-                  className="btn-primary py-3 shadow-large hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="btn-primary py-2.5 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isCreatingTestFile ? (
                     <div className="flex items-center justify-center">
-                      <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin mr-3"></div>
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2"></div>
                       Printing Test Image...
                     </div>
                   ) : (
                     <div className="flex items-center justify-center">
-                      <FileImage className="h-5 w-5 mr-3" />
+                      <FileImage className="h-4 w-4 mr-2" />
                       Print Test Image on {testPrintSize}
                     </div>
                   )}
@@ -616,7 +613,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                 <button
                   onClick={createAndPrintTestPdf}
                   disabled={!testPrintPrinter || isCreatingTestFile}
-                  className="btn-secondary py-3 shadow-large hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="btn-secondary py-2.5 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isCreatingTestFile ? (
                     <div className="flex items-center justify-center">
@@ -653,23 +650,23 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
 
       {/* Custom Size Input Modal */}
       {showCustomSizeInput && (
-        <div className="card p-6 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200 dark:border-blue-800 shadow-large animate-scale-in">
+        <div className="bg-white dark:bg-gray-800 rounded-xl border border-blue-200 dark:border-blue-800/70 p-5 shadow-sm">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-bold text-blue-800 dark:text-blue-300 flex items-center">
-              <Plus className="h-5 w-5 mr-2" />
+            <h3 className="text-base font-semibold text-gray-900 dark:text-white flex items-center">
+              <Plus className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
               Add Custom Paper Size
             </h3>
             <button
               onClick={() => setShowCustomSizeInput(false)}
-              className="p-2 hover:bg-blue-100 dark:hover:bg-blue-800 rounded-lg transition-colors"
+              className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
             >
-              <X className="h-5 w-5 text-blue-600 dark:text-blue-400" />
+              <X className="h-4 w-4 text-gray-500 dark:text-gray-400" />
             </button>
           </div>
           <div className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="form-group md:col-span-2">
-                <label className="form-label text-blue-800 dark:text-blue-300">Custom Paper Size Name</label>
+                <label className="form-label">Custom Paper Size Name</label>
                 <input
                   type="text"
                   value={customSizeName}
@@ -716,14 +713,14 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
               <button
                 onClick={handleAddCustomSize}
                 disabled={!customSizeName.trim() || !customSizeWidth || !customSizeHeight || isSyncing}
-                className="btn-primary flex-1 shadow-large hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
+                className="btn-primary flex-1 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <CheckCircle className="h-4 w-4 mr-2" />
                 Add Custom Size
               </button>
               <button
                 onClick={() => setShowCustomSizeInput(false)}
-                className="btn-secondary flex-1 shadow-large hover:shadow-xl"
+                className="btn-secondary flex-1"
               >
                 Cancel
               </button>
@@ -733,10 +730,10 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
       )}
 
       {/* Configuration Controls */}
-      <div className="card p-6 shadow-large">
-        <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center">
-          <Monitor className="h-5 w-5 mr-2" />
-          Quick Configuration
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 shadow-sm">
+        <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-4 flex items-center">
+          <Monitor className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
+          Quick Assignment
         </h3>
         
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -954,13 +951,13 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
           return (
             <div 
               key={size} 
-              className="card p-4 hover:shadow-xl transition-all duration-300 border-2 border-transparent hover:border-blue-200 dark:hover:border-blue-700 flex flex-col h-full min-h-[300px]"
+              className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 p-4 transition-colors flex flex-col h-full min-h-[280px] shadow-sm"
             >
               {/* Card Header */}
               <div className="flex justify-between items-start mb-4 flex-shrink-0">
                 <div className="flex items-center min-w-0 flex-1">
-                  <div className="w-8 h-8 bg-gradient-to-r from-blue-500 to-indigo-500 rounded-lg flex items-center justify-center shadow-soft mr-2 flex-shrink-0">
-                    <span className="text-white font-bold text-xs">{size.length > 4 ? size.substring(0, 4) : size}</span>
+                  <div className="w-8 h-8 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded-lg flex items-center justify-center mr-2.5 flex-shrink-0">
+                    <span className="text-blue-700 dark:text-blue-300 font-bold text-xs">{size.length > 4 ? size.substring(0, 4) : size}</span>
                   </div>
                   <div className="min-w-0 flex-1">
                     <h3 className="font-bold text-gray-900 dark:text-white text-sm truncate" title={size}>
@@ -1077,27 +1074,13 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
         })}
       </div>
 
-      {/* Real-time Status */}
-      <div className="card p-4 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200 dark:border-blue-800 shadow-large">
-        <div className="flex items-center text-blue-800 dark:text-blue-300">
-          <div className="w-3 h-3 bg-blue-500 rounded-full mr-3 animate-pulse"></div>
-          <CheckCircle className="h-5 w-5 mr-2" />
-          <span className="font-semibold">Configuration changes are automatically synced to your web app in real-time</span>
+      {/* Sync Footnote */}
+      <div className="bg-slate-50 dark:bg-gray-800/70 rounded-xl border border-gray-200 dark:border-gray-700 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600 dark:text-gray-300">
+        <div className="flex items-center gap-2 font-medium">
+          <CheckCircle className="h-4 w-4 text-emerald-500 shrink-0" />
+          <span>Paper-size changes automatically sync to your customer web app and printer routing.</span>
         </div>
-        <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div className="flex items-center">
-            <CheckCircle className="h-3 w-3 text-blue-600 mr-2" />
-            <span>Instant updates to customer app</span>
-          </div>
-          <div className="flex items-center">
-            <CheckCircle className="h-3 w-3 text-blue-600 mr-2" />
-            <span>Automatic printer availability</span>
-          </div>
-          <div className="flex items-center">
-            <CheckCircle className="h-3 w-3 text-blue-600 mr-2" />
-            <span>Smart load balancing</span>
-          </div>
-        </div>
+        <span className="text-gray-400 dark:text-gray-500">Instant availability updates</span>
       </div>
     </div>
   );

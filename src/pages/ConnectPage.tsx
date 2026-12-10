@@ -19,7 +19,10 @@ import {
   Search,
   IndianRupee,
   ShieldCheck,
-  Wifi
+  Wifi,
+  ChevronDown,
+  ArrowUpRight,
+  X
 } from 'lucide-react';
 import {
   getPrintJobs,
@@ -79,6 +82,7 @@ interface SharedFileHistoryEntry {
 }
 
 type ConnectTab = 'orders' | 'files' | 'numbers';
+type OrderFilter = 'all' | 'paid' | 'pending';
 type HistoryFilter = 'all' | 'printed' | 'paid' | 'pending' | 'expired';
 
 interface ConnectPageProps {
@@ -103,10 +107,13 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
   const [sharedFilesHistory, setSharedFilesHistory] = useState<SharedFileHistoryEntry[]>([]);
 
   const [activeTab, setActiveTab] = useState<ConnectTab>('orders');
+  const [orderFilter, setOrderFilter] = useState<OrderFilter>('all');
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedEntryIds, setExpandedEntryIds] = useState<Record<string, boolean>>({});
+  const [isCornerCardOpen, setIsCornerCardOpen] = useState<boolean>(false);
 
+  const cornerCardRef = useRef<HTMLDivElement | null>(null);
   const shopId = currentUser?.shopId || localStorage.getItem('shop-id') || '';
   const loginId = currentUser?.id || shopId || 'local';
   const loginLabel = currentUser?.email || currentUser?.id || shopId || 'Current Account';
@@ -296,6 +303,31 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
     };
   }, [applyStatus, loginId, shopId, currentUser?.id, currentUser?.email, pushHistoryToCloud, pushSharedFilesToCloud]);
 
+  // Close expanded corner device drawer on outside click, Escape, or disconnect
+  useEffect(() => {
+    if (status !== 'CONNECTED') {
+      setIsCornerCardOpen(false);
+    }
+  }, [status]);
+
+  useEffect(() => {
+    if (!isCornerCardOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (cornerCardRef.current && !cornerCardRef.current.contains(e.target as Node)) {
+        setIsCornerCardOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsCornerCardOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [isCornerCardOpen]);
+
   const runAction = async (action?: () => Promise<any>) => {
     if (!action || isBusy) return;
     setIsBusy(true);
@@ -374,6 +406,12 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
   const paidCount = visibleJobs.filter(isJobPaid).length;
   const pendingCount = visibleJobs.length - paidCount;
   const printedCount = visibleJobs.filter(isJobPrinted).length;
+
+  const filteredVisibleJobs = useMemo(() => {
+    if (orderFilter === 'paid') return visibleJobs.filter(isJobPaid);
+    if (orderFilter === 'pending') return visibleJobs.filter(j => !isJobPaid(j));
+    return visibleJobs;
+  }, [visibleJobs, orderFilter]);
 
   const isHistoryPrinted = (entry: SharedFileHistoryEntry) =>
     String(entry.orderStatus || '').toUpperCase() === 'PRINTED';
@@ -576,23 +614,27 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
             pill: 'bg-gray-100 text-gray-600 border-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700'
           };
 
+  const isConnected = status === 'CONNECTED';
+
   return (
-    <div className="container-max-space space-y-6 animate-fade-in">
-      {/* Page Header matching Printers / Settings theme */}
+    <div className="container-max-space space-y-5 animate-fade-in">
+      {/* Page Header + Corner Expandable Connected Device Widget */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="flex items-start sm:items-center gap-3.5">
-          <div className="w-12 h-12 bg-gradient-primary rounded-xl flex items-center justify-center shadow-soft shrink-0">
-            <Smartphone className="w-6 h-6 text-white" />
+          <div className="w-11 h-11 bg-gradient-primary rounded-xl flex items-center justify-center shadow-soft shrink-0">
+            <Smartphone className="w-5 h-5 text-white" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-2xl font-bold text-gray-900 dark:text-white tracking-tight">
                 WhatsApp Connect
               </h1>
-              <span className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border ${statusPill.pill}`}>
-                <span className={`w-2 h-2 rounded-full ${statusPill.dot}`} />
-                {statusPill.label}
-              </span>
+              {!isConnected && (
+                <span className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border ${statusPill.pill}`}>
+                  <span className={`w-2 h-2 rounded-full ${statusPill.dot}`} />
+                  {statusPill.label}
+                </span>
+              )}
             </div>
             <p className="text-sm text-gray-600 dark:text-gray-400 mt-0.5">
               Receive print orders over WhatsApp automatically, track every shared file, and move paid orders straight to Dashboard.
@@ -600,72 +642,292 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
           </div>
         </div>
 
-        {/* Account pill */}
-        <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-sm text-xs text-gray-600 dark:text-gray-300 self-start lg:self-auto">
-          <ShieldCheck className="w-4 h-4 text-blue-500 shrink-0" />
-          <span className="truncate max-w-[220px]" title={loginLabel}>
-            Account: <span className="font-semibold text-gray-900 dark:text-white">{loginLabel}</span>
-          </span>
+        {/* Top-Right Corner Controls: Account pill + Expandable Connected Device Pill */}
+        <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto" ref={cornerCardRef}>
+          <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-xs text-gray-600 dark:text-gray-300">
+            <ShieldCheck className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+            <span className="truncate max-w-[190px]" title={loginLabel}>
+              <span className="font-semibold text-gray-900 dark:text-white">{loginLabel}</span>
+            </span>
+          </div>
+
+          {isConnected && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsCornerCardOpen(prev => !prev)}
+                aria-expanded={isCornerCardOpen}
+                className={`group inline-flex items-center gap-2.5 pl-3 pr-2.5 py-1.5 rounded-xl border text-xs font-semibold shadow-sm transition-all duration-200 cursor-pointer ${
+                  isPaused
+                    ? 'bg-amber-50 hover:bg-amber-100/90 text-amber-800 border-amber-200 dark:bg-amber-900/30 dark:hover:bg-amber-900/50 dark:text-amber-200 dark:border-amber-800/60'
+                    : 'bg-white hover:bg-emerald-50/70 text-gray-900 border-emerald-200 dark:bg-gray-800 dark:hover:bg-emerald-950/30 dark:text-white dark:border-emerald-800/60'
+                } ${isCornerCardOpen ? 'ring-2 ring-blue-500/30 border-blue-400 dark:border-blue-500' : ''}`}
+                title="Click to manage connected WhatsApp number"
+              >
+                <span className={`w-2 h-2 rounded-full shrink-0 ${isPaused ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'}`} />
+                <span className="flex flex-col items-start leading-tight text-left">
+                  <span className="text-[10px] font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                    {isPaused ? 'Bot Paused' : 'WhatsApp Live'}
+                  </span>
+                  <span className="text-xs font-bold tabular-nums">
+                    {user ? `+${user}` : 'Connected'}
+                  </span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-gray-400 transition-transform duration-200 ${
+                    isCornerCardOpen ? 'rotate-180 text-blue-600 dark:text-blue-400' : 'group-hover:text-gray-600 dark:group-hover:text-gray-200'
+                  }`}
+                />
+              </button>
+
+              {/* Smoothly Animated Expandable Corner Card */}
+              <div
+                className={`absolute right-0 mt-2 w-80 sm:w-[340px] z-50 origin-top-right transition-all duration-200 ease-out ${
+                  isCornerCardOpen
+                    ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto'
+                    : 'opacity-0 scale-95 -translate-y-2 pointer-events-none'
+                }`}
+              >
+                <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700 p-5">
+                  <div className="flex items-start justify-between gap-3 mb-4">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                          isPaused
+                            ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-500'
+                            : 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-500'
+                        }`}
+                      >
+                        {isPaused ? <PauseCircle className="w-6 h-6" /> : <CheckCircle2 className="w-6 h-6" />}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-gray-900 dark:text-white">
+                          {isPaused ? 'Bot Paused' : 'WhatsApp Connected'}
+                        </p>
+                        {user && (
+                          <p className={`text-xs font-semibold inline-flex items-center gap-1 mt-0.5 ${
+                            isPaused ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
+                          }`}>
+                            <Wifi className="w-3 h-3" />
+                            +{user}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsCornerCardOpen(false)}
+                      className="p-1 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      aria-label="Close WhatsApp status panel"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed mb-4">
+                    {isPaused
+                      ? 'Your number stays linked, but automated replies and new file intake are paused.'
+                      : 'Receiving files and guiding customers through print preferences automatically.'}
+                  </p>
+
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={handleTogglePause}
+                      disabled={isBusy}
+                      className={`w-full inline-flex items-center justify-center gap-2 font-medium py-2 px-3.5 rounded-xl text-xs transition-colors disabled:opacity-50 ${
+                        isPaused
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-900/20 dark:hover:bg-amber-900/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800/60'
+                      }`}
+                    >
+                      {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                      <span>{isPaused ? 'Resume WhatsApp Bot' : 'Pause WhatsApp Bot'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCornerCardOpen(false);
+                        handleResetAndFreshQR();
+                      }}
+                      disabled={isBusy}
+                      className="w-full inline-flex items-center justify-center gap-2 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800/50 disabled:opacity-50 font-medium py-2 px-3.5 rounded-xl text-xs transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isBusy ? 'Resetting...' : 'Remove Number & Fresh QR'}</span>
+                    </button>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-gray-100 dark:border-gray-700 flex items-start gap-2">
+                    <Lock className="w-3.5 h-3.5 text-blue-500 shrink-0 mt-0.5" />
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed">
+                      Files stay preview-locked until paid. Only completed printed orders can be deleted.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Compact Stats Bar */}
+      {/* Clickable Navigation Stats Bar */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="card p-4 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('orders');
+            setOrderFilter('all');
+          }}
+          className={`group text-left bg-white dark:bg-gray-800 rounded-xl p-4 border transition-all duration-200 cursor-pointer flex items-center justify-between ${
+            activeTab === 'orders' && orderFilter === 'all'
+              ? 'border-blue-400 dark:border-blue-500 ring-2 ring-blue-500/15 shadow-sm'
+              : 'border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-700 hover:shadow-sm'
+          }`}
+        >
           <div>
-            <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Live Orders</p>
-            <p className="text-xl font-bold text-gray-900 dark:text-white mt-0.5">{visibleJobs.length}</p>
+            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 flex items-center gap-1">
+              <span>Live Orders</span>
+              <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 text-blue-500 transition-opacity" />
+            </p>
+            <p className="text-xl font-bold text-gray-900 dark:text-white mt-0.5 tabular-nums">{visibleJobs.length}</p>
           </div>
-          <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-900/30 flex items-center justify-center">
+          <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-900/30 flex items-center justify-center shrink-0">
             <Printer className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-        </div>
+        </button>
 
-        <div className="card p-4 flex items-center justify-between">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            setActiveTab('orders');
+            setOrderFilter(prev => (prev === 'paid' ? 'pending' : prev === 'pending' ? 'all' : 'paid'));
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveTab('orders');
+              setOrderFilter(prev => (prev === 'paid' ? 'pending' : prev === 'pending' ? 'all' : 'paid'));
+            }
+          }}
+          className={`group text-left bg-white dark:bg-gray-800 rounded-xl p-4 border transition-all duration-200 cursor-pointer flex items-center justify-between ${
+            activeTab === 'orders' && (orderFilter === 'paid' || orderFilter === 'pending')
+              ? 'border-emerald-400 dark:border-emerald-500 ring-2 ring-emerald-500/15 shadow-sm'
+              : 'border-gray-200 dark:border-gray-700 hover:border-emerald-300 dark:hover:border-emerald-700 hover:shadow-sm'
+          }`}
+          title="Filter live orders by Paid or Pending"
+        >
           <div>
-            <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Paid / Pending</p>
-            <p className="text-xl font-bold text-gray-900 dark:text-white mt-0.5">
-              <span className="text-emerald-600 dark:text-emerald-400">{paidCount}</span>
-              <span className="text-gray-300 dark:text-gray-600 mx-1">/</span>
-              <span className="text-amber-600 dark:text-amber-400">{pendingCount}</span>
+            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 flex items-center gap-1">
+              <span>Paid / Pending</span>
+              <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 text-emerald-500 transition-opacity" />
             </p>
+            <div className="flex items-center gap-1.5 mt-0.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveTab('orders');
+                  setOrderFilter('paid');
+                }}
+                className={`text-xl font-bold tabular-nums px-1.5 -ml-1.5 rounded-md transition-colors ${
+                  activeTab === 'orders' && orderFilter === 'paid'
+                    ? 'bg-emerald-50 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                    : 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30'
+                }`}
+                title="Show Paid live orders"
+              >
+                {paidCount}
+              </button>
+              <span className="text-lg text-gray-300 dark:text-gray-600 font-semibold">/</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveTab('orders');
+                  setOrderFilter('pending');
+                }}
+                className={`text-xl font-bold tabular-nums px-1.5 rounded-md transition-colors ${
+                  activeTab === 'orders' && orderFilter === 'pending'
+                    ? 'bg-amber-50 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300'
+                    : 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/30'
+                }`}
+                title="Show Pending live orders"
+              >
+                {pendingCount}
+              </button>
+            </div>
           </div>
-          <div className="w-9 h-9 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 flex items-center justify-center">
+          <div className="w-9 h-9 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 flex items-center justify-center shrink-0">
             <IndianRupee className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
         </div>
 
-        <div className="card p-4 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('files');
+            setHistoryFilter('all');
+          }}
+          className={`group text-left bg-white dark:bg-gray-800 rounded-xl p-4 border transition-all duration-200 cursor-pointer flex items-center justify-between ${
+            activeTab === 'files'
+              ? 'border-indigo-400 dark:border-indigo-500 ring-2 ring-indigo-500/15 shadow-sm'
+              : 'border-gray-200 dark:border-gray-700 hover:border-indigo-300 dark:hover:border-indigo-700 hover:shadow-sm'
+          }`}
+        >
           <div>
-            <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Files Shared Log</p>
-            <p className="text-xl font-bold text-gray-900 dark:text-white mt-0.5">
+            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 flex items-center gap-1">
+              <span>Files Shared Log</span>
+              <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 text-indigo-500 transition-opacity" />
+            </p>
+            <p className="text-xl font-bold text-gray-900 dark:text-white mt-0.5 tabular-nums">
               {totalSharedFilesCount}
               <span className="text-xs font-normal text-gray-400 dark:text-gray-500 ml-1">
                 ({sharedFilesHistory.length} orders)
               </span>
             </p>
           </div>
-          <div className="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 flex items-center justify-center">
+          <div className="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-indigo-900/30 flex items-center justify-center shrink-0">
             <FolderArchive className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-        </div>
+        </button>
 
-        <div className="card p-4 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setActiveTab('numbers')}
+          className={`group text-left bg-white dark:bg-gray-800 rounded-xl p-4 border transition-all duration-200 cursor-pointer flex items-center justify-between ${
+            activeTab === 'numbers'
+              ? 'border-slate-400 dark:border-slate-500 ring-2 ring-slate-500/15 shadow-sm'
+              : 'border-gray-200 dark:border-gray-700 hover:border-slate-300 dark:hover:border-slate-600 hover:shadow-sm'
+          }`}
+        >
           <div>
-            <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Linked Numbers</p>
-            <p className="text-xl font-bold text-gray-900 dark:text-white mt-0.5">{connectHistory.length}</p>
+            <p className="text-xs font-medium text-gray-500 dark:text-gray-400 flex items-center gap-1">
+              <span>Linked Numbers</span>
+              <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 text-slate-500 transition-opacity" />
+            </p>
+            <p className="text-xl font-bold text-gray-900 dark:text-white mt-0.5 tabular-nums">{connectHistory.length}</p>
           </div>
-          <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-gray-700 flex items-center justify-center">
+          <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-gray-700 flex items-center justify-center shrink-0">
             <History className="w-4 h-4 text-slate-600 dark:text-slate-300" />
           </div>
-        </div>
+        </button>
       </div>
 
-      {/* Main 2-Column Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Link Device Card */}
-        <div className="lg:col-span-4 space-y-4">
-          <div className="card p-6 flex flex-col items-center text-center">
+      {/* Main Workspace: Pairing Panel smoothly collapses into Corner Pill when Connected */}
+      <div className="flex flex-col lg:flex-row items-start">
+        {/* Left Pairing Column (auto-collapses cleanly when Connected) */}
+        <div
+          aria-hidden={isConnected}
+          className={`shrink-0 transition-all duration-300 ease-out origin-top-left ${
+            isConnected
+              ? 'w-full lg:w-0 max-h-0 opacity-0 -translate-x-4 lg:mr-0 mb-0 overflow-hidden pointer-events-none'
+              : 'w-full lg:w-[330px] xl:w-[350px] max-h-[900px] opacity-100 translate-x-0 lg:mr-6 mb-6 lg:mb-0 space-y-4'
+          }`}
+        >
+          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 flex flex-col items-center text-center shadow-sm">
             {lastError && (
               <div className="w-full mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 text-left flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
@@ -750,72 +1012,9 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
                 </div>
               </>
             )}
-
-            {status === 'CONNECTED' && (
-              <>
-                <div
-                  className={`w-16 h-16 rounded-2xl flex items-center justify-center mb-4 ${
-                    isPaused
-                      ? 'bg-amber-50 dark:bg-amber-900/20'
-                      : 'bg-emerald-50 dark:bg-emerald-900/20'
-                  }`}
-                >
-                  {isPaused ? (
-                    <PauseCircle className="w-8 h-8 text-amber-500" />
-                  ) : (
-                    <CheckCircle2 className="w-8 h-8 text-emerald-500" />
-                  )}
-                </div>
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-1">
-                  {isPaused ? 'Bot Paused' : 'WhatsApp Connected'}
-                </h2>
-                {user && (
-                  <p
-                    className={`inline-flex items-center gap-1.5 text-sm font-semibold px-3 py-1 rounded-full mb-3 ${
-                      isPaused
-                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
-                        : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-                    }`}
-                  >
-                    <Wifi className="w-3.5 h-3.5" />
-                    +{user}
-                  </p>
-                )}
-                <p className="text-xs text-gray-500 dark:text-gray-400 mb-6 leading-relaxed">
-                  {isPaused
-                    ? 'Your WhatsApp stays linked, but automated replies & new print intake are paused.'
-                    : 'Receiving files and guiding customers through print preferences automatically.'}
-                </p>
-
-                <div className="w-full space-y-2.5">
-                  <button
-                    onClick={handleTogglePause}
-                    disabled={isBusy}
-                    className={`w-full inline-flex items-center justify-center gap-2 font-medium py-2.5 px-4 rounded-lg transition-colors disabled:opacity-50 ${
-                      isPaused
-                        ? 'btn-success'
-                        : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-900/20 dark:hover:bg-amber-900/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50'
-                    }`}
-                  >
-                    {isPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
-                    <span>{isPaused ? 'Resume WhatsApp Bot' : 'Pause WhatsApp Bot'}</span>
-                  </button>
-
-                  <button
-                    onClick={handleResetAndFreshQR}
-                    disabled={isBusy}
-                    className="w-full inline-flex items-center justify-center gap-2 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800/50 disabled:opacity-50 font-medium py-2.5 px-4 rounded-lg transition-colors text-sm"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>{isBusy ? 'Resetting...' : 'Remove Number & Fresh QR'}</span>
-                  </button>
-                </div>
-              </>
-            )}
           </div>
 
-          {/* Info Note */}
-          <div className="card p-4 text-left bg-slate-50/70 dark:bg-gray-800/60">
+          <div className="bg-slate-50/90 dark:bg-gray-800/70 rounded-xl border border-gray-200 dark:border-gray-700 p-4 text-left">
             <div className="flex items-start gap-2.5">
               <Lock className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
               <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
@@ -825,9 +1024,9 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
           </div>
         </div>
 
-        {/* Right: Tabbed Orders / Files Shared History / Connected Numbers */}
-        <div className="lg:col-span-8">
-          <div className="card p-5 sm:p-6 h-[610px] flex flex-col">
+        {/* Right: Full-Width Tabbed Orders / Files Shared History / Connected Numbers */}
+        <div className="flex-1 w-full min-w-0 transition-all duration-300 ease-out">
+          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm p-5 sm:p-6 h-[630px] flex flex-col">
             {/* Tab Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-gray-200 dark:border-gray-700 shrink-0">
               <div className="inline-flex flex-wrap bg-gray-100 dark:bg-gray-700/70 p-1 rounded-xl gap-1">
@@ -880,53 +1079,81 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
                 </button>
               </div>
 
-              {/* Context-aware top action */}
-              {activeTab === 'orders' && printedCount > 0 && (
-                <button
-                  onClick={handleClearPrintedOrders}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 px-3 py-1.5 rounded-lg transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Clear Printed ({printedCount})
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {activeTab === 'orders' && visibleJobs.length > 0 && (
+                  <div className="inline-flex items-center gap-1 bg-gray-100 dark:bg-gray-700/60 p-0.5 rounded-lg">
+                    {([
+                      { id: 'all', label: `All (${visibleJobs.length})` },
+                      { id: 'paid', label: `Paid (${paidCount})` },
+                      { id: 'pending', label: `Pending (${pendingCount})` }
+                    ] as Array<{ id: OrderFilter; label: string }>).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setOrderFilter(f.id)}
+                        className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                          orderFilter === f.id
+                            ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
+                            : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-              {activeTab === 'files' && printedHistoryCount > 0 && (
-                <button
-                  onClick={handleClearPrintedSharedHistory}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 px-3 py-1.5 rounded-lg transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Clear Printed ({printedHistoryCount})
-                </button>
-              )}
+                {activeTab === 'orders' && printedCount > 0 && (
+                  <button
+                    onClick={handleClearPrintedOrders}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 px-3 py-1.5 rounded-lg transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear Printed ({printedCount})
+                  </button>
+                )}
 
-              {activeTab === 'numbers' && connectHistory.length > 0 && (
-                <button
-                  onClick={handleClearConnectHistory}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 px-3 py-1.5 rounded-lg transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Clear History
-                </button>
-              )}
+                {activeTab === 'files' && printedHistoryCount > 0 && (
+                  <button
+                    onClick={handleClearPrintedSharedHistory}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 px-3 py-1.5 rounded-lg transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear Printed ({printedHistoryCount})
+                  </button>
+                )}
+
+                {activeTab === 'numbers' && connectHistory.length > 0 && (
+                  <button
+                    onClick={handleClearConnectHistory}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 px-3 py-1.5 rounded-lg transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear History
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* TAB 1: LIVE ORDERS */}
             {activeTab === 'orders' && (
               <div className="flex-1 overflow-y-auto pt-4 pr-1 space-y-3">
-                {visibleJobs.length === 0 ? (
+                {filteredVisibleJobs.length === 0 ? (
                   <div className="text-center py-16">
                     <div className="w-14 h-14 bg-gray-100 dark:bg-gray-700/70 rounded-2xl flex items-center justify-center mx-auto mb-3">
                       <Printer className="w-7 h-7 text-gray-400 dark:text-gray-500" />
                     </div>
-                    <p className="text-gray-700 dark:text-gray-200 font-medium">No active WhatsApp orders</p>
+                    <p className="text-gray-700 dark:text-gray-200 font-medium">
+                      {visibleJobs.length === 0 ? 'No active WhatsApp orders' : `No ${orderFilter} orders right now`}
+                    </p>
                     <p className="text-sm text-gray-400 dark:text-gray-500 mt-1 max-w-sm mx-auto">
-                      New customer files appear live here while they select options or pay. Past orders stay saved in Files Shared History.
+                      {visibleJobs.length === 0
+                        ? 'New customer files appear live here while they select options or pay. Past orders stay saved in Files Shared History.'
+                        : 'Switch back to All to see every live WhatsApp order.'}
                     </p>
                   </div>
                 ) : (
-                  visibleJobs.map((job) => {
+                  filteredVisibleJobs.map((job) => {
                     const isDownloading = Boolean(job.isDownloading || job.status === 'DOWNLOADING');
                     const pct = Math.max(0, Math.min(100, Math.round(job.downloadProgress || 0)));
                     const paid = isJobPaid(job);

@@ -514,6 +514,7 @@ ipcMain.handle('open-oauth-sign-in', async (_event, startUrl) => {
 let mainWindow;
 let allowQuit = false;
 let mapsPopupWindow = null;
+let smartUpdater = null;
 
 function isGoogleMapsUrl(url) {
   try {
@@ -791,57 +792,35 @@ app.whenReady().then(() => {
       }
   });
   // ============================================================
-  // AUTO-UPDATER — Full IPC-driven (sends events to renderer UI)
+  // AUTO-UPDATER — Smart Resumable Download + Local Squirrel Staging
   // ============================================================
+  const sendUpdateEvent = (event, data) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('updater-event', { event, ...data });
+    }
+  };
+
   if (!isDev) {
-    const sendUpdateEvent = (event, data) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('updater-event', { event, ...data });
-      }
-    };
-
-    // Start Auto-Updater if packaged DIRECTLY to GitHub releases (bypasses broken proxies)
+    const { createSmartSquirrelUpdater } = require('./squirrelAutoUpdater');
     const feed = 'https://github.com/air8800/desktop-app-legacy-build-windows-7-8/releases/latest/download';
-    autoUpdater.setFeedURL({ url: feed });
 
-    let updateDownloaded = false;  // guard: never re-download if already done
-
-    autoUpdater.on('checking-for-update', () => {
-      console.log('🔍 Checking for updates...');
-      sendUpdateEvent('checking', {});
-    });
-
-    autoUpdater.on('update-available', () => {
-      console.log('🆕 Update available, downloading...');
-      sendUpdateEvent('available', { version: 'latest', releaseNotes: '' });
-    });
-
-    autoUpdater.on('update-not-available', () => {
-      console.log('✅ App is up to date.');
-      sendUpdateEvent('not-available', { version: app.getVersion() });
-    });
-
-    autoUpdater.on('update-downloaded', (event, releaseNotes, releaseName) => {
-      console.log('✅ Update downloaded, ready to install:', releaseName);
-      updateDownloaded = true;
-      sendUpdateEvent('downloaded', { version: releaseName });
-    });
-
-    autoUpdater.on('error', (err) => {
-      console.error('❌ Auto-updater error:', err.message, err.stack || '');
-      const fullError = `${err.message || 'Unknown error'}\n\nStack:\n${err.stack || 'No stack trace available'}`;
-      sendUpdateEvent('error', { message: fullError });
+    smartUpdater = createSmartSquirrelUpdater({
+      app,
+      autoUpdater,
+      feedUrl: feed,
+      sendUpdateEvent,
+      userDataPath: app.getPath('userData'),
     });
 
     // Delay first check by 3 seconds so the UI has time to load
     setTimeout(() => {
-      autoUpdater.checkForUpdates();
+      smartUpdater?.checkForUpdates();
     }, 3000);
 
-    // Re-check every 2 hours — but skip if already downloaded
+    // Re-check every 2 hours — skip if already downloaded
     setInterval(() => {
-      if (!updateDownloaded) {
-        autoUpdater.checkForUpdates();
+      if (smartUpdater && !smartUpdater.isDownloaded()) {
+        smartUpdater.checkForUpdates();
       }
     }, 2 * 60 * 60 * 1000);
   }
@@ -867,10 +846,27 @@ ipcMain.handle('app-quit-confirmed', async () => {
 // Auto-updater IPC handlers — called by the renderer UI
 ipcMain.handle('updater-install-now', async () => {
   try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('updater-event', { event: 'installing' });
+    }
+    smartUpdater?.dispose?.();
+    if (mapsPopupWindow && !mapsPopupWindow.isDestroyed()) {
+      try { mapsPopupWindow.close(); } catch {}
+    }
+    // Release WhatsApp sockets gracefully (bounded 800ms wait so quit stays snappy)
+    if (whatsappBot && typeof whatsappBot.saveJobs === 'function') {
+      try { whatsappBot.saveJobs(); } catch {}
+    }
     allowQuit = true;
     const store = new Store();
     store.set('updateCompleted', true); // flag for next boot
-    autoUpdater.quitAndInstall();
+    setTimeout(() => {
+      try {
+        autoUpdater.quitAndInstall();
+      } catch (err) {
+        console.error('quitAndInstall failed:', err);
+      }
+    }, 150);
     return { success: true };
   } catch (err) {
     return { success: false, error: err.message };
@@ -890,8 +886,8 @@ ipcMain.handle('clear-update-completed-status', () => {
 
 ipcMain.handle('updater-check-now', async () => {
   try {
-    if (!isDev) {
-      autoUpdater.checkForUpdates();
+    if (!isDev && smartUpdater) {
+      return await smartUpdater.checkForUpdates();
     }
     return { success: true };
   } catch (err) {

@@ -199,37 +199,46 @@ const Printers: React.FC = () => {
       id: 'list',
       label: 'Connected Printers',
       icon: PrinterIcon,
-      description: 'View and manage your connected printers with real-time status monitoring'
+      count: printers.length,
     },
     {
       id: 'config',
       label: 'Paper Size Config',
       icon: Settings,
-      description: 'Configure paper sizes for each printer with drag-and-drop assignment'
+      count: printerConfigs.length,
     },
     {
       id: 'cost',
       label: 'Cost Configuration',
       icon: IndianRupee,
-      description: 'Set per-page rates in ₹ with bulk discounts and tiers'
+      count: costConfigs.length,
     }
   ];
 
   const readyCount = printers.filter((p) => p.status === 'Ready').length;
-  const activeTabMeta = tabs.find((t) => t.id === activeTab);
 
   return (
     <div className="container-max-space animate-fade-in">
       <div className="mb-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 bg-gradient-primary rounded-xl flex items-center justify-center shadow-soft shrink-0">
-              <PrinterIcon className="h-6 w-6 text-white" />
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 bg-gradient-primary rounded-xl flex items-center justify-center shadow-soft shrink-0">
+              <PrinterIcon className="h-5 w-5 text-white" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Printers & pricing</h1>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-2xl font-bold text-gray-900 dark:text-white tracking-tight">
+                  Printers & Pricing
+                </h1>
+                {printers.length > 0 && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800/60">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    {readyCount} Ready / {printers.length} Total
+                  </span>
+                )}
+              </div>
               <p className="text-sm text-gray-600 dark:text-gray-400 mt-0.5">
-                Devices on this PC, paper routing, and ₹ rates for your web shop
+                Manage connected devices, map paper sizes per printer, and configure ₹ print rates.
               </p>
             </div>
           </div>
@@ -237,28 +246,17 @@ const Printers: React.FC = () => {
           <button
             onClick={handleForceSyncAll}
             disabled={isForceSyncing}
-            className="btn-secondary shrink-0 disabled:opacity-50"
+            className="btn-primary shrink-0 inline-flex items-center justify-center px-4 py-2 text-sm disabled:opacity-50"
             title="Push printer and pricing config to your online shop"
           >
-            {isForceSyncing ? (
-              <>
-                <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin mr-2 inline-block align-middle" />
-                Syncing…
-              </>
-            ) : (
-              <>
-                <RefreshCw className="h-4 w-4 mr-2 inline" />
-                Sync to web shop
-              </>
-            )}
+            <RefreshCw className={`h-4 w-4 mr-2 ${isForceSyncing ? 'animate-spin' : ''}`} />
+            {isForceSyncing ? 'Syncing…' : 'Sync to Web Shop'}
           </button>
         </div>
 
-        <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div
-            className="inline-flex flex-wrap gap-1 p-1 rounded-xl bg-gray-100/90 dark:bg-gray-800/90 border border-gray-200 dark:border-gray-700"
-            role="tablist"
-          >
+        {/* Clean Underline Tab Bar */}
+        <div className="mt-5 border-b border-gray-200 dark:border-gray-700">
+          <nav className="-mb-px flex flex-wrap gap-2 sm:gap-6" role="tablist">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -269,31 +267,26 @@ const Printers: React.FC = () => {
                   role="tab"
                   aria-selected={isActive}
                   onClick={() => setActiveTab(tab.id as typeof activeTab)}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${
+                  className={`group inline-flex items-center gap-2 py-3 px-1 border-b-2 text-sm font-medium transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-white dark:bg-gray-700 text-blue-700 dark:text-blue-300 shadow-sm'
-                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                      ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
+                      : 'border-transparent text-gray-500 hover:text-gray-800 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-200 dark:hover:border-gray-600'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {tab.label}
+                  <Icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-300'}`} />
+                  <span>{tab.label}</span>
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
+                    isActive
+                      ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
+                      : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400'
+                  }`}>
+                    {tab.count}
+                  </span>
                 </button>
               );
             })}
-          </div>
-
-          {activeTab === 'list' && printers.length > 0 && (
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              <span className="font-semibold text-gray-800 dark:text-gray-200">{readyCount}</span> ready ·{' '}
-              <span className="font-semibold text-gray-800 dark:text-gray-200">{printers.length}</span> total ·{' '}
-              <span className="font-semibold text-gray-800 dark:text-gray-200">{printerConfigs.length}</span> size maps
-            </p>
-          )}
+          </nav>
         </div>
-
-        {activeTabMeta && (
-          <p className="mt-3 text-sm text-gray-500 dark:text-gray-400">{activeTabMeta.description}</p>
-        )}
       </div>
 
       <div className="content-max-space animate-slide-up">

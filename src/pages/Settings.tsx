@@ -391,154 +391,208 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
     {
       id: 'profile',
       label: 'Profile',
+      group: 'Account & Store',
       icon: User,
-      description: 'Manage your account and personal information'
+      description: 'Account credentials and profile details'
     },
     {
       id: 'shop',
       label: 'Shop Info',
+      group: 'Account & Store',
       icon: Building,
-      description: 'Configure your shop details and location'
+      description: 'Shop address, contact details, and Maps pin'
     },
     {
       id: 'timing',
       label: 'Shop Timing',
+      group: 'Account & Store',
       icon: Clock,
-      description: 'Set opening hours and holidays'
+      description: 'Weekly opening hours and closed days'
     },
     {
       id: 'payment',
       label: 'Payment',
+      group: 'Payments & Branding',
       icon: CreditCard,
-      description: 'Set up payment methods and bank details'
+      description: 'UPI ID and bank settlement accounts'
     },
     {
       id: 'business',
       label: 'Business',
+      group: 'Payments & Branding',
       icon: Shield,
-      description: 'Business registration and tax information'
+      description: 'Business registration, GST, and PAN details'
     },
     {
       id: 'qr',
       label: 'QR Codes',
+      group: 'Payments & Branding',
       icon: QrCode,
-      description: 'Generate and manage QR codes for your shop'
+      description: 'Shop QR poster and store sharing links'
     },
     {
       id: 'webapp',
       label: 'Web App',
+      group: 'System & Legal',
       icon: Globe,
-      description: 'Connect with your customer web application'
+      description: 'Cloud sync status and online storefront settings'
     },
     {
       id: 'legal',
       label: 'Legal',
+      group: 'System & Legal',
       icon: Scale,
-      description: 'Terms, privacy, and policy information'
+      description: 'Terms, privacy policy, and partner support'
     },
   ];
 
+  const tabGroups = ['Account & Store', 'Payments & Branding', 'System & Legal'];
+  const activeTabMeta = tabs.find(t => t.id === activeTab);
+
   return (
     <div className="container-max-space animate-fade-in">
-      {/* Header */}
-      <div className="mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center">
-            <div className="w-12 h-12 bg-gradient-primary rounded-xl flex items-center justify-center shadow-large mr-4">
-              <SettingsIcon className="h-6 w-6 text-white" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-bold text-gradient-primary">Settings</h1>
-              <p className="text-gray-600 dark:text-gray-400">Manage your PrintGet shop profile, payments, and hours</p>
-            </div>
+      {/* Compact Header */}
+      <div className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-gray-200 dark:border-gray-700">
+        <div className="flex items-center gap-3.5">
+          <div className="w-11 h-11 bg-gradient-primary rounded-xl flex items-center justify-center shadow-soft shrink-0">
+            <SettingsIcon className="h-5 w-5 text-white" />
           </div>
-          
-          {/* Connection Status */}
-          <div className="flex items-center gap-3">
-            <div className={`flex items-center px-3 py-2 rounded-lg ${
-              connectionStatus.isConnected 
-                ? 'bg-green-100 dark:bg-green-900/30 text-green-800 dark:text-green-300'
-                : 'bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300'
-            }`}>
-              {connectionStatus.testing ? (
-                <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
-              ) : connectionStatus.isConnected ? (
-                <Wifi className="h-4 w-4 mr-2" />
-              ) : (
-                <Database className="h-4 w-4 mr-2" />
-              )}
-              <span className="font-medium text-sm">
-                {connectionStatus.testing ? 'Testing...' : connectionStatus.isConnected ? 'Connected' : 'Database'}
-              </span>
-            </div>
-            
-            <button
-              onClick={testSupabaseConnection}
-              disabled={connectionStatus.testing}
-              className="btn-primary shadow-large hover:shadow-xl disabled:opacity-50"
-            >
-              <RefreshCw className={`h-4 w-4 mr-2 ${connectionStatus.testing ? 'animate-spin' : ''}`} />
-              Test Connection
-            </button>
+          <div>
+            <h1 className="text-2xl font-bold text-gray-900 dark:text-white tracking-tight">Settings</h1>
+            <p className="text-sm text-gray-600 dark:text-gray-400 mt-0.5">
+              Configure your shop profile, operating hours, payouts, and storefront integrations.
+            </p>
           </div>
         </div>
 
-        {/* Connection Error */}
-        {connectionStatus.error && (
-          <div className="alert-error mb-4">
-            <AlertTriangle className="h-5 w-5 mr-2" />
-            <div>
-              <strong>Database Connection Error:</strong>
-              <p className="mt-1">{connectionStatus.error}</p>
-            </div>
+        {/* Cloud Connection Status Pill + Check */}
+        <div className="flex items-center gap-2.5 self-start sm:self-auto">
+          <div
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border ${
+              connectionStatus.isConnected
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800/60'
+                : 'bg-red-50 text-red-700 border-red-200 dark:bg-red-900/30 dark:text-red-300 dark:border-red-800/60'
+            }`}
+          >
+            {connectionStatus.testing ? (
+              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+            ) : connectionStatus.isConnected ? (
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            ) : (
+              <Database className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {connectionStatus.testing ? 'Checking sync...' : connectionStatus.isConnected ? 'Cloud Connected' : 'Offline Mode'}
+            </span>
           </div>
-        )}
 
-        {/* Tab Navigation */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-          {tabs.map((tab) => {
-            const Icon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
-                className={`card p-4 text-left transition-all duration-300 border-2 cursor-pointer ${
-                  activeTab === tab.id
-                    ? 'border-blue-500 dark:border-blue-400 shadow-xl bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30'
-                    : 'border-transparent hover:border-gray-300 dark:hover:border-gray-600 hover:shadow-large'
-                }`}
-              >
-                <div className="flex items-center mb-2">
-                  <div className="w-8 h-8 bg-gradient-primary rounded-lg flex items-center justify-center shadow-soft mr-2">
-                    <Icon className="h-4 w-4 text-white" />
-                  </div>
-                  <div className="flex-1">
-                    <h3 className={`font-bold text-sm ${
-                      activeTab === tab.id ? 'text-blue-600 dark:text-blue-400' : 'text-gray-900 dark:text-white'
-                    }`}>
-                      {tab.label}
-                    </h3>
-                  </div>
-                  {activeTab === tab.id && (
-                    <div className="w-2 h-2 bg-blue-500 rounded-full animate-pulse"></div>
-                  )}
-                </div>
-                <p className="text-xs text-gray-600 dark:text-gray-400 leading-tight">
-                  {tab.description}
-                </p>
-              </button>
-            );
-          })}
+          <button
+            onClick={testSupabaseConnection}
+            disabled={connectionStatus.testing}
+            className="btn-secondary text-sm py-1.5 px-3 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${connectionStatus.testing ? 'animate-spin' : ''}`} />
+            Test Sync
+          </button>
         </div>
       </div>
 
-      {/* Tab Content */}
-      <div className="content-max-space animate-slide-up">
+      {/* Connection Error */}
+      {connectionStatus.error && (
+        <div className="mb-5 p-3.5 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/60 flex items-start gap-2.5 text-sm">
+          <AlertTriangle className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+          <div>
+            <strong className="font-semibold text-red-800 dark:text-red-200">Database Connection Issue: </strong>
+            <span className="text-red-700 dark:text-red-300">{connectionStatus.error}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Left Sidebar Navigation Rail + Focused Right Content */}
+      <div className="flex flex-col lg:flex-row gap-6 items-start">
+        {/* Mobile/Tablet Compact Pill Strip */}
+        <div className="lg:hidden w-full overflow-x-auto pb-1">
+          <div className="inline-flex gap-1.5 p-1 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 min-w-full sm:min-w-0">
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id as any)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                    isActive
+                      ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm'
+                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Desktop Sticky Navigation Rail */}
+        <aside className="hidden lg:block w-60 xl:w-64 shrink-0 sticky top-4">
+          <nav className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-2.5 space-y-4 shadow-sm" aria-label="Settings sections">
+            {tabGroups.map((group) => (
+              <div key={group}>
+                <p className="px-3 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                  {group}
+                </p>
+                <div className="space-y-0.5">
+                  {tabs
+                    .filter((t) => t.group === group)
+                    .map((tab) => {
+                      const Icon = tab.icon;
+                      const isActive = activeTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setActiveTab(tab.id as any)}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left cursor-pointer ${
+                            isActive
+                              ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
+                              : 'text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50 hover:text-gray-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <Icon
+                            className={`h-4 w-4 shrink-0 ${
+                              isActive ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400 dark:text-gray-500'
+                            }`}
+                          />
+                          <span className="truncate">{tab.label}</span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            ))}
+          </nav>
+        </aside>
+
+        {/* Right Tab Content Workspace */}
+        <div className="flex-1 w-full min-w-0 space-y-5 animate-slide-up">
+          {activeTabMeta && (
+            <div className="px-1">
+              <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
+                {activeTabMeta.label}
+              </h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                {activeTabMeta.description}
+              </p>
+            </div>
+          )}
+
         {activeTab === 'profile' && (
           <div className="space-y-6">
-            <div className="card p-6 shadow-large">
-              <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center">
-                <User className="h-5 w-5 mr-2" />
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
+              <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-4 flex items-center">
+                <User className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
                 Profile Information
               </h3>
               
@@ -620,16 +674,16 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
 
         {activeTab === 'shop' && (
           <div className="space-y-6">
-            <div className="card p-6 shadow-large">
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
               <div className="flex items-center justify-between mb-6">
-                <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center">
-                  <Building className="h-5 w-5 mr-2" />
+                <h3 className="text-base font-semibold text-gray-900 dark:text-white flex items-center">
+                  <Building className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
                   Shop Information
                 </h3>
                 <button
                   onClick={saveShopInfo}
                   disabled={isSaving}
-                  className="btn-primary shadow-large hover:shadow-xl disabled:opacity-50"
+                  className="btn-primary text-sm py-2 px-4 disabled:opacity-50"
                 >
                   {isSaving ? (
                     <div className="flex items-center">
@@ -820,16 +874,16 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
 
         {activeTab === 'timing' && (
           <div className="space-y-6">
-            <div className="card p-6 shadow-large">
-              <div className="flex items-center justify-between mb-6">
-                <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center">
-                  <Clock className="h-5 w-5 mr-2 text-blue-600 dark:text-blue-400" />
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
+              <div className="flex items-center justify-between mb-5">
+                <h3 className="text-base font-semibold text-gray-900 dark:text-white flex items-center">
+                  <Clock className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
                   Shop Operating Hours
                 </h3>
                 <button
                   onClick={saveShopTiming}
                   disabled={isSaving}
-                  className="btn-primary shadow-large hover:shadow-xl disabled:opacity-50"
+                  className="btn-primary text-sm py-2 px-4 disabled:opacity-50"
                 >
                   {isSaving ? (
                     <div className="flex items-center">
@@ -845,27 +899,23 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
-                <div className="bg-gradient-to-r from-blue-50 to-cyan-50 dark:from-blue-950/40 dark:to-cyan-950/40 border-2 border-blue-200 dark:border-blue-800 rounded-xl p-4">
-                  <div className="flex items-center">
-                    <div className="w-12 h-12 bg-blue-500 dark:bg-blue-600 rounded-lg flex items-center justify-center mr-3">
-                      <Clock className="h-6 w-6 text-white" />
-                    </div>
-                    <div>
-                      <p className="text-sm text-blue-600 dark:text-blue-400 font-medium">Weekly Schedule</p>
-                      <p className="text-xs text-blue-700 dark:text-blue-300">Configure your operating hours</p>
-                    </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
+                <div className="bg-slate-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-xl p-3.5 flex items-center gap-3">
+                  <div className="w-9 h-9 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-lg flex items-center justify-center shrink-0">
+                    <Clock className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-gray-900 dark:text-white">Weekly Schedule</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Set open/close time per day</p>
                   </div>
                 </div>
-                <div className="bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-950/40 dark:to-emerald-950/40 border-2 border-green-200 dark:border-green-800 rounded-xl p-4">
-                  <div className="flex items-center">
-                    <div className="w-12 h-12 bg-green-500 dark:bg-green-600 rounded-lg flex items-center justify-center mr-3">
-                      <CheckCircle className="h-6 w-6 text-white" />
-                    </div>
-                    <div>
-                      <p className="text-sm text-green-600 dark:text-green-400 font-medium">Live on Web App</p>
-                      <p className="text-xs text-green-700 dark:text-green-300">Customers can see your timing</p>
-                    </div>
+                <div className="bg-slate-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-xl p-3.5 flex items-center gap-3">
+                  <div className="w-9 h-9 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-lg flex items-center justify-center shrink-0">
+                    <CheckCircle className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-gray-900 dark:text-white">Synced to Web App</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Customers see live hours online</p>
                   </div>
                 </div>
               </div>
@@ -962,16 +1012,16 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
 
         {activeTab === 'payment' && (
           <div className="space-y-6">
-            <div className="card p-6 shadow-large">
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
               <div className="flex items-center justify-between mb-6">
-                <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center">
-                  <CreditCard className="h-5 w-5 mr-2" />
+                <h3 className="text-base font-semibold text-gray-900 dark:text-white flex items-center">
+                  <CreditCard className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
                   Payment Information
                 </h3>
                 <button
                   onClick={savePaymentInfo}
                   disabled={isSaving}
-                  className="btn-primary shadow-large hover:shadow-xl disabled:opacity-50"
+                  className="btn-primary text-sm py-2 px-4 disabled:opacity-50"
                 >
                   {isSaving ? (
                     <div className="flex items-center">
@@ -1096,16 +1146,16 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
 
         {activeTab === 'business' && (
           <div className="space-y-6">
-            <div className="card p-6 shadow-large">
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
               <div className="flex items-center justify-between mb-6">
-                <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center">
-                  <Shield className="h-5 w-5 mr-2" />
+                <h3 className="text-base font-semibold text-gray-900 dark:text-white flex items-center">
+                  <Shield className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
                   Business Details
                 </h3>
                 <button
                   onClick={saveBusinessDetails}
                   disabled={isSaving}
-                  className="btn-primary shadow-large hover:shadow-xl disabled:opacity-50"
+                  className="btn-primary text-sm py-2 px-4 disabled:opacity-50"
                 >
                   {isSaving ? (
                     <div className="flex items-center">
@@ -1240,62 +1290,62 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
         )}
 
         {activeTab === 'webapp' && (
-          <div className="space-y-6">
-            {/* Supabase Connection Status */}
-            <div className="card p-6 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 border-blue-200 dark:border-blue-800 shadow-large">
+          <div className="space-y-5">
+            {/* Cloud Sync Status */}
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 shadow-sm">
               <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center">
-                  <div className="w-10 h-10 bg-gradient-primary rounded-lg flex items-center justify-center shadow-soft mr-3">
-                    <Database className="h-5 w-5 text-white" />
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-lg flex items-center justify-center">
+                    <Database className="h-5 w-5" />
                   </div>
                   <div>
-                    <h3 className="text-lg font-bold text-blue-800 dark:text-blue-300">Supabase Database</h3>
-                    <p className="text-blue-600 dark:text-blue-400">Real-time database connection status</p>
+                    <h3 className="text-base font-semibold text-gray-900 dark:text-white">Cloud Database Sync</h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">Real-time connection to PrintGet servers</p>
                   </div>
                 </div>
                 
-                <div className={`flex items-center px-4 py-2 rounded-lg ${
+                <div className={`inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium ${
                   connectionStatus.isConnected 
-                    ? 'bg-green-100 dark:bg-green-900/30 text-green-800 dark:text-green-300'
-                    : 'bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300'
+                    ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300'
                 }`}>
                   {connectionStatus.testing ? (
-                    <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
+                    <RefreshCw className="h-3.5 w-3.5 mr-1.5 animate-spin" />
                   ) : connectionStatus.isConnected ? (
-                    <CheckCircle className="h-4 w-4 mr-2" />
+                    <CheckCircle className="h-3.5 w-3.5 mr-1.5" />
                   ) : (
-                    <AlertTriangle className="h-4 w-4 mr-2" />
+                    <AlertTriangle className="h-3.5 w-3.5 mr-1.5" />
                   )}
-                  <span className="font-medium">
+                  <span>
                     {connectionStatus.testing ? 'Testing...' : connectionStatus.isConnected ? 'Connected' : 'Disconnected'}
                   </span>
                 </div>
               </div>
               
               {connectionStatus.isConnected && (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div className="flex items-center p-3 bg-white dark:bg-gray-800 rounded-lg shadow-soft">
-                    <CheckCircle className="h-5 w-5 text-green-600 mr-3" />
-                    <span className="text-gray-900 dark:text-white font-medium text-sm">Real-time sync active</span>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="flex items-center p-3 bg-slate-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-lg">
+                    <CheckCircle className="h-4 w-4 text-emerald-600 mr-2.5 shrink-0" />
+                    <span className="text-gray-800 dark:text-gray-200 font-medium text-xs">Real-time sync active</span>
                   </div>
-                  <div className="flex items-center p-3 bg-white dark:bg-gray-800 rounded-lg shadow-soft">
-                    <CheckCircle className="h-5 w-5 text-green-600 mr-3" />
-                    <span className="text-gray-900 dark:text-white font-medium text-sm">File storage ready</span>
+                  <div className="flex items-center p-3 bg-slate-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-lg">
+                    <CheckCircle className="h-4 w-4 text-emerald-600 mr-2.5 shrink-0" />
+                    <span className="text-gray-800 dark:text-gray-200 font-medium text-xs">File storage ready</span>
                   </div>
-                  <div className="flex items-center p-3 bg-white dark:bg-gray-800 rounded-lg shadow-soft">
-                    <CheckCircle className="h-5 w-5 text-green-600 mr-3" />
-                    <span className="text-gray-900 dark:text-white font-medium text-sm">Web app integration</span>
+                  <div className="flex items-center p-3 bg-slate-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-lg">
+                    <CheckCircle className="h-4 w-4 text-emerald-600 mr-2.5 shrink-0" />
+                    <span className="text-gray-800 dark:text-gray-200 font-medium text-xs">Web app integration</span>
                   </div>
                 </div>
               )}
               
               {connectionStatus.error && (
-                <div className="mt-4 p-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg">
+                <div className="mt-4 p-3.5 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/60 rounded-lg">
                   <div className="flex items-start">
-                    <AlertTriangle className="h-5 w-5 text-red-600 mr-3 mt-0.5" />
+                    <AlertTriangle className="h-4 w-4 text-red-600 mr-2.5 mt-0.5 shrink-0" />
                     <div>
-                      <p className="font-medium text-red-800 dark:text-red-300">Connection Failed</p>
-                      <p className="text-sm text-red-700 dark:text-red-400 mt-1">{connectionStatus.error}</p>
+                      <p className="font-medium text-xs text-red-800 dark:text-red-300">Connection Failed</p>
+                      <p className="text-xs text-red-700 dark:text-red-400 mt-0.5">{connectionStatus.error}</p>
                     </div>
                   </div>
                 </div>
@@ -1308,9 +1358,9 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
 
         {activeTab === 'legal' && (
           <div className="space-y-6">
-            <div className="card p-6 shadow-large">
-              <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-6 flex items-center">
-                <Scale className="h-5 w-5 mr-2 text-blue-600 dark:text-blue-400" />
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
+              <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-5 flex items-center">
+                <Scale className="h-4 w-4 mr-2 text-blue-600 dark:text-blue-400" />
                 Legal & Policies
               </h3>
               
@@ -1355,6 +1405,7 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
           </div>
         )}
 
+        </div>
       </div>
     </div>
   );

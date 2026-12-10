@@ -10,59 +10,75 @@ interface PrinterListProps {
 
 const PrinterList: React.FC<PrinterListProps> = ({ printers, isLoading, onRefresh }) => {
   return (
-    <div className="card p-6 shadow-large">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-6">
+    <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm p-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-5">
         <div>
-          <h2 className="text-lg font-bold text-gray-900 dark:text-white">Connected printers</h2>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
-            Printers detected on this computer for PrintGet jobs
+          <h2 className="text-base font-semibold text-gray-900 dark:text-white">Detected Printers</h2>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+            Local & network printers available on this computer for incoming jobs
           </p>
         </div>
         <button
           type="button"
           onClick={onRefresh}
           disabled={isLoading}
-          className="btn-primary disabled:opacity-50 shrink-0"
+          className="btn-secondary text-sm py-2 px-3.5 disabled:opacity-50 shrink-0"
         >
           <RefreshCw className={`h-4 w-4 mr-2 ${isLoading ? 'animate-spin' : ''}`} />
-          {isLoading ? 'Scanning…' : 'Refresh list'}
+          {isLoading ? 'Scanning…' : 'Refresh List'}
         </button>
       </div>
 
       {printers.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {printers.map((printer, index) => (
-            <div
-              key={`${printer.name}-${index}`}
-              className={`relative rounded-xl border p-4 transition-shadow hover:shadow-md ${
-                printer.default
-                  ? 'border-blue-400 dark:border-blue-500 bg-blue-50/50 dark:bg-blue-900/20'
-                  : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/50'
-              }`}
-            >
-              {printer.default && (
-                <span className="absolute top-3 right-3 text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-600 text-white">
-                  Default
-                </span>
-              )}
-              <div className="flex items-start gap-3 pr-16">
-                <div className="w-10 h-10 rounded-lg bg-gradient-primary flex items-center justify-center shrink-0">
-                  <PrinterIcon className="h-5 w-5 text-white" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h3 className="font-semibold text-gray-900 dark:text-white truncate" title={printer.name}>
-                    {printer.name}
-                  </h3>
-                  {printer.isVirtual && (
-                    <span className="inline-flex items-center mt-2 px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300">
-                      <PrinterIcon className="h-3 w-3 mr-1 shrink-0" />
-                      Virtual Printer
-                    </span>
-                  )}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+          {printers.map((printer, index) => {
+            const isReady = printer.status === 'Ready';
+            return (
+              <div
+                key={`${printer.name}-${index}`}
+                className={`relative rounded-xl border p-4 transition-colors ${
+                  printer.default
+                    ? 'border-blue-300 dark:border-blue-600 bg-blue-50/40 dark:bg-blue-950/20'
+                    : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/60 hover:border-gray-300 dark:hover:border-gray-600'
+                }`}
+              >
+                {printer.default && (
+                  <span className="absolute top-3 right-3 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-600 text-white">
+                    Default
+                  </span>
+                )}
+                <div className="flex items-start gap-3 pr-14">
+                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
+                    printer.default
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 dark:bg-gray-700 text-slate-600 dark:text-gray-300'
+                  }`}>
+                    <PrinterIcon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-semibold text-sm text-gray-900 dark:text-white truncate" title={printer.name}>
+                      {printer.name}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                        isReady
+                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                          : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
+                      }`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${isReady ? 'bg-emerald-500' : 'bg-gray-400'}`} />
+                        {printer.status || 'Unknown'}
+                      </span>
+                      {printer.isVirtual && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">
+                          Virtual
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <div className="text-center py-12 text-gray-500 dark:text-gray-400 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">
