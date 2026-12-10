@@ -65,7 +65,15 @@ const SmartEditModal: React.FC<SmartEditModalProps> = ({
 
   // Drag state
   const [isDragging, setIsDragging] = useState(false);
-  const dragStartRef = useRef<{ x: number; y: number; offsetX: number; offsetY: number } | null>(null);
+  const dragStartRef = useRef<{
+    x: number;
+    y: number;
+    offsetX: number;
+    offsetY: number;
+    pendingOffsetX: number;
+    pendingOffsetY: number;
+    rafId: number;
+  } | null>(null);
 
   // Crop state
   const [cropRect, setCropRect] = useState<{ startX: number; startY: number; endX: number; endY: number } | null>(null);
@@ -298,6 +306,7 @@ const SmartEditModal: React.FC<SmartEditModalProps> = ({
         ctx.textAlign = 'center';
         ctx.fillText('EXCLUDED FROM PRINT', displayPaperW / 2, displayPaperH / 2);
       }
+      canvas.style.transform = '';
     } catch (e) {
       console.error('Preview render error:', e);
     }
@@ -383,12 +392,18 @@ const SmartEditModal: React.FC<SmartEditModalProps> = ({
     const y = e.clientY - rect.top;
 
     if (activeToolMode === 'drag') {
+      if (dragStartRef.current?.rafId) {
+        cancelAnimationFrame(dragStartRef.current.rafId);
+      }
       setIsDragging(true);
       dragStartRef.current = {
         x: e.clientX,
         y: e.clientY,
         offsetX: currentEdit.offsetX,
         offsetY: currentEdit.offsetY,
+        pendingOffsetX: currentEdit.offsetX,
+        pendingOffsetY: currentEdit.offsetY,
+        rafId: 0,
       };
     } else if (activeToolMode === 'crop') {
       setIsCropping(true);
@@ -411,12 +426,21 @@ const SmartEditModal: React.FC<SmartEditModalProps> = ({
         (containerRect.height - 40) / paper.height,
         1.5
       );
-      const dx = (e.clientX - dragStartRef.current.x) / paperScale;
-      const dy = (e.clientY - dragStartRef.current.y) / paperScale;
-      updateEdit(activePage - 1, {
-        offsetX: dragStartRef.current.offsetX + dx,
-        offsetY: dragStartRef.current.offsetY + dy,
-      });
+      const dxPx = e.clientX - dragStartRef.current.x;
+      const dyPx = e.clientY - dragStartRef.current.y;
+      const dx = dxPx / paperScale;
+      const dy = dyPx / paperScale;
+      dragStartRef.current.pendingOffsetX = dragStartRef.current.offsetX + dx;
+      dragStartRef.current.pendingOffsetY = dragStartRef.current.offsetY + dy;
+
+      if (!dragStartRef.current.rafId) {
+        dragStartRef.current.rafId = requestAnimationFrame(() => {
+          if (dragStartRef.current) dragStartRef.current.rafId = 0;
+          if (previewCanvasRef.current) {
+            previewCanvasRef.current.style.transform = `translate3d(${dxPx}px, ${dyPx}px, 0)`;
+          }
+        });
+      }
     } else if (activeToolMode === 'crop' && isCropping) {
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
@@ -427,7 +451,21 @@ const SmartEditModal: React.FC<SmartEditModalProps> = ({
   const handleCanvasMouseUp = () => {
     if (activeToolMode === 'drag') {
       setIsDragging(false);
-      dragStartRef.current = null;
+      if (dragStartRef.current) {
+        if (dragStartRef.current.rafId) {
+          cancelAnimationFrame(dragStartRef.current.rafId);
+        }
+        const { offsetX, offsetY, pendingOffsetX, pendingOffsetY } = dragStartRef.current;
+        dragStartRef.current = null;
+        if (Math.abs(pendingOffsetX - offsetX) > 0.01 || Math.abs(pendingOffsetY - offsetY) > 0.01) {
+          updateEdit(activePage - 1, {
+            offsetX: pendingOffsetX,
+            offsetY: pendingOffsetY,
+          });
+        } else if (previewCanvasRef.current) {
+          previewCanvasRef.current.style.transform = '';
+        }
+      }
     } else if (activeToolMode === 'crop' && isCropping && cropRect) {
       setIsCropping(false);
       // Convert screen coords to PDF coords and save the crop
@@ -633,13 +671,14 @@ const SmartEditModal: React.FC<SmartEditModalProps> = ({
             ref={previewContainerRef}
             className="flex-1 overflow-auto flex items-center justify-center p-6"
           >
-            <div className="relative shadow-2xl rounded-lg overflow-hidden">
+            <div className="relative shadow-2xl bg-white rounded-lg overflow-hidden">
               <canvas
                 ref={previewCanvasRef}
                 className={`block ${
                   activeToolMode === 'drag' ? 'cursor-grab active:cursor-grabbing' :
                   activeToolMode === 'crop' ? 'cursor-crosshair' : 'cursor-default'
                 }`}
+                style={{ willChange: isDragging ? 'transform' : 'auto' }}
                 onMouseDown={handleCanvasMouseDown}
                 onMouseMove={handleCanvasMouseMove}
                 onMouseUp={handleCanvasMouseUp}

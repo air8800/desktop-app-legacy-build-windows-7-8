@@ -137,9 +137,17 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const cropOverlayCurrentCropRef = useRef<CropRect | null>(null);
   const [marginSetting, setMarginSetting] = useState<'off' | 'low' | 'normal'>(jobData?.margin || 'normal');
 
-  // Drag state
+  // Drag state (GPU transform during drag -> commit to React/PDF render once on release)
   const [isDragging, setIsDragging] = useState(false);
-  const dragStartRef = useRef({ x: 0, y: 0, initialOffsetX: 0, initialOffsetY: 0 });
+  const dragStartRef = useRef({
+    x: 0,
+    y: 0,
+    initialOffsetX: 0,
+    initialOffsetY: 0,
+    pendingOffsetX: 0,
+    pendingOffsetY: 0,
+    rafId: 0
+  });
 
   // Helper to update a PageSetting based on editMode
   const updateSetting = <T,>(
@@ -568,6 +576,11 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       // 4. Apply filters (if any) to MAIN canvas
       if (colorMode === 'BW') {
         applyGrayscaleFilter(canvasRef.current);
+      }
+
+      // Reset temporary GPU drag translation now that the freshly positioned bitmap is painted
+      if (canvasRef.current) {
+        canvasRef.current.style.transform = '';
       }
 
       const renderEndTime = performance.now();
@@ -1311,38 +1324,67 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             // Don't start drag if clicking on interactive elements or if not loaded
             if (isLoading || error) return;
             
+            const startOffX = contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global;
+            const startOffY = contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global;
+            if (dragStartRef.current.rafId) {
+              cancelAnimationFrame(dragStartRef.current.rafId);
+            }
             setIsDragging(true);
             dragStartRef.current = {
               x: e.clientX,
               y: e.clientY,
-              initialOffsetX: contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global,
-              initialOffsetY: contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global
+              initialOffsetX: startOffX,
+              initialOffsetY: startOffY,
+              pendingOffsetX: startOffX,
+              pendingOffsetY: startOffY,
+              rafId: 0
             };
             e.currentTarget.setPointerCapture(e.pointerId);
           }}
           onPointerMove={(e) => {
             if (!isDragging) return;
-            
+
             const dx = e.clientX - dragStartRef.current.x;
             const dy = e.clientY - dragStartRef.current.y;
-            
-            // Convert pixel movement to PDF point offset
-            const newOffsetX = dragStartRef.current.initialOffsetX + (dx / scale);
-            const newOffsetY = dragStartRef.current.initialOffsetY + (dy / scale);
-            
-            updateSetting(setContentOffsetX, newOffsetX, currentSheet);
-            updateSetting(setContentOffsetY, newOffsetY, currentSheet);
+
+            dragStartRef.current.pendingOffsetX = dragStartRef.current.initialOffsetX + (dx / scale);
+            dragStartRef.current.pendingOffsetY = dragStartRef.current.initialOffsetY + (dy / scale);
+
+            if (!dragStartRef.current.rafId) {
+              dragStartRef.current.rafId = requestAnimationFrame(() => {
+                dragStartRef.current.rafId = 0;
+                if (canvasRef.current) {
+                  canvasRef.current.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+                }
+              });
+            }
           }}
           onPointerUp={(e) => {
-            if (isDragging) {
-              setIsDragging(false);
-              e.currentTarget.releasePointerCapture(e.pointerId);
+            if (!isDragging) return;
+            setIsDragging(false);
+            if (dragStartRef.current.rafId) {
+              cancelAnimationFrame(dragStartRef.current.rafId);
+              dragStartRef.current.rafId = 0;
+            }
+            try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+            const { initialOffsetX, initialOffsetY, pendingOffsetX, pendingOffsetY } = dragStartRef.current;
+            if (Math.abs(pendingOffsetX - initialOffsetX) > 0.01 || Math.abs(pendingOffsetY - initialOffsetY) > 0.01) {
+              updateSetting(setContentOffsetX, pendingOffsetX, currentSheet);
+              updateSetting(setContentOffsetY, pendingOffsetY, currentSheet);
+            } else if (canvasRef.current) {
+              canvasRef.current.style.transform = '';
             }
           }}
           onPointerCancel={(e) => {
-            if (isDragging) {
-              setIsDragging(false);
-              e.currentTarget.releasePointerCapture(e.pointerId);
+            if (!isDragging) return;
+            setIsDragging(false);
+            if (dragStartRef.current.rafId) {
+              cancelAnimationFrame(dragStartRef.current.rafId);
+              dragStartRef.current.rafId = 0;
+            }
+            try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+            if (canvasRef.current) {
+              canvasRef.current.style.transform = '';
             }
           }}
         >
@@ -1435,7 +1477,14 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           <div
             className={`shadow-xl bg-white rounded-lg overflow-hidden relative transition-all duration-700 ease-[cubic-bezier(0.25,1,0.5,1)] transform ${isLayoutReady ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-8 scale-95'}`}
           >
-            <canvas ref={canvasRef} className="block" />
+            <canvas
+              ref={canvasRef}
+              className="block"
+              style={{
+                touchAction: 'none',
+                willChange: isDragging ? 'transform' : 'auto'
+              }}
+            />
             {isCropMode && (
               <CropOverlay
                 initialCrop={cropOverlayInitialCrop}

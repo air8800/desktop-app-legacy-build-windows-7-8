@@ -28,11 +28,18 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
 
   const [isDragging, setIsDragging] = useState<string | null>(null);
   const dragStartRef = useRef<{ x: number, y: number, initialCrop: CropRect } | null>(null);
+  const moveRafRef = useRef<number>(0);
 
   // Notify parent of live changes
   useEffect(() => {
     onCropChange(crop);
   }, [crop, onCropChange]);
+
+  useEffect(() => {
+    return () => {
+      if (moveRafRef.current) cancelAnimationFrame(moveRafRef.current);
+    };
+  }, []);
 
   const handlePointerDown = (e: React.PointerEvent, handleType: string) => {
     e.stopPropagation();
@@ -47,44 +54,57 @@ export const CropOverlay: React.FC<CropOverlayProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!isDragging || !dragStartRef.current || !containerRef.current) return;
-    
-    const containerRect = containerRef.current.getBoundingClientRect();
-    const dx = (e.clientX - dragStartRef.current.x) / containerRect.width;
-    const dy = (e.clientY - dragStartRef.current.y) / containerRect.height;
 
-    const initial = dragStartRef.current.initialCrop;
-    let newCrop = { ...initial };
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    if (moveRafRef.current) return;
 
-    if (isDragging === 'center') {
-      newCrop.x = Math.max(0, Math.min(1 - newCrop.width, initial.x + dx));
-      newCrop.y = Math.max(0, Math.min(1 - newCrop.height, initial.y + dy));
-    } else {
-      if (isDragging.includes('left')) {
-        const maxX = initial.x + initial.width - 0.05; // min width 5%
-        newCrop.x = Math.max(0, Math.min(maxX, initial.x + dx));
-        newCrop.width = initial.x + initial.width - newCrop.x;
-      }
-      if (isDragging.includes('right')) {
-        const minW = 0.05;
-        newCrop.width = Math.max(minW, Math.min(1 - newCrop.x, initial.width + dx));
-      }
-      if (isDragging.includes('top')) {
-        const maxY = initial.y + initial.height - 0.05;
-        newCrop.y = Math.max(0, Math.min(maxY, initial.y + dy));
-        newCrop.height = initial.y + initial.height - newCrop.y;
-      }
-      if (isDragging.includes('bottom')) {
-        const minH = 0.05;
-        newCrop.height = Math.max(minH, Math.min(1 - newCrop.y, initial.height + dy));
-      }
-    }
+    moveRafRef.current = requestAnimationFrame(() => {
+      moveRafRef.current = 0;
+      if (!dragStartRef.current || !containerRef.current) return;
 
-    setCrop(newCrop);
+      const containerRect = containerRef.current.getBoundingClientRect();
+      const dx = (clientX - dragStartRef.current.x) / containerRect.width;
+      const dy = (clientY - dragStartRef.current.y) / containerRect.height;
+
+      const initial = dragStartRef.current.initialCrop;
+      const newCrop = { ...initial };
+
+      if (isDragging === 'center') {
+        newCrop.x = Math.max(0, Math.min(1 - newCrop.width, initial.x + dx));
+        newCrop.y = Math.max(0, Math.min(1 - newCrop.height, initial.y + dy));
+      } else {
+        if (isDragging.includes('left')) {
+          const maxX = initial.x + initial.width - 0.05; // min width 5%
+          newCrop.x = Math.max(0, Math.min(maxX, initial.x + dx));
+          newCrop.width = initial.x + initial.width - newCrop.x;
+        }
+        if (isDragging.includes('right')) {
+          const minW = 0.05;
+          newCrop.width = Math.max(minW, Math.min(1 - newCrop.x, initial.width + dx));
+        }
+        if (isDragging.includes('top')) {
+          const maxY = initial.y + initial.height - 0.05;
+          newCrop.y = Math.max(0, Math.min(maxY, initial.y + dy));
+          newCrop.height = initial.y + initial.height - newCrop.y;
+        }
+        if (isDragging.includes('bottom')) {
+          const minH = 0.05;
+          newCrop.height = Math.max(minH, Math.min(1 - newCrop.y, initial.height + dy));
+        }
+      }
+
+      setCrop(newCrop);
+    });
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    if (moveRafRef.current) {
+      cancelAnimationFrame(moveRafRef.current);
+      moveRafRef.current = 0;
+    }
     if (isDragging) {
-      (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+      try { (e.target as HTMLElement).releasePointerCapture(e.pointerId); } catch {}
       setIsDragging(null);
       dragStartRef.current = null;
     }
