@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import JobList from '../components/JobList';
-import StatsCards, { computeDashboardStats, DashboardStatusFilter } from '../components/StatsCards';
+import StatsCards, { computeDashboardStats } from '../components/StatsCards';
 // import AveragePrintTimeStats from '../components/AveragePrintTimeStats'; // Removed from main view, used in Sidebar only
 import { PrintJob } from '../types';
 import { supabase, getPrintJobs, subscribeToAllJobChanges, updatePrintJob, requestNotificationPermission, testConnection, upsertPrintJob, getCostConfigs, calculateOrderCost } from '../utils/supabase';
 import { ensureValidSupabaseSession } from '../utils/auth';
 import { NOTIFICATION_ICON_URL } from '../utils/assetUrl';
-import { Activity, FileText, RefreshCw, Wifi, WifiOff, ChevronDown, ChevronUp, BarChart3 } from 'lucide-react';
+import { Activity, FileText, RefreshCw, Wifi, WifiOff, BarChart3 } from 'lucide-react';
 
 const Dashboard: React.FC = () => {
   const [jobs, setJobs] = useState<PrintJob[]>([]);
@@ -46,25 +46,8 @@ const Dashboard: React.FC = () => {
   // Auto-print disabled flag - DEFAULT TO TRUE (disabled)
   const [autoProcessingDisabled, setAutoProcessingDisabled] = useState(true);
 
-  const [isStatsCollapsed, setIsStatsCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('dashboard-stats-collapsed') === 'true';
-    } catch {
-      return false;
-    }
-  });
   const [dashboardStatusFilter, setDashboardStatusFilter] = useState<string>('all');
   const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
-
-  const toggleStatsCollapsed = () => {
-    setIsStatsCollapsed(prev => {
-      const next = !prev;
-      try {
-        localStorage.setItem('dashboard-stats-collapsed', String(next));
-      } catch {}
-      return next;
-    });
-  };
 
   const paidDisplayJobs = useMemo(() => {
     const displayJobs = [...jobs];
@@ -1241,49 +1224,47 @@ const Dashboard: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Inline Single-Line Live Summary Pill (visible when card strip is collapsed) */}
-            {isStatsCollapsed && (
-              <div className="hidden md:flex items-center bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-2 py-1 shadow-sm text-xs gap-1">
-                <button
-                  type="button"
-                  onClick={() => setDashboardStatusFilter(prev => (prev === 'pending' ? 'all' : 'pending'))}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
-                    dashboardStatusFilter === 'pending'
-                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
-                      : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
-                  }`}
-                  title="Filter Waiting to Print"
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${summaryStats.waitingNow > 0 ? 'bg-amber-500 animate-pulse' : 'bg-gray-400'}`} />
-                  <span>Waiting</span>
-                  <span className="font-bold tabular-nums">{summaryStats.waitingNow}</span>
-                </button>
-                <span className="text-gray-300 dark:text-gray-600">|</span>
-                <button
-                  type="button"
-                  onClick={() => setDashboardStatusFilter(prev => (prev === 'completed' ? 'all' : 'completed'))}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
-                    dashboardStatusFilter === 'completed'
-                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
-                      : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
-                  }`}
-                  title="Filter Printed Today"
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                  <span>Done Today</span>
-                  <span className="font-bold tabular-nums">{summaryStats.printedToday}</span>
-                </button>
-                <span className="text-gray-300 dark:text-gray-600">|</span>
-                <button
-                  type="button"
-                  onClick={() => setShowAnalyticsModal(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold text-green-700 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/20 transition-colors tabular-nums"
-                  title="Open Revenue & Channel Breakdown"
-                >
-                  <span>Today ₹{summaryStats.revenue.today.toLocaleString()}</span>
-                </button>
-              </div>
-            )}
+            {/* Inline Single-Line Live Summary Pill */}
+            <div className="inline-flex flex-wrap items-center bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-2 py-1 shadow-sm text-xs gap-1">
+              <button
+                type="button"
+                onClick={() => setDashboardStatusFilter(prev => (prev === 'pending' ? 'all' : 'pending'))}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                  dashboardStatusFilter === 'pending'
+                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                    : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
+                }`}
+                title="Filter Waiting to Print"
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${summaryStats.waitingNow > 0 ? 'bg-amber-500 animate-pulse' : 'bg-gray-400'}`} />
+                <span>Waiting</span>
+                <span className="font-bold tabular-nums">{summaryStats.waitingNow}</span>
+              </button>
+              <span className="text-gray-300 dark:text-gray-600">|</span>
+              <button
+                type="button"
+                onClick={() => setDashboardStatusFilter(prev => (prev === 'completed' ? 'all' : 'completed'))}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                  dashboardStatusFilter === 'completed'
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                    : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
+                }`}
+                title="Filter Printed Today"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span>Done Today</span>
+                <span className="font-bold tabular-nums">{summaryStats.printedToday}</span>
+              </button>
+              <span className="text-gray-300 dark:text-gray-600">|</span>
+              <button
+                type="button"
+                onClick={() => setShowAnalyticsModal(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold text-green-700 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/20 transition-colors tabular-nums"
+                title="Open Revenue & Channel Breakdown"
+              >
+                <span>Today ₹{summaryStats.revenue.today.toLocaleString()}</span>
+              </button>
+            </div>
 
             {/* Analytics Quick Button */}
             <button
@@ -1294,27 +1275,6 @@ const Dashboard: React.FC = () => {
             >
               <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
               <span className="hidden sm:inline">Analytics</span>
-            </button>
-
-            {/* Collapse / Expand Stats Strip Button */}
-            <button
-              type="button"
-              onClick={toggleStatsCollapsed}
-              aria-expanded={!isStatsCollapsed}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 shadow-sm transition-colors"
-              title={isStatsCollapsed ? 'Show summary strip' : 'Collapse summary strip for more queue space'}
-            >
-              {isStatsCollapsed ? (
-                <>
-                  <span>Show Stats</span>
-                  <ChevronDown className="h-4 w-4 text-gray-500" />
-                </>
-              ) : (
-                <>
-                  <span>Hide Stats</span>
-                  <ChevronUp className="h-4 w-4 text-gray-500" />
-                </>
-              )}
             </button>
 
             {/* Refresh Button */}
@@ -1335,9 +1295,6 @@ const Dashboard: React.FC = () => {
         <div className="space-y-4 h-full">
           <StatsCards
             jobs={paidDisplayJobs}
-            activeStatusFilter={dashboardStatusFilter}
-            onSelectStatusFilter={(next: DashboardStatusFilter) => setDashboardStatusFilter(next)}
-            isCollapsed={isStatsCollapsed}
             showAnalyticsModal={showAnalyticsModal}
             onAnalyticsModalChange={setShowAnalyticsModal}
           />
