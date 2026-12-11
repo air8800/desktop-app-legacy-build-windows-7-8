@@ -224,5 +224,23 @@ interface Window {
       entries?: any[];
       deletedIds?: Record<string, number>;
     }) => void) => () => void;
+
+    onUpdaterEvent?: (callback: (data: any) => void) => () => void;
+    installUpdate?: () => Promise<{ success: boolean; error?: string }>;
+    checkForUpdates?: () => Promise<{ success: boolean; error?: string }>;
+    getAppVersion?: () => Promise<{ version: string }>;
+    getUpdaterStatus?: () => Promise<{
+      event: string;
+      appVersion?: string;
+      version?: string;
+      percent?: number;
+      message?: string;
+      rawMessage?: string;
+      retrying?: boolean;
+      updatedAt?: number;
+    }>;
+    notifyUpdaterNetworkOnline?: () => Promise<{ success: boolean }>;
+    getUpdateCompletedStatus?: () => Promise<boolean>;
+    clearUpdateCompletedStatus?: () => Promise<boolean>;
   };
 }

@@ -4,7 +4,6 @@ import { Download, RefreshCw, Check, AlertCircle, ArrowUpRight } from 'lucide-re
 type UpdateState =
   | { status: 'idle' }
   | { status: 'checking' }
-  | { status: 'available'; version: string }
   | {
       status: 'downloading';
       percent: number;
@@ -58,7 +57,12 @@ const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
         setState(prev =>
           prev.status === 'downloaded' || prev.status === 'installing'
             ? prev
-            : { status: 'available', version: data.version }
+            : {
+                status: 'downloading',
+                percent: Math.max(0, Math.min(99, Number(data.percent || 0))),
+                version: data.version,
+                retrying: false,
+              }
         );
         break;
       case 'not-available':
@@ -76,7 +80,7 @@ const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
             : {
                 status: 'downloading',
                 percent: Math.max(0, Math.min(100, Number(data.percent || 0))),
-                version: data.version || (prev.status === 'available' || prev.status === 'downloading' ? prev.version : undefined),
+                version: data.version || (prev.status === 'downloading' ? prev.version : undefined),
                 retrying: Boolean(data.retrying),
               }
         );
@@ -104,20 +108,33 @@ const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
         break;
       case 'error':
         setInstalling(false);
-        if (!data.message?.includes('net::ERR_') && !data.message?.includes('ENOTFOUND')) {
-          setState(prev =>
-            prev.status === 'downloaded' || prev.status === 'installing'
-              ? prev
-              : { status: 'error', message: data.message || 'Update check failed' }
-          );
-        }
+        setState(prev =>
+          prev.status === 'downloaded' || prev.status === 'installing'
+            ? prev
+            : { status: 'error', message: data.message || 'Retrying automatically' }
+        );
         break;
     }
   }, []);
 
   useEffect(() => {
-    if (!window.electron?.onUpdaterEvent) return;
-    return window.electron.onUpdaterEvent(handleUpdaterEvent);
+    const onOnline = () => {
+      window.electron?.notifyUpdaterNetworkOnline?.().catch(() => {});
+    };
+    window.addEventListener('online', onOnline);
+
+    // Sync any update state that already occurred before sidebar mounted
+    window.electron?.getUpdaterStatus?.().then((snap) => {
+      if (snap && snap.event && snap.event !== 'idle') {
+        handleUpdaterEvent(snap);
+      }
+    }).catch(() => {});
+
+    const unsub = window.electron?.onUpdaterEvent?.(handleUpdaterEvent);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      unsub?.();
+    };
   }, [handleUpdaterEvent]);
 
   const handleInstall = async () => {
@@ -145,7 +162,7 @@ const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
       Icon = RefreshCw;
       color = 'text-blue-500';
       spin = true;
-    } else if (state.status === 'downloading' || state.status === 'available') {
+    } else if (state.status === 'downloading') {
       Icon = Download;
       color = 'text-blue-500';
     } else if (state.status === 'downloaded') {
@@ -204,7 +221,7 @@ const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
         </div>
       )}
 
-      {(state.status === 'available' || state.status === 'downloading') && (
+      {state.status === 'downloading' && (
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -213,32 +230,24 @@ const UpdateBanner: React.FC<UpdateBannerProps> = ({ isOpen = true }) => {
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-gray-700 dark:text-gray-200 truncate">
-                  {state.status === 'downloading' && state.retrying
+                  {state.retrying
                     ? 'Resuming...'
                     : `Downloading${state.version ? ` v${state.version}` : ''}`}
                 </p>
               </div>
             </div>
-            {state.status === 'downloading' && (
-              <span className="text-xs font-bold text-blue-600 dark:text-blue-400 tabular-nums shrink-0">
-                {state.percent}%
-              </span>
-            )}
+            <span className="text-xs font-bold text-blue-600 dark:text-blue-400 tabular-nums shrink-0">
+              {state.percent}%
+            </span>
           </div>
-          {state.status === 'downloading' ? (
-            <div className="w-full h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ease-out ${
-                  state.retrying ? 'bg-amber-500' : 'bg-blue-500'
-                }`}
-                style={{ width: `${Math.max(4, state.percent)}%` }}
-              />
-            </div>
-          ) : (
-            <div className="w-full h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
-              <div className="h-full w-1/3 bg-blue-500 rounded-full animate-pulse" />
-            </div>
-          )}
+          <div className="w-full h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ease-out ${
+                state.retrying ? 'bg-amber-500' : 'bg-blue-500'
+              }`}
+              style={{ width: `${state.percent > 0 ? state.percent : 2}%` }}
+            />
+          </div>
         </div>
       )}
 

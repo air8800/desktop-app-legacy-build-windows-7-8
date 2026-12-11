@@ -4,6 +4,7 @@ import StatsCards, { computeDashboardStats, DashboardStatusFilter } from '../com
 // import AveragePrintTimeStats from '../components/AveragePrintTimeStats'; // Removed from main view, used in Sidebar only
 import { PrintJob } from '../types';
 import { supabase, getPrintJobs, subscribeToAllJobChanges, updatePrintJob, requestNotificationPermission, testConnection, upsertPrintJob, getCostConfigs, calculateOrderCost } from '../utils/supabase';
+import { ensureValidSupabaseSession } from '../utils/auth';
 import { NOTIFICATION_ICON_URL } from '../utils/assetUrl';
 import { Activity, FileText, RefreshCw, Wifi, WifiOff, ChevronDown, ChevronUp, BarChart3 } from 'lucide-react';
 
@@ -160,8 +161,7 @@ const Dashboard: React.FC = () => {
       console.log('[DASHBOARD-DEBUG] handleWhatsappJobs received', newJobs?.length, 'jobs');
       if (!newJobs || newJobs.length === 0) return; // NEVER wipe state with empty broadcast
       
-      const currentShopId = shopIdRef.current || localStorage.getItem('shop-id');
-      if (!currentShopId) return;
+      const currentShopId = shopIdRef.current || localStorage.getItem('shop-id') || '';
 
       // Register file paths for all incoming jobs
       newJobs.forEach((wj: any) => {
@@ -212,6 +212,61 @@ const Dashboard: React.FC = () => {
 
   useEffect(() => {
     shopIdRef.current = shopIdState;
+    if (shopIdState && window.electron?.whatsappGetJobs) {
+      window.electron.whatsappGetJobs().then((res: any) => {
+        if (res && res.jobs && res.jobs.length > 0) {
+          setWaJobs(prev => {
+            if (prev.length > 0) return prev;
+            const currentShopId = shopIdState;
+            return res.jobs
+              .filter((wj: any) => wj.status !== 'CANCELLED')
+              .map((wj: any) => {
+                const legacyCosts = Object.values(wj.costs || {}).reduce((sum: any, cost: any) => sum + cost, 0) as number;
+                const finalCost = typeof wj.totalCost === 'number' ? wj.totalCost : legacyCosts;
+                const rawSides = String(wj.settings?.sides || '');
+                const printType = (rawSides === 'double' || rawSides === 'Double' || rawSides === 'Double Sided' || rawSides.toLowerCase().includes('double')) ? 'Double' : 'Single';
+                const rawColor = String(wj.settings?.color || '');
+                const colorMode = (rawColor === 'Color' || rawColor === 'color') ? 'Color' : 'BW';
+                let jobStatus = 'pending';
+                if (wj.status === 'COMPLETED' || wj.status === 'PRINTED') jobStatus = 'completed';
+                else if (wj.status === 'PRINTING') jobStatus = 'printing';
+                const isDownloading = Boolean(wj.isDownloading || wj.status === 'DOWNLOADING');
+                return {
+                  id: wj.id,
+                  shop_id: currentShopId || '',
+                  filename: wj.fileName,
+                  file_url: wj.filePath ? `local-pdf://read?path=${encodeURIComponent(wj.filePath)}&v=${encodeURIComponent(String(wj.updatedAt || wj.timestamp || ''))}` : (isDownloading ? '__whatsapp_downloading__' : '__whatsapp__'),
+                  filePath: wj.filePath,
+                  file_path: wj.filePath,
+                  is_downloading: isDownloading,
+                  is_whatsapp: true,
+                  download_progress: typeof wj.downloadProgress === 'number' ? wj.downloadProgress : (wj.filePath ? 100 : 0),
+                  download_bytes: wj.downloadBytes || 0,
+                  total_bytes: wj.totalBytes || 0,
+                  paper_size: wj.settings?.size ? String(wj.settings.size) : 'A4',
+                  color_mode: colorMode,
+                  copies: parseInt(wj.settings?.copies) || 1,
+                  print_type: printType,
+                  pages_per_sheet: wj.settings?.pages_per_sheet || 1,
+                  total_pages: wj.totalPages || 0,
+                  customer_name: wj.sender,
+                  customer_phone: wj.phoneNumber || 'WhatsApp Contact',
+                  total_cost: finalCost || 0,
+                  payment_status: (wj.isPaid || wj.status === 'PAID' || wj.status === 'COMPLETED' || wj.status === 'PRINTED') ? 'paid' : 'pending',
+                  rawStatus: wj.status,
+                  job_status: jobStatus,
+                  shop_order_number: wj.shopOrderNumber ? Number(wj.shopOrderNumber) : undefined,
+                  has_edits: wj.settings?.needsEdit || false,
+                  order_identification: 'ON_PAGE',
+                  created_at: wj.timestamp ? new Date(wj.timestamp).toISOString() : new Date().toISOString(),
+                  updated_at: wj.updatedAt ? new Date(wj.updatedAt).toISOString() : new Date().toISOString(),
+                  completed_at: wj.printedAt ? new Date(wj.printedAt).toISOString() : undefined
+                };
+              });
+          });
+        }
+      }).catch(() => {});
+    }
   }, [shopIdState]);
 
   // Sync shop config to whatsapp bot INCLUDING pricing so bot can send payment links without renderer round-trip
@@ -291,9 +346,31 @@ const Dashboard: React.FC = () => {
       });
     }
 
+    // Listen for network reconnect & window focus (recover cleanly after PC sleep or Wi-Fi drop)
+    let lastAutoRefreshAt = Date.now();
+    const handleOnline = () => {
+      if (!mountedRef.current) return;
+      lastAutoRefreshAt = Date.now();
+      loadJobs();
+      if (!pollingIntervalRef.current) {
+        setupRealTimeAndPolling();
+      }
+    };
+    const handleFocus = () => {
+      if (!mountedRef.current) return;
+      if (Date.now() - lastAutoRefreshAt > 15000) {
+        lastAutoRefreshAt = Date.now();
+        loadJobs();
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleFocus);
+
     // Cleanup on unmount
     return () => {
       mountedRef.current = false;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleFocus);
 
       // Clear staggered startup timers
       clearTimeout(dbTimer);
@@ -436,8 +513,30 @@ const Dashboard: React.FC = () => {
     }
   };
 
-  const setupRealTimeAndPolling = () => {
-    const shopId = localStorage.getItem('shop-id');
+  const setupRealTimeAndPolling = async () => {
+    let shopId = localStorage.getItem('shop-id') || shopIdRef.current;
+
+    if (!shopId) {
+      try {
+        await ensureValidSupabaseSession();
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user?.id) {
+          const { data: shops } = await supabase
+            .from('shops')
+            .select('id')
+            .eq('owner_id', user.id)
+            .eq('is_active', true)
+            .limit(1);
+          if (shops && shops.length > 0) {
+            shopId = shops[0].id;
+            localStorage.setItem('shop-id', shopId);
+            setShopIdState(shopId);
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
 
     if (!shopId) {
       console.warn('No shop ID found, cannot set up real-time subscription');
@@ -445,6 +544,7 @@ const Dashboard: React.FC = () => {
       return;
     }
 
+    cleanupSubscriptions();
     console.log('🔔 Setting up real-time subscription AND polling for shop:', shopId);
 
     // 1. Set up real-time subscription
@@ -496,8 +596,18 @@ const Dashboard: React.FC = () => {
       if (!mountedRef.current) return;
 
       try {
-        console.log('🔄 Polling for new jobs...');
-        const { data: latestJobs, error } = await getPrintJobs(shopId);
+        await ensureValidSupabaseSession();
+        let res = await getPrintJobs(shopId!);
+
+        // Guard against silent RLS empty responses on stale JWTs by refreshing once cleanly
+        if (res.error || (Array.isArray(res.data) && res.data.length === 0 && jobsRef.current.length > 0)) {
+          const refreshed = await ensureValidSupabaseSession(true);
+          if (refreshed.ok) {
+            res = await getPrintJobs(shopId!);
+          }
+        }
+
+        const { data: latestJobs, error } = res;
 
         if (error) {
           console.error('❌ Polling error:', error);
@@ -735,7 +845,14 @@ const Dashboard: React.FC = () => {
     setError(null);
 
     try {
-      let shopId = localStorage.getItem('shop-id');
+      const sessionSync = await ensureValidSupabaseSession();
+      if (!sessionSync.ok && sessionSync.authExpired) {
+        setError('Your login session expired. Please sign in again.');
+        setConnectionStatus('disconnected');
+        return;
+      }
+
+      let shopId = localStorage.getItem('shop-id') || shopIdRef.current;
 
       // Fallback: shop-id missing from localStorage but Supabase session may still be valid
       if (!shopId) {
@@ -759,18 +876,32 @@ const Dashboard: React.FC = () => {
 
       if (!shopId) {
         console.warn('No shop ID found, cannot load jobs');
-        setJobs([]);
+        if (jobsRef.current.length === 0) setJobs([]);
         return;
+      }
+
+      if (!pollingIntervalRef.current) {
+        void setupRealTimeAndPolling();
       }
 
       console.log('🔄 Loading jobs for shop:', shopId);
 
-      const { data: jobsData, error } = await getPrintJobs(shopId);
+      let result = await getPrintJobs(shopId);
+      if (result.error || (Array.isArray(result.data) && result.data.length === 0)) {
+        const retrySync = await ensureValidSupabaseSession(true);
+        if (retrySync.ok) {
+          result = await getPrintJobs(shopId);
+        }
+      }
+
+      const { data: jobsData, error } = result;
 
 
       if (error) {
         console.error('❌ Error loading jobs:', error);
-        setError('Failed to load orders. Please check your connection.');
+        if (jobsRef.current.length === 0) {
+          setError('Failed to load orders. Please check your connection.');
+        }
         setConnectionStatus('disconnected');
         return;
       }
@@ -842,7 +973,9 @@ const Dashboard: React.FC = () => {
       }
     } catch (error) {
       console.error('❌ Error loading jobs:', error);
-      setError('An unexpected error occurred while loading orders.');
+      if (jobsRef.current.length === 0) {
+        setError('An unexpected error occurred while loading orders.');
+      }
       setConnectionStatus('disconnected');
     } finally {
       setIsLoading(false);

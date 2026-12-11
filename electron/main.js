@@ -2,7 +2,7 @@
 
 if (require('electron-squirrel-startup')) return require('electron').app.quit();
 
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, protocol, session, autoUpdater } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, protocol, session, autoUpdater, net, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fetch = require('node-fetch');
@@ -801,7 +801,19 @@ app.whenReady().then(() => {
   // ============================================================
   // AUTO-UPDATER — Smart Resumable Download + Local Squirrel Staging
   // ============================================================
-  const sendUpdateEvent = (event, data) => {
+  let lastUpdaterSnapshot = {
+    event: 'idle',
+    appVersion: app.getVersion(),
+    updatedAt: Date.now(),
+  };
+
+  const sendUpdateEvent = (event, data = {}) => {
+    lastUpdaterSnapshot = {
+      event,
+      appVersion: app.getVersion(),
+      updatedAt: Date.now(),
+      ...data,
+    };
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('updater-event', { event, ...data });
     }
@@ -817,12 +829,13 @@ app.whenReady().then(() => {
       feedUrl: feed,
       sendUpdateEvent,
       userDataPath: app.getPath('userData'),
+      electronNet: net,
     });
 
-    // Delay first check by 3 seconds so the UI has time to load
+    // Delay first check slightly so UI + auth settle cleanly
     setTimeout(() => {
       smartUpdater?.checkForUpdates();
-    }, 3000);
+    }, 3500);
 
     // Re-check every 2 hours — skip if already downloaded
     setInterval(() => {
@@ -830,6 +843,15 @@ app.whenReady().then(() => {
         smartUpdater.checkForUpdates();
       }
     }, 2 * 60 * 60 * 1000);
+
+    // Auto-recover immediately when Windows wakes up from sleep/hibernation
+    try {
+      powerMonitor.on('resume', () => {
+        if (smartUpdater && !smartUpdater.isDownloaded()) {
+          smartUpdater.onNetworkOnline();
+        }
+      });
+    } catch {}
   }
 
   const startupOAuthUrl = getProtocolUrlFromArgv(process.argv);
@@ -904,6 +926,17 @@ ipcMain.handle('updater-check-now', async () => {
 
 ipcMain.handle('updater-get-version', () => {
   return { version: app.getVersion() };
+});
+
+ipcMain.handle('updater-get-status', () => {
+  return lastUpdaterSnapshot || { event: 'idle', appVersion: app.getVersion() };
+});
+
+ipcMain.handle('updater-network-online', () => {
+  if (!isDev && smartUpdater && typeof smartUpdater.onNetworkOnline === 'function') {
+    smartUpdater.onNetworkOnline();
+  }
+  return { success: true };
 });
 
 // ============================================================================

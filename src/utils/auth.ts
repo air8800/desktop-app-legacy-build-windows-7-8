@@ -65,8 +65,76 @@ export const validatePhone = (phone: string): boolean => {
   return /^[+]?[1-9][\d]{9,15}$/.test(digits);
 };
 
-export async function applySupabaseSession(accessToken: string, refreshToken?: string) {
-  if (!accessToken) return;
+export interface SessionSyncResult {
+  ok: boolean;
+  authExpired?: boolean;
+  error?: string;
+  userId?: string;
+}
+
+let inFlightSessionSync: Promise<SessionSyncResult> | null = null;
+let lastExpiredEventAt = 0;
+
+function isExplicitAuthRejection(message?: string): boolean {
+  const m = String(message || '').toLowerCase();
+  return (
+    m.includes('invalid refresh token') ||
+    m.includes('refresh_token_not_found') ||
+    m.includes('invalid_grant') ||
+    m.includes('session_not_found') ||
+    m.includes('user_not_found') ||
+    m.includes('token is expired') ||
+    m.includes('invalid jwt') ||
+    m.includes('bad_jwt')
+  );
+}
+
+async function persistRefreshedSupabaseSession(session: {
+  access_token: string;
+  refresh_token?: string;
+  user?: { id: string; email?: string };
+}) {
+  if (!session?.access_token) return;
+  const stored = await getStoredSession();
+  const baseUser: User | null = stored?.user || (session.user?.id
+    ? {
+        id: session.user.id,
+        email: session.user.email || '',
+        name: session.user.email?.split('@')[0] || 'Shop Owner',
+        role: 'owner',
+        isActive: true,
+        createdAt: new Date().toISOString(),
+        lastLogin: new Date().toISOString(),
+        emailVerified: true,
+      }
+    : null);
+
+  if (!baseUser) return;
+
+  await setStoredSession({
+    user: {
+      ...baseUser,
+      shopId: stored?.shopId || baseUser.shopId || localStorage.getItem('shop-id') || undefined,
+    },
+    accessToken: session.access_token,
+    refreshToken: session.refresh_token || stored?.refreshToken,
+    shopId: stored?.shopId || baseUser.shopId || localStorage.getItem('shop-id') || undefined,
+  });
+}
+
+function notifySessionExpiredOnce(message: string) {
+  const now = Date.now();
+  if (now - lastExpiredEventAt < 10000) return;
+  lastExpiredEventAt = now;
+  try {
+    window.dispatchEvent(new CustomEvent('pg:session-expired', { detail: { message } }));
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function applySupabaseSession(accessToken: string, refreshToken?: string): Promise<boolean> {
+  if (!accessToken) return false;
 
   let refresh = refreshToken;
   if (!refresh) {
@@ -76,17 +144,137 @@ export async function applySupabaseSession(accessToken: string, refreshToken?: s
 
   if (!refresh) {
     console.warn('No refresh token available — Supabase writes may fail');
-    return;
+    return false;
   }
 
-  const { error } = await supabase.auth.setSession({
+  const { data, error } = await supabase.auth.setSession({
     access_token: accessToken,
     refresh_token: refresh,
   });
 
   if (error) {
     console.error('Failed to apply Supabase session:', error.message);
+    // Try explicit refresh fallback if access_token was stale but refresh_token is still alive
+    try {
+      const { data: refreshed, error: refErr } = await supabase.auth.refreshSession({
+        refresh_token: refresh,
+      });
+      if (!refErr && refreshed?.session?.access_token) {
+        await persistRefreshedSupabaseSession(refreshed.session);
+        return true;
+      }
+    } catch {
+      /* ignore */
+    }
+    return false;
   }
+
+  if (data?.session?.access_token) {
+    await persistRefreshedSupabaseSession(data.session);
+  }
+  return true;
+}
+
+export async function ensureValidSupabaseSession(forceRefresh = false): Promise<SessionSyncResult> {
+  if (!forceRefresh && inFlightSessionSync) {
+    return inFlightSessionSync;
+  }
+
+  const run = (async (): Promise<SessionSyncResult> => {
+    try {
+      const { data: currentData } = await supabase.auth.getSession();
+      const activeSession = currentData?.session;
+
+      if (activeSession?.access_token && !forceRefresh) {
+        const expiresAtMs = (activeSession.expires_at || 0) * 1000;
+        if (!expiresAtMs || expiresAtMs - Date.now() > 90_000) {
+          return { ok: true, userId: activeSession.user?.id };
+        }
+        // Expiring soon — proactively refresh and save new tokens
+        const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+        if (!refreshErr && refreshed?.session?.access_token) {
+          await persistRefreshedSupabaseSession(refreshed.session);
+          return { ok: true, userId: refreshed.session.user?.id };
+        }
+        if (refreshErr && isExplicitAuthRejection(refreshErr.message)) {
+          notifySessionExpiredOnce(refreshErr.message);
+          return { ok: false, authExpired: true, error: refreshErr.message };
+        }
+        // Keep current token if it still has remaining lifetime on temporary offline hiccup
+        if (expiresAtMs > Date.now()) {
+          return { ok: true, userId: activeSession.user?.id };
+        }
+        return { ok: false, error: refreshErr?.message || 'Session refresh failed' };
+      }
+
+      if (activeSession?.access_token && forceRefresh) {
+        const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+        if (!refreshErr && refreshed?.session?.access_token) {
+          await persistRefreshedSupabaseSession(refreshed.session);
+          return { ok: true, userId: refreshed.session.user?.id };
+        }
+        if (refreshErr && isExplicitAuthRejection(refreshErr.message)) {
+          notifySessionExpiredOnce(refreshErr.message);
+          return { ok: false, authExpired: true, error: refreshErr.message };
+        }
+      }
+
+      const stored = await getStoredSession();
+      if (!stored?.accessToken) {
+        return { ok: false, authExpired: true, error: 'No stored login session' };
+      }
+      if (!stored.refreshToken) {
+        return { ok: false, authExpired: true, error: 'Stored session missing refresh token' };
+      }
+
+      const { data: applied, error: setErr } = await supabase.auth.setSession({
+        access_token: stored.accessToken,
+        refresh_token: stored.refreshToken,
+      });
+
+      if (!setErr && applied?.session?.access_token) {
+        const expiresAtMs = (applied.session.expires_at || 0) * 1000;
+        if (forceRefresh || (expiresAtMs && expiresAtMs - Date.now() <= 90_000)) {
+          const { data: refreshed, error: refErr } = await supabase.auth.refreshSession();
+          if (!refErr && refreshed?.session?.access_token) {
+            await persistRefreshedSupabaseSession(refreshed.session);
+            return { ok: true, userId: refreshed.session.user?.id };
+          }
+        }
+        await persistRefreshedSupabaseSession(applied.session);
+        return { ok: true, userId: applied.session.user?.id };
+      }
+
+      const { data: refreshedFromStored, error: directRefErr } = await supabase.auth.refreshSession({
+        refresh_token: stored.refreshToken,
+      });
+      if (!directRefErr && refreshedFromStored?.session?.access_token) {
+        await persistRefreshedSupabaseSession(refreshedFromStored.session);
+        return { ok: true, userId: refreshedFromStored.session.user?.id };
+      }
+
+      const errMsg = directRefErr?.message || setErr?.message || 'Session expired';
+      if (isExplicitAuthRejection(errMsg)) {
+        notifySessionExpiredOnce(errMsg);
+        return { ok: false, authExpired: true, error: errMsg };
+      }
+      return { ok: false, error: errMsg };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Session verification error';
+      return { ok: false, error: msg };
+    }
+  })();
+
+  if (!forceRefresh) {
+    inFlightSessionSync = run.finally(() => {
+      if (inFlightSessionSync === run) {
+        inFlightSessionSync = null;
+      }
+    });
+    return inFlightSessionSync;
+  }
+
+  return run;
 }
 
 function parseShopCoordinate(value: string): number | null {
@@ -395,14 +583,22 @@ export async function validateSession(): Promise<{ isValid: boolean; user?: User
       return { isValid: false };
     }
 
-    await applySupabaseSession(stored.accessToken, stored.refreshToken);
+    const sync = await ensureValidSupabaseSession();
+    if (!sync.ok && sync.authExpired) {
+      await clearStoredSession();
+      return { isValid: false };
+    }
 
-    const needsOnboarding = await checkNeedsOnboarding(stored.user.id);
+    let needsOnboarding = false;
+    try {
+      needsOnboarding = await checkNeedsOnboarding(stored.user.id);
+    } catch {
+      needsOnboarding = !(stored.shopId || stored.user.shopId);
+    }
     const user = { ...stored.user, shopId: stored.shopId || stored.user.shopId };
 
     return { isValid: true, user, needsOnboarding };
   } catch {
-    await clearStoredSession();
     return { isValid: false };
   }
 }
@@ -415,9 +611,11 @@ export const getCurrentUser = async (): Promise<User | null> => {
 export function initializeAuth(): { unsubscribe: () => void } {
   const {
     data: { subscription },
-  } = supabase.auth.onAuthStateChange((event) => {
+  } = supabase.auth.onAuthStateChange((event, session) => {
     if (event === 'SIGNED_OUT') {
       clearStoredSession();
+    } else if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && session?.access_token) {
+      persistRefreshedSupabaseSession(session).catch(() => {});
     }
   });
 

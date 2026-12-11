@@ -1,13 +1,44 @@
 "use strict";
 
+const dns = require('dns');
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { EventEmitter } = require('events');
 
-const DEFAULT_STALL_TIMEOUT_MS = 15000;
-const DEFAULT_MAX_RETRIES = 8;
+const DEFAULT_STALL_TIMEOUT_MS = 20000;
+const DEFAULT_CONNECT_TIMEOUT_MS = 4500;
+const DEFAULT_MAX_RETRIES = 10;
+const BAD_IP_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes cooldown for dead/slow edge IPs
+const RECOVERY_BACKOFF_MS = [25000, 45000, 90000, 180000, 300000, 600000];
+
+const badIpTimestamps = new Map(); // ip -> failedAtMs
+
+function isIpLiteral(host) {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host === '::1' || String(host).includes(':');
+}
+
+function isIpTemporarilyBad(ip) {
+  const ts = badIpTimestamps.get(ip);
+  if (!ts) return false;
+  if (Date.now() - ts > BAD_IP_COOLDOWN_MS) {
+    badIpTimestamps.delete(ip);
+    return false;
+  }
+  return true;
+}
+
+function markIpBad(ip) {
+  if (ip && isIpLiteral(ip) && ip !== '127.0.0.1' && ip !== '::1') {
+    badIpTimestamps.set(ip, Date.now());
+  }
+}
+
+function markIpHealthy(ip) {
+  if (ip) badIpTimestamps.delete(ip);
+}
 
 function compareSemver(a, b) {
   const pa = String(a || '0.0.0').replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
@@ -33,7 +64,6 @@ function parseSquirrelReleasesText(text) {
     const sha1 = m[1].toUpperCase();
     const filename = m[2];
     const size = parseInt(m[3], 10) || 0;
-    // Only consider full Squirrel packages (-full.nupkg or any non-delta .nupkg)
     if (/-delta\.nupkg$/i.test(filename)) continue;
     const vm = filename.match(/(\d+\.\d+\.\d+)/);
     const version = vm ? vm[1] : null;
@@ -55,57 +85,390 @@ function computeFileSha1(filePath) {
   });
 }
 
-function requestFollowingRedirects(urlStr, headers = {}, maxRedirects = 8, timeoutMs = 20000) {
+async function resolveIPv4Candidates(hostname) {
+  if (!hostname) return [];
+  if (hostname === '127.0.0.1' || hostname === 'localhost' || isIpLiteral(hostname)) {
+    return [hostname === 'localhost' ? '127.0.0.1' : hostname];
+  }
+
+  const found = new Set();
+
+  const tryResolve4 = () =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => resolve([]), 2500);
+      dns.resolve4(hostname, (err, addrs) => {
+        clearTimeout(timer);
+        resolve(!err && Array.isArray(addrs) ? addrs : []);
+      });
+    });
+
+  const tryLookupAll = () =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => resolve([]), 2500);
+      dns.lookup(hostname, { family: 4, all: true }, (err, list) => {
+        clearTimeout(timer);
+        if (err || !Array.isArray(list)) return resolve([]);
+        resolve(list.map(x => x && x.address).filter(Boolean));
+      });
+    });
+
+  const [r4, lAll] = await Promise.all([tryResolve4(), tryLookupAll()]);
+  for (const ip of r4) found.add(ip);
+  for (const ip of lAll) found.add(ip);
+
+  const ips = Array.from(found);
+  const healthy = ips.filter(ip => !isIpTemporarilyBad(ip));
+  const degraded = ips.filter(ip => isIpTemporarilyBad(ip));
+
+  for (let i = healthy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [healthy[i], healthy[j]] = [healthy[j], healthy[i]];
+  }
+
+  return [...healthy, ...degraded];
+}
+
+function singleNodeHttpRequest(urlStr, headers, chosenIp, connectTimeoutMs, headerTimeoutMs) {
   return new Promise((resolve, reject) => {
-    let redirectsLeft = maxRedirects;
+    let parsed;
+    try {
+      parsed = new URL(urlStr);
+    } catch (err) {
+      return reject(err);
+    }
 
-    const doReq = (targetUrl) => {
-      let parsed;
-      try {
-        parsed = new URL(targetUrl);
-      } catch (err) {
-        return reject(err);
-      }
+    const lib = parsed.protocol === 'https:' ? https : http;
+    const reqOpts = { headers };
 
-      const lib = parsed.protocol === 'https:' ? https : http;
-      const reqHeaders = {
-        'User-Agent': 'PrintGet-Shop-Manager-Updater',
-        ...headers,
-      };
-      // Do not send Range to a different CDN host? Wait: GitHub redirects preserve Range cleanly on S3/CDN too.
-      const req = lib.get(targetUrl, { headers: reqHeaders }, (res) => {
-        const status = res.statusCode || 0;
-        if (status >= 300 && status < 400 && res.headers.location && redirectsLeft > 0) {
-          redirectsLeft--;
-          res.resume();
-          const nextUrl = new URL(res.headers.location, targetUrl).toString();
-          return doReq(nextUrl);
+    if (chosenIp && !isIpLiteral(parsed.hostname) && parsed.hostname !== 'localhost') {
+      reqOpts.lookup = (_host, opts, cb) => {
+        let options = opts;
+        let callback = cb;
+        if (typeof options === 'function') {
+          callback = options;
+          options = {};
         }
-        resolve({ req, res, finalUrl: targetUrl });
-      });
+        if (options && options.all) {
+          callback(null, [{ address: chosenIp, family: 4 }]);
+        } else {
+          callback(null, chosenIp, 4);
+        }
+      };
+    }
 
-      req.setTimeout(timeoutMs, () => {
-        req.destroy(new Error('Request timed out'));
-      });
-      req.on('error', reject);
+    let settled = false;
+    let connectTimer = null;
+    let headerTimer = null;
+
+    const cleanupTimers = () => {
+      if (connectTimer) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+      if (headerTimer) {
+        clearTimeout(headerTimer);
+        headerTimer = null;
+      }
     };
 
-    doReq(urlStr);
+    const fail = (req, err) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      try { req.destroy(); } catch {}
+      reject(err);
+    };
+
+    const req = lib.get(urlStr, reqOpts, (res) => {
+      if (settled) {
+        try { res.resume(); } catch {}
+        return;
+      }
+      settled = true;
+      cleanupTimers();
+      markIpHealthy(chosenIp);
+      resolve({ req, res, finalUrl: urlStr, usedIp: chosenIp });
+    });
+
+    req.on('socket', (socket) => {
+      if (!socket) return;
+      if (socket.connecting && !String(chosenIp || '').startsWith('127.')) {
+        connectTimer = setTimeout(() => {
+          markIpBad(chosenIp);
+          const err = new Error(`Connect timed out${chosenIp ? ` (${chosenIp})` : ''}`);
+          err.code = 'ETIMEDOUT';
+          fail(req, err);
+        }, connectTimeoutMs);
+      }
+      socket.once('connect', () => {
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+      });
+    });
+
+    headerTimer = setTimeout(() => {
+      if (chosenIp) markIpBad(chosenIp);
+      const err = new Error(`Request timed out${chosenIp ? ` (${chosenIp})` : ''}`);
+      err.code = 'ETIMEDOUT';
+      fail(req, err);
+    }, headerTimeoutMs);
+
+    req.on('error', (err) => {
+      if (chosenIp && (err?.code === 'ETIMEDOUT' || err?.code === 'ECONNRESET' || err?.code === 'ENETUNREACH')) {
+        markIpBad(chosenIp);
+      }
+      fail(req, err);
+    });
   });
 }
 
-async function fetchTextUrl(urlStr, timeoutMs = 15000) {
-  const { res } = await requestFollowingRedirects(urlStr, { 'Cache-Control': 'no-cache' }, 8, timeoutMs);
-  if (res.statusCode < 200 || res.statusCode >= 300) {
-    res.resume();
-    throw new Error(`HTTP ${res.statusCode} fetching release metadata`);
-  }
+function singleElectronNetRequest(electronNet, urlStr, headers, headerTimeoutMs) {
   return new Promise((resolve, reject) => {
-    const chunks = [];
-    res.on('data', c => chunks.push(c));
-    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    res.on('error', reject);
+    if (!electronNet || typeof electronNet.request !== 'function') {
+      return reject(new Error('Electron net unavailable'));
+    }
+
+    let settled = false;
+    let headerTimer = null;
+    let req;
+
+    try {
+      req = electronNet.request({
+        method: 'GET',
+        url: urlStr,
+        redirect: 'manual',
+      });
+    } catch (err) {
+      return reject(err);
+    }
+
+    for (const [k, v] of Object.entries(headers || {})) {
+      if (v !== undefined && v !== null) {
+        try { req.setHeader(k, String(v)); } catch {}
+      }
+    }
+
+    const cleanupTimer = () => {
+      if (headerTimer) {
+        clearTimeout(headerTimer);
+        headerTimer = null;
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimer();
+      try { req.abort(); } catch {}
+      reject(err);
+    };
+
+    headerTimer = setTimeout(() => {
+      const err = new Error('Browser network request timed out');
+      err.code = 'ETIMEDOUT';
+      fail(err);
+    }, headerTimeoutMs);
+
+    req.on('redirect', (statusCode, _method, redirectUrl, responseHeaders) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimer();
+      try { req.abort(); } catch {}
+      const fakeRes = new EventEmitter();
+      fakeRes.statusCode = statusCode || 302;
+      fakeRes.headers = { ...responseHeaders, location: redirectUrl || responseHeaders?.location };
+      fakeRes.resume = () => {};
+      fakeRes.destroy = () => {};
+      fakeRes.pause = () => {};
+      resolve({
+        req: { destroy: () => { try { req.abort(); } catch {} } },
+        res: fakeRes,
+        finalUrl: urlStr,
+        usedIp: 'electron-net',
+      });
+    });
+
+    req.on('response', (response) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimer();
+
+      const adapter = new EventEmitter();
+      adapter.statusCode = response.statusCode || 0;
+      adapter.headers = response.headers || {};
+      adapter.pause = () => {
+        if (typeof response.pause === 'function') response.pause();
+      };
+      adapter.resume = () => {
+        if (typeof response.resume === 'function') response.resume();
+      };
+      adapter.destroy = () => {
+        try { req.abort(); } catch {}
+      };
+
+      response.on('data', (chunk) => adapter.emit('data', chunk));
+      response.on('end', () => adapter.emit('end'));
+      response.on('error', (err) => adapter.emit('error', err));
+      response.on('aborted', () => adapter.emit('error', new Error('Electron net response aborted')));
+
+      resolve({
+        req: { destroy: () => { try { req.abort(); } catch {} } },
+        res: adapter,
+        finalUrl: urlStr,
+        usedIp: 'electron-net',
+      });
+    });
+
+    req.on('error', (err) => fail(err));
+    req.end();
   });
+}
+
+async function openHopWithFailover(targetUrl, reqHeaders, options = {}) {
+  const {
+    timeoutMs = 20000,
+    connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
+    electronNet = null,
+    preferElectronNet = false,
+  } = options;
+
+  const parsed = new URL(targetUrl);
+  const isLocal = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+  const ipCandidates = isLocal ? ['127.0.0.1'] : await resolveIPv4Candidates(parsed.hostname);
+
+  const attempts = [];
+  if (preferElectronNet && electronNet && !isLocal) {
+    attempts.push(() => singleElectronNetRequest(electronNet, targetUrl, reqHeaders, timeoutMs));
+  }
+  for (const ip of ipCandidates) {
+    attempts.push(() =>
+      singleNodeHttpRequest(
+        targetUrl,
+        reqHeaders,
+        ip,
+        isLocal ? timeoutMs : Math.min(connectTimeoutMs, timeoutMs),
+        timeoutMs
+      )
+    );
+  }
+  if (attempts.length === 0) {
+    attempts.push(() =>
+      singleNodeHttpRequest(targetUrl, reqHeaders, null, Math.min(connectTimeoutMs, timeoutMs), timeoutMs)
+    );
+  }
+  if (!preferElectronNet && electronNet && !isLocal) {
+    attempts.push(() => singleElectronNetRequest(electronNet, targetUrl, reqHeaders, timeoutMs));
+  }
+
+  let lastErr = null;
+  for (const runAttempt of attempts) {
+    try {
+      return await runAttempt();
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Failed to connect to update server');
+}
+
+async function requestFollowingRedirects(urlStr, headers = {}, maxRedirects = 8, timeoutMs = 20000, options = {}) {
+  let redirectsLeft = maxRedirects;
+  let currentUrl = urlStr;
+  let prevHost = null;
+
+  while (true) {
+    const parsed = new URL(currentUrl);
+    const reqHeaders = {
+      'User-Agent': 'PrintGet-Shop-Manager-Updater',
+      ...headers,
+    };
+
+    if (prevHost && prevHost !== parsed.hostname && reqHeaders.Authorization) {
+      delete reqHeaders.Authorization;
+    }
+    prevHost = parsed.hostname;
+
+    const { req, res, finalUrl, usedIp } = await openHopWithFailover(currentUrl, reqHeaders, {
+      ...options,
+      timeoutMs,
+    });
+
+    const status = res.statusCode || 0;
+    const rawLocation = res.headers?.location;
+    const locationStr = Array.isArray(rawLocation) ? rawLocation[0] : rawLocation;
+
+    if (status >= 300 && status < 400 && locationStr && redirectsLeft > 0) {
+      redirectsLeft--;
+      if (typeof res.resume === 'function') res.resume();
+      if (typeof res.destroy === 'function') res.destroy();
+      currentUrl = new URL(locationStr, currentUrl).toString();
+      continue;
+    }
+
+    return { req, res, finalUrl, usedIp };
+  }
+}
+
+async function fetchTextUrl(urlStr, timeoutMs = 15000, options = {}) {
+  const maxAttempts = options.attempts || 4;
+  let lastErr = null;
+
+  for (let i = 0; i < maxAttempts; i++) {
+    try {
+      const preferElectronNet = i === 1 && Boolean(options.electronNet);
+      const { res } = await requestFollowingRedirects(
+        urlStr,
+        { 'Cache-Control': 'no-cache' },
+        8,
+        timeoutMs,
+        { ...options, preferElectronNet }
+      );
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        if (typeof res.resume === 'function') res.resume();
+        throw new Error(`HTTP ${res.statusCode} fetching release metadata`);
+      }
+      return await new Promise((resolve, reject) => {
+        const chunks = [];
+        res.on('data', c => chunks.push(c));
+        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        res.on('error', reject);
+      });
+    } catch (err) {
+      lastErr = err;
+      if (i + 1 < maxAttempts) {
+        await new Promise(r => setTimeout(r, Math.min(4000, 1000 * (i + 1))));
+      }
+    }
+  }
+  throw lastErr || new Error('Failed to fetch update metadata');
+}
+
+function formatFriendlyUpdaterError(err) {
+  const msg = String(err?.message || err || '');
+  const upper = msg.toUpperCase();
+  if (
+    upper.includes('ETIMEDOUT') ||
+    upper.includes('TIMED OUT') ||
+    upper.includes('TIMEOUT') ||
+    upper.includes('STALLED')
+  ) {
+    return 'Connection timed out — retrying automatically';
+  }
+  if (
+    upper.includes('ENOTFOUND') ||
+    upper.includes('EAI_AGAIN') ||
+    upper.includes('ERR_NAME_NOT_RESOLVED') ||
+    upper.includes('ERR_INTERNET_DISCONNECTED') ||
+    upper.includes('ENETUNREACH')
+  ) {
+    return 'Waiting for internet — retrying automatically';
+  }
+  if (upper.includes('ECONNRESET') || upper.includes('INCOMPLETE TRANSFER')) {
+    return 'Connection interrupted — resuming automatically';
+  }
+  return msg || 'Update paused — retrying automatically';
 }
 
 function createSmartSquirrelUpdater({
@@ -114,14 +477,27 @@ function createSmartSquirrelUpdater({
   feedUrl,
   sendUpdateEvent,
   userDataPath,
+  electronNet = null,
   stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS,
+  connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
   maxRetries = DEFAULT_MAX_RETRIES,
+  recoveryDelaysMs = RECOVERY_BACKOFF_MS,
 }) {
   const stagingDir = path.join(userDataPath || app.getPath('userData'), 'pending-update');
   let activeRun = false;
   let updateDownloaded = false;
   let downloadedVersion = null;
   let localServer = null;
+  let recoveryTimer = null;
+  let consecutiveFailures = 0;
+  let disposed = false;
+
+  const clearRecoveryTimer = () => {
+    if (recoveryTimer) {
+      clearTimeout(recoveryTimer);
+      recoveryTimer = null;
+    }
+  };
 
   const stopLocalServer = () => {
     if (localServer) {
@@ -140,6 +516,22 @@ function createSmartSquirrelUpdater({
     } catch {}
   };
 
+  const scheduleAutoRecovery = () => {
+    if (disposed || updateDownloaded) return;
+    clearRecoveryTimer();
+    const idx = Math.min(Math.max(0, consecutiveFailures - 1), recoveryDelaysMs.length - 1);
+    const delayMs = recoveryDelaysMs[idx] || 60000;
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = null;
+      if (!disposed && !updateDownloaded && !activeRun) {
+        checkForUpdates({ isAutoRecovery: true });
+      }
+    }, delayMs);
+    if (typeof recoveryTimer.unref === 'function') {
+      recoveryTimer.unref();
+    }
+  };
+
   const downloadFileWithResume = async (assetUrl, finalPath, expectedSize, version) => {
     const partPath = `${finalPath}.part`;
     let attempt = 0;
@@ -149,7 +541,7 @@ function createSmartSquirrelUpdater({
       try {
         if (fs.existsSync(partPath)) {
           existingBytes = fs.statSync(partPath).size;
-          if (existingBytes > expectedSize) {
+          if (existingBytes > expectedSize && expectedSize > 0) {
             fs.unlinkSync(partPath);
             existingBytes = 0;
           }
@@ -163,9 +555,21 @@ function createSmartSquirrelUpdater({
         return;
       }
 
+      // Immediately reflect any existing partial progress instead of showing a blank/fake third-bar
+      const initialPct = expectedSize > 0 ? Math.min(99, Math.round((existingBytes / expectedSize) * 100)) : 0;
+      sendUpdateEvent('progress', {
+        version,
+        percent: initialPct,
+        downloadedBytes: existingBytes,
+        totalBytes: expectedSize,
+        speedBps: 0,
+        retrying: attempt > 0,
+      });
+
       try {
         await new Promise((resolve, reject) => {
           const reqHeaders = existingBytes > 0 ? { Range: `bytes=${existingBytes}-` } : {};
+          const preferElectronNet = attempt >= 3 && attempt % 3 === 0 && Boolean(electronNet);
           let settled = false;
           let activeReq = null;
           let activeRes = null;
@@ -186,19 +590,23 @@ function createSmartSquirrelUpdater({
             }
           };
 
-          requestFollowingRedirects(assetUrl, reqHeaders, 8, stallTimeoutMs).then(({ req, res }) => {
+          requestFollowingRedirects(assetUrl, reqHeaders, 8, stallTimeoutMs, {
+            connectTimeoutMs,
+            electronNet,
+            preferElectronNet,
+          }).then(({ req, res }) => {
             activeReq = req;
             activeRes = res;
             const status = res.statusCode || 0;
 
             if (status === 416) {
-              res.resume();
+              if (typeof res.resume === 'function') res.resume();
               try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
               return finish(new Error('Range restart required'));
             }
 
             if (status !== 200 && status !== 206) {
-              res.resume();
+              if (typeof res.resume === 'function') res.resume();
               return finish(new Error(`Download returned HTTP ${status}`));
             }
 
@@ -254,9 +662,9 @@ function createSmartSquirrelUpdater({
               }
 
               if (!writeStream.write(chunk)) {
-                res.pause();
+                if (typeof res.pause === 'function') res.pause();
                 writeStream.once('drain', () => {
-                  if (!settled && !res.destroyed) res.resume();
+                  if (!settled && !res.destroyed && typeof res.resume === 'function') res.resume();
                 });
               }
 
@@ -287,7 +695,6 @@ function createSmartSquirrelUpdater({
           }).catch(finish);
         });
 
-        // Completed cleanly
         fs.renameSync(partPath, finalPath);
         return;
       } catch (err) {
@@ -305,7 +712,7 @@ function createSmartSquirrelUpdater({
           speedBps: 0,
           retrying: true,
         });
-        await new Promise(r => setTimeout(r, Math.min(4000, 1200 * attempt)));
+        await new Promise(r => setTimeout(r, Math.min(6000, 1000 * attempt)));
       }
     }
   };
@@ -406,7 +813,7 @@ function createSmartSquirrelUpdater({
           done = true;
           cleanupListeners();
           reject(new Error('Installer preparation timed out'));
-        }, 90000);
+        }, 180000);
 
         try {
           autoUpdater.setFeedURL({ url: localUrl });
@@ -423,8 +830,9 @@ function createSmartSquirrelUpdater({
     });
   };
 
-  async function checkForUpdates() {
+  async function checkForUpdates(opts = {}) {
     if (updateDownloaded) {
+      clearRecoveryTimer();
       sendUpdateEvent('downloaded', { version: downloadedVersion || app.getVersion() });
       return { success: true, alreadyDownloaded: true };
     }
@@ -432,31 +840,57 @@ function createSmartSquirrelUpdater({
       return { success: true, inProgress: true };
     }
 
+    clearRecoveryTimer();
     activeRun = true;
+    let targetVersion = null;
     try {
       sendUpdateEvent('checking', {});
       const releasesUrl = `${feedUrl.replace(/\/+$/, '')}/RELEASES`;
-      const releasesText = await fetchTextUrl(releasesUrl, 15000);
+      const releasesText = await fetchTextUrl(releasesUrl, 15000, {
+        connectTimeoutMs,
+        electronNet,
+        attempts: 4,
+      });
       const latest = parseSquirrelReleasesText(releasesText);
 
       if (!latest) {
+        consecutiveFailures = 0;
         sendUpdateEvent('not-available', { version: app.getVersion() });
         return { success: true, upToDate: true };
       }
 
       const currentVersion = app.getVersion();
       if (compareSemver(latest.version, currentVersion) <= 0) {
+        consecutiveFailures = 0;
         sendUpdateEvent('not-available', { version: currentVersion });
         return { success: true, upToDate: true };
       }
 
+      targetVersion = latest.version;
       if (!fs.existsSync(stagingDir)) {
         fs.mkdirSync(stagingDir, { recursive: true });
       }
       cleanupOldFiles(latest.filename);
 
       const finalPackagePath = path.join(stagingDir, latest.filename);
-      sendUpdateEvent('available', { version: latest.version, totalBytes: latest.size });
+      const partPath = `${finalPackagePath}.part`;
+      let initialPct = 0;
+      try {
+        if (fs.existsSync(finalPackagePath) && fs.statSync(finalPackagePath).size === latest.size) {
+          initialPct = 100;
+        } else if (fs.existsSync(partPath) && latest.size > 0) {
+          const partSize = fs.statSync(partPath).size;
+          if (partSize <= latest.size) {
+            initialPct = Math.min(99, Math.round((partSize / latest.size) * 100));
+          }
+        }
+      } catch {}
+
+      sendUpdateEvent('available', {
+        version: latest.version,
+        totalBytes: latest.size,
+        percent: initialPct,
+      });
 
       let hasValidCache = false;
       if (fs.existsSync(finalPackagePath)) {
@@ -492,23 +926,53 @@ function createSmartSquirrelUpdater({
       }
 
       const readyVersion = await serveLocalAndStageWithSquirrel(latest);
+      consecutiveFailures = 0;
+      clearRecoveryTimer();
       sendUpdateEvent('downloaded', { version: readyVersion });
       return { success: true, downloaded: true, version: readyVersion };
     } catch (err) {
-      const msg = err?.message || 'Update download failed';
-      console.error('❌ Smart auto-updater error:', msg);
-      sendUpdateEvent('error', { message: msg });
-      return { success: false, error: msg };
+      consecutiveFailures++;
+      const rawMsg = err?.message || 'Update download failed';
+      const friendlyMsg = formatFriendlyUpdaterError(rawMsg);
+      console.error('❌ Smart auto-updater error:', rawMsg);
+      scheduleAutoRecovery();
+      sendUpdateEvent('error', {
+        message: friendlyMsg,
+        rawMessage: rawMsg,
+        version: targetVersion || undefined,
+        isAutoRecovery: Boolean(opts.isAutoRecovery),
+        attempt: consecutiveFailures,
+      });
+      return { success: false, error: friendlyMsg };
     } finally {
       activeRun = false;
       stopLocalServer();
     }
   }
 
+  function onNetworkOnline() {
+    if (disposed || updateDownloaded) return;
+    consecutiveFailures = 0;
+    clearRecoveryTimer();
+    if (!activeRun) {
+      const t = setTimeout(() => {
+        if (!disposed && !updateDownloaded && !activeRun) {
+          checkForUpdates({ isAutoRecovery: true });
+        }
+      }, 2500);
+      if (typeof t.unref === 'function') t.unref();
+    }
+  }
+
   return {
     checkForUpdates,
+    onNetworkOnline,
     isDownloaded: () => updateDownloaded,
-    dispose: stopLocalServer,
+    dispose: () => {
+      disposed = true;
+      clearRecoveryTimer();
+      stopLocalServer();
+    },
   };
 }
 
@@ -516,5 +980,6 @@ module.exports = {
   compareSemver,
   parseSquirrelReleasesText,
   computeFileSha1,
+  resolveIPv4Candidates,
   createSmartSquirrelUpdater,
 };

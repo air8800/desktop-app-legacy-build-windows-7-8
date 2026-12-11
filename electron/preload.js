@@ -183,6 +183,8 @@ contextBridge.exposeInMainWorld(
     installUpdate: () => ipcRenderer.invoke("updater-install-now"),
     checkForUpdates: () => ipcRenderer.invoke("updater-check-now"),
     getAppVersion: () => ipcRenderer.invoke("updater-get-version"),
+    getUpdaterStatus: () => ipcRenderer.invoke("updater-get-status"),
+    notifyUpdaterNetworkOnline: () => ipcRenderer.invoke("updater-network-online"),
     getUpdateCompletedStatus: () => ipcRenderer.invoke("get-update-completed-status"),
     clearUpdateCompletedStatus: () => ipcRenderer.invoke("clear-update-completed-status"),
   }

@@ -17,8 +17,9 @@ import RefundPolicyPage from './pages/RefundPolicyPage';
 import TermsPage from './pages/TermsPage';
 
 import { ThemeProvider } from './context/ThemeContext';
-import { applySupabaseSession, initializeAuth, logout, completeOAuthFromTokens } from './utils/auth';
+import { ensureValidSupabaseSession, initializeAuth, logout, completeOAuthFromTokens } from './utils/auth';
 import { getStoredSession, clearStoredSession } from './utils/sessionStorage';
+import { reportShopUpdateTelemetry, mapUpdaterEventToStatus } from './utils/shopUpdateTracker';
 import { parseOAuthCallbackUrl } from './utils/partnerAuthApi';
 import { getCachedPrinters } from './utils/printerCache';
 import { supabase, getPrintJobs, subscribeToNewJobs } from './utils/supabase';
@@ -53,6 +54,11 @@ function App() {
     const loadData = async () => {
       if (isAuthenticated && !needsOnboarding) {
         try {
+          const sync = await ensureValidSupabaseSession();
+          if (!sync.ok && sync.authExpired) {
+            return;
+          }
+
           let shopId = localStorage.getItem('shop-id');
 
           // Recover shop-id from Supabase session if missing from localStorage
@@ -82,7 +88,13 @@ function App() {
               userEmail: currentUser?.email || '',
             }).catch(() => {});
 
-            const result = await getPrintJobs(shopId);
+            let result = await getPrintJobs(shopId);
+            if (result.error || (Array.isArray(result.data) && result.data.length === 0)) {
+              const retrySync = await ensureValidSupabaseSession(true);
+              if (retrySync.ok) {
+                result = await getPrintJobs(shopId);
+              }
+            }
             if (result.data) {
               window.electron?.whatsappSyncPaidJobs?.(result.data).catch(() => {});
               const printHistory = JSON.parse(localStorage.getItem('printHistory') || '{}');
@@ -185,11 +197,10 @@ function App() {
           setCurrentUser({ ...stored.user, shopId });
           setNeedsOnboarding(!hasShop);
 
-          // 🔄 BACKGROUND: Rehydrate Supabase session after UI is visible
-          setTimeout(() => {
-            applySupabaseSession(stored.accessToken, stored.refreshToken)
-              .catch(e => console.warn('Background session rehydration failed:', e));
-          }, 500);
+          // Immediately start session restoration/refresh so Dashboard & polling share this in-flight promise (no 500ms race)
+          void ensureValidSupabaseSession().catch((e) =>
+            console.warn('Immediate session rehydration failed:', e)
+          );
         }
       } catch (error) {
         console.error('Auth check error:', error);
@@ -283,6 +294,87 @@ function App() {
       console.error('Logout error:', error);
     }
   };
+
+  useEffect(() => {
+    if (!isAuthenticated || needsOnboarding || !window.electron?.getAppVersion) return undefined;
+
+    let cancelled = false;
+    let appVersion = '';
+
+    const syncUpdateEvent = async (data: any, overrideLog = false) => {
+      if (cancelled) return;
+      const shopId = currentUser?.shopId || localStorage.getItem('shop-id');
+      if (!shopId || !appVersion) return;
+
+      const mapped = mapUpdaterEventToStatus(String(data?.event || ''));
+      if (!mapped) return;
+
+      const sync = await ensureValidSupabaseSession();
+      if (!sync.ok || cancelled) return;
+
+      await reportShopUpdateTelemetry({
+        shopId,
+        appVersion,
+        status: mapped,
+        targetVersion: data?.version || null,
+        progress: typeof data?.percent === 'number' ? data.percent : 0,
+        errorReason: mapped === 'error' ? (data?.rawMessage || data?.message || 'Update failed') : null,
+        logEvent: overrideLog,
+      });
+    };
+
+    const bootTelemetry = async () => {
+      try {
+        const verRes = await window.electron?.getAppVersion?.();
+        appVersion = verRes?.version || '';
+        if (!appVersion || cancelled) return;
+
+        const completed = await window.electron?.getUpdateCompletedStatus?.().catch(() => false);
+        const snap = await window.electron?.getUpdaterStatus?.().catch(() => null);
+
+        if (completed) {
+          await syncUpdateEvent({ event: 'completed', version: appVersion }, true);
+        } else if (snap && snap.event && snap.event !== 'idle') {
+          await syncUpdateEvent(snap);
+        } else {
+          await syncUpdateEvent({ event: 'not-available', version: appVersion });
+        }
+      } catch {
+        /* non-fatal */
+      }
+    };
+
+    void bootTelemetry();
+    const unsubUpdater = window.electron?.onUpdaterEvent?.((evData: any) => {
+      void syncUpdateEvent(evData);
+    });
+
+    return () => {
+      cancelled = true;
+      unsubUpdater?.();
+    };
+  }, [isAuthenticated, needsOnboarding, currentUser?.shopId]);
+
+  useEffect(() => {
+    const onSessionExpired = async () => {
+      if (!isAuthenticated) return;
+      try {
+        await markShopLive(false);
+        await logout();
+      } catch {
+        /* ignore */
+      }
+      setJobs([]);
+      setPrinters([]);
+      setIsAuthenticated(false);
+      setCurrentUser(null);
+      setNeedsOnboarding(false);
+      setAuthError('Your login session expired. Please sign in again.');
+      resetAppRoute('/');
+    };
+    window.addEventListener('pg:session-expired', onSessionExpired);
+    return () => window.removeEventListener('pg:session-expired', onSessionExpired);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
