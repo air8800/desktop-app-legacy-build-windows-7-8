@@ -29,6 +29,8 @@ interface JobListProps {
   /** Called after a successful Supabase update so the dashboard list stays in sync (realtime is INSERT-only today). */
   onJobUpdated?: (jobId: string, updates: Partial<PrintJob>) => void;
   downloadedFilePaths?: Map<string, string>;
+  externalStatusFilter?: string;
+  onStatusFilterChange?: (status: string) => void;
 }
 
 // Elapsed Timer component - shows counting up from a start time
@@ -47,12 +49,23 @@ const ElapsedTimer: React.FC<{ startTime: number }> = ({ startTime }) => {
   return <span>{mins}:{secs.toString().padStart(2, '0')}</span>;
 };
 
-const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, onJobUpdated, downloadedFilePaths }) => {
+const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, onJobUpdated, downloadedFilePaths, externalStatusFilter, onStatusFilterChange }) => {
   const [filters, setFilters] = useState<JobFilters>({
-    status: 'all',
+    status: externalStatusFilter || 'all',
     paymentStatus: 'all',
     searchQuery: '',
   });
+
+  useEffect(() => {
+    if (externalStatusFilter !== undefined) {
+      setFilters(prev => (prev.status === externalStatusFilter ? prev : { ...prev, status: externalStatusFilter }));
+    }
+  }, [externalStatusFilter]);
+
+  const updateStatusFilter = (nextStatus: string) => {
+    setFilters(prev => ({ ...prev, status: nextStatus }));
+    onStatusFilterChange?.(nextStatus);
+  };
   const [marginSetting, setMarginSetting] = useState<'off' | 'low' | 'normal'>('normal');
   const [printingJobs, setPrintingJobs] = useState<Set<string>>(new Set());
   const [showPrinterSelection, setShowPrinterSelection] = useState<string | null>(null);
@@ -545,7 +558,11 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         effectiveStatus = 'cancelled';
       }
       
-      if (filters.status !== 'all' && effectiveStatus !== filters.status) {
+      if (filters.status === 'pending') {
+        if (effectiveStatus !== 'pending' && effectiveStatus !== 'printing') {
+          return false;
+        }
+      } else if (filters.status !== 'all' && effectiveStatus !== filters.status) {
         return false;
       }
 
@@ -2658,11 +2675,13 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         </Modal>
       )}
 
-      {/* Print Queue Section - Always shows top job(s) */}
+      {/* Print Queue Section - Always shows top job(s) unless filtered to Completed/Cancelled */}
       {(() => {
+        if (filters.status === 'completed' || filters.status === 'cancelled') return null;
         if (topJobs.length === 0 && queueUpNext.length === 0) return null;
 
-        const visibleUpNext = showFullQueue ? queueUpNext : queueUpNext.slice(0, 2);
+        const expandAllQueue = showFullQueue || filters.status === 'pending';
+        const visibleUpNext = expandAllQueue ? queueUpNext : queueUpNext.slice(0, 2);
         const hiddenCount = queueUpNext.length - 2;
 
         return (
@@ -2733,10 +2752,28 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           return (
             <div className="animate-fade-in">
               {/* Filter tabs + Search bar */}
-              <div className="flex items-center justify-between mb-4 pb-2 border-b border-gray-100 dark:border-gray-800">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pb-2 border-b border-gray-100 dark:border-gray-800">
+                <div className="flex flex-wrap items-center gap-2">
+                  {filters.status !== 'all' && (
+                    <button
+                      onClick={() => updateStatusFilter('all')}
+                      className="px-3 py-1.5 rounded-full text-sm font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-300 transition-colors"
+                    >
+                      All Orders
+                    </button>
+                  )}
                   <button
-                    onClick={() => setFilters(prev => ({ ...prev, status: prev.status === 'completed' ? 'all' : 'completed' }))}
+                    onClick={() => updateStatusFilter(filters.status === 'pending' ? 'all' : 'pending')}
+                    className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${filters.status === 'pending'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300'
+                      : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600'
+                      }`}
+                  >
+                    <Clock className="h-3.5 w-3.5 inline mr-1" />
+                    Waiting
+                  </button>
+                  <button
+                    onClick={() => updateStatusFilter(filters.status === 'completed' ? 'all' : 'completed')}
                     className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${filters.status === 'completed'
                       ? 'bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-300'
                       : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600'
@@ -2746,7 +2783,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                     Completed
                   </button>
                   <button
-                    onClick={() => setFilters(prev => ({ ...prev, status: prev.status === 'cancelled' ? 'all' : 'cancelled' }))}
+                    onClick={() => updateStatusFilter(filters.status === 'cancelled' ? 'all' : 'cancelled')}
                     className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${filters.status === 'cancelled'
                       ? 'bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-300'
                       : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600'

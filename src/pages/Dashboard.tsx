@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import JobList from '../components/JobList';
-import StatsCards from '../components/StatsCards';
+import StatsCards, { computeDashboardStats, DashboardStatusFilter } from '../components/StatsCards';
 // import AveragePrintTimeStats from '../components/AveragePrintTimeStats'; // Removed from main view, used in Sidebar only
 import { PrintJob } from '../types';
 import { supabase, getPrintJobs, subscribeToAllJobChanges, updatePrintJob, requestNotificationPermission, testConnection, upsertPrintJob, getCostConfigs, calculateOrderCost } from '../utils/supabase';
 import { NOTIFICATION_ICON_URL } from '../utils/assetUrl';
-import { Activity, FileText, RefreshCw, Wifi, WifiOff } from 'lucide-react';
+import { Activity, FileText, RefreshCw, Wifi, WifiOff, ChevronDown, ChevronUp, BarChart3 } from 'lucide-react';
 
 const Dashboard: React.FC = () => {
   const [jobs, setJobs] = useState<PrintJob[]>([]);
@@ -45,6 +45,69 @@ const Dashboard: React.FC = () => {
   // Auto-print disabled flag - DEFAULT TO TRUE (disabled)
   const [autoProcessingDisabled, setAutoProcessingDisabled] = useState(true);
 
+  const [isStatsCollapsed, setIsStatsCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dashboard-stats-collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [dashboardStatusFilter, setDashboardStatusFilter] = useState<string>('all');
+  const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
+
+  const toggleStatsCollapsed = () => {
+    setIsStatsCollapsed(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('dashboard-stats-collapsed', String(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const paidDisplayJobs = useMemo(() => {
+    const displayJobs = [...jobs];
+    for (const wj of waJobs) {
+      const existingIndex = displayJobs.findIndex((j) => j.id === wj.id);
+      if (existingIndex >= 0) {
+        const existingJob = displayJobs[existingIndex];
+        displayJobs[existingIndex] = {
+          ...existingJob,
+          filename: wj.filename || (wj as any).fileName || existingJob.filename,
+          total_cost: wj.total_cost || existingJob.total_cost,
+          paper_size: wj.paper_size || existingJob.paper_size,
+          color_mode: wj.color_mode || existingJob.color_mode,
+          copies: wj.copies || existingJob.copies,
+          total_pages: wj.total_pages || existingJob.total_pages,
+          print_type: wj.print_type || existingJob.print_type,
+          pages_per_sheet: wj.pages_per_sheet || existingJob.pages_per_sheet,
+          has_edits: wj.has_edits !== undefined ? wj.has_edits : existingJob.has_edits,
+          payment_status: existingJob.payment_status === 'paid' ? 'paid' : (wj.payment_status || existingJob.payment_status),
+          shop_order_number: existingJob.shop_order_number || wj.shop_order_number,
+          file_url: (wj.file_url && wj.file_url !== '__whatsapp__' && wj.file_url !== '__whatsapp_downloading__') ? wj.file_url : existingJob.file_url,
+          file_path: (wj as any).filePath || (wj as any).file_path || (existingJob as any).file_path,
+          is_downloading: Boolean((wj as any).is_downloading),
+          download_progress: (wj as any).download_progress,
+          download_bytes: (wj as any).download_bytes,
+          total_bytes: (wj as any).total_bytes,
+          is_whatsapp: Boolean((existingJob as any).is_whatsapp || (wj as any).is_whatsapp)
+        } as any;
+      } else {
+        displayJobs.push({
+          ...wj,
+          filename: wj.filename || (wj as any).fileName,
+          file_path: (wj as any).filePath || (wj as any).file_path,
+          is_whatsapp: true
+        } as any);
+      }
+    }
+    const filteredPaid = displayJobs.filter((j) => j.payment_status === 'paid');
+    filteredPaid.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    return filteredPaid;
+  }, [jobs, waJobs]);
+
+  const summaryStats = useMemo(() => computeDashboardStats(paidDisplayJobs), [paidDisplayJobs]);
+
 
   useEffect(() => {
     let unsubscribeWhatsapp: (() => void) | undefined;
@@ -68,6 +131,7 @@ const Dashboard: React.FC = () => {
         filePath: wj.filePath,
         file_path: wj.filePath,
         is_downloading: isDownloading,
+        is_whatsapp: true,
         download_progress: typeof wj.downloadProgress === 'number' ? wj.downloadProgress : (wj.filePath ? 100 : 0),
         download_bytes: wj.downloadBytes || 0,
         total_bytes: wj.totalBytes || 0,
@@ -1004,37 +1068,37 @@ const Dashboard: React.FC = () => {
   return (
     <div className="container-max-space animate-fade-in">
       {/* Header */}
-      <div className="mb-6">
-        <div className="flex items-center justify-between mb-4">
+      <div className="mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center">
-            <div className="w-12 h-12 bg-gradient-primary rounded-xl flex items-center justify-center shadow-large mr-4">
-              <Activity className="h-6 w-6 text-white" />
+            <div className="w-11 h-11 bg-gradient-primary rounded-xl flex items-center justify-center shadow-soft mr-3.5 shrink-0">
+              <Activity className="h-5 w-5 text-white" />
             </div>
             <div>
               <h1 className="text-2xl font-bold text-gradient-primary flex items-center gap-2">
                 Dashboard
               </h1>
               <div className="flex items-center gap-3">
-                <p className="text-gray-600 dark:text-gray-400">Monitor your shop's performance and activity</p>
+                <p className="text-sm text-gray-600 dark:text-gray-400">Monitor your shop's performance and activity</p>
 
                 {/* Connection Status Indicator */}
                 <div className="flex items-center">
                   {connectionStatus === 'connected' && (
                     <div className="flex items-center text-green-600 dark:text-green-400">
-                      <Wifi className="h-4 w-4 mr-1" />
+                      <Wifi className="h-3.5 w-3.5 mr-1" />
                       <div className="w-2 h-2 bg-green-500 rounded-full mr-1 animate-pulse"></div>
                       <span className="text-xs font-medium">Live Updates</span>
                     </div>
                   )}
                   {connectionStatus === 'disconnected' && (
                     <div className="flex items-center text-red-600 dark:text-red-400">
-                      <WifiOff className="h-4 w-4 mr-1" />
+                      <WifiOff className="h-3.5 w-3.5 mr-1" />
                       <span className="text-xs font-medium">Offline Mode</span>
                     </div>
                   )}
                   {connectionStatus === 'connecting' && (
                     <div className="flex items-center text-yellow-600 dark:text-yellow-400">
-                      <div className="w-4 h-4 border-2 border-yellow-600 border-t-transparent rounded-full animate-spin mr-1"></div>
+                      <div className="w-3.5 h-3.5 border-2 border-yellow-600 border-t-transparent rounded-full animate-spin mr-1"></div>
                       <span className="text-xs font-medium">Connecting...</span>
                     </div>
                   )}
@@ -1043,78 +1107,120 @@ const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Inline Single-Line Live Summary Pill (visible when card strip is collapsed) */}
+            {isStatsCollapsed && (
+              <div className="hidden md:flex items-center bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-2 py-1 shadow-sm text-xs gap-1">
+                <button
+                  type="button"
+                  onClick={() => setDashboardStatusFilter(prev => (prev === 'pending' ? 'all' : 'pending'))}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                    dashboardStatusFilter === 'pending'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                      : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
+                  }`}
+                  title="Filter Waiting to Print"
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${summaryStats.waitingNow > 0 ? 'bg-amber-500 animate-pulse' : 'bg-gray-400'}`} />
+                  <span>Waiting</span>
+                  <span className="font-bold tabular-nums">{summaryStats.waitingNow}</span>
+                </button>
+                <span className="text-gray-300 dark:text-gray-600">|</span>
+                <button
+                  type="button"
+                  onClick={() => setDashboardStatusFilter(prev => (prev === 'completed' ? 'all' : 'completed'))}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                    dashboardStatusFilter === 'completed'
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                      : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
+                  }`}
+                  title="Filter Printed Today"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  <span>Done Today</span>
+                  <span className="font-bold tabular-nums">{summaryStats.printedToday}</span>
+                </button>
+                <span className="text-gray-300 dark:text-gray-600">|</span>
+                <button
+                  type="button"
+                  onClick={() => setShowAnalyticsModal(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold text-green-700 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/20 transition-colors tabular-nums"
+                  title="Open Revenue & Channel Breakdown"
+                >
+                  <span>Today ₹{summaryStats.revenue.today.toLocaleString()}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Analytics Quick Button */}
+            <button
+              type="button"
+              onClick={() => setShowAnalyticsModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 shadow-sm transition-colors"
+              title="View full revenue & channel breakdown"
+            >
+              <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <span className="hidden sm:inline">Analytics</span>
+            </button>
+
+            {/* Collapse / Expand Stats Strip Button */}
+            <button
+              type="button"
+              onClick={toggleStatsCollapsed}
+              aria-expanded={!isStatsCollapsed}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 shadow-sm transition-colors"
+              title={isStatsCollapsed ? 'Show summary strip' : 'Collapse summary strip for more queue space'}
+            >
+              {isStatsCollapsed ? (
+                <>
+                  <span>Show Stats</span>
+                  <ChevronDown className="h-4 w-4 text-gray-500" />
+                </>
+              ) : (
+                <>
+                  <span>Hide Stats</span>
+                  <ChevronUp className="h-4 w-4 text-gray-500" />
+                </>
+              )}
+            </button>
+
             {/* Refresh Button */}
             <button
               onClick={handleRefresh}
               disabled={isRefreshing}
-              className="btn-primary shadow-large hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
+              className="btn-primary shadow-soft hover:shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <RefreshCw className={`h-5 w-5 mr-2 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-4 w-4 mr-2 ${isRefreshing ? 'animate-spin' : ''}`} />
               {isRefreshing ? 'Refreshing...' : 'Refresh Orders'}
             </button>
           </div>
         </div>
-
       </div>
 
       {/* Main Content */}
       <div className="content-max-space animate-slide-up">
-        <div className="space-y-6 h-full">
-          {(() => {
-            const displayJobs = [...jobs];
-            for (const wj of waJobs) {
-              const existingIndex = displayJobs.findIndex((j) => j.id === wj.id);
-              if (existingIndex >= 0) {
-                const existingJob = displayJobs[existingIndex];
-                displayJobs[existingIndex] = {
-                  ...existingJob,
-                  filename: wj.filename || wj.fileName || existingJob.filename,
-                  total_cost: wj.total_cost || existingJob.total_cost,
-                  paper_size: wj.paper_size || existingJob.paper_size,
-                  color_mode: wj.color_mode || existingJob.color_mode,
-                  copies: wj.copies || existingJob.copies,
-                  total_pages: wj.total_pages || existingJob.total_pages,
-                  print_type: wj.print_type || existingJob.print_type,
-                  pages_per_sheet: wj.pages_per_sheet || existingJob.pages_per_sheet,
-                  has_edits: wj.has_edits !== undefined ? wj.has_edits : existingJob.has_edits,
-                  payment_status: existingJob.payment_status === 'paid' ? 'paid' : (wj.payment_status || existingJob.payment_status),
-                  shop_order_number: existingJob.shop_order_number || wj.shop_order_number,
-                  file_url: (wj.file_url && wj.file_url !== '__whatsapp__' && wj.file_url !== '__whatsapp_downloading__') ? wj.file_url : existingJob.file_url,
-                  file_path: wj.filePath || wj.file_path || (existingJob as any).file_path,
-                  is_downloading: Boolean((wj as any).is_downloading),
-                  download_progress: (wj as any).download_progress,
-                  download_bytes: (wj as any).download_bytes,
-                  total_bytes: (wj as any).total_bytes
-                };
-              } else {
-                displayJobs.push({
-                  ...wj,
-                  filename: wj.filename || wj.fileName,
-                  file_path: wj.filePath || wj.file_path
-                } as any);
-              }
-            }
-            const paidDisplayJobs = displayJobs.filter((j) => j.payment_status === 'paid');
-            paidDisplayJobs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-
-            return (
-              <>
-                <StatsCards jobs={paidDisplayJobs} />
-                <div className="flex-1">
-                  <JobList
-                    jobs={paidDisplayJobs}
-                    onMarkPrinted={handleMarkPrinted}
-                    onPrintStarted={handlePrintStarted}
-                    onJobUpdated={(jobId, updates) => {
-                      setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...updates } : j)));
-                    }}
-                    downloadedFilePaths={downloadedFilePaths}
-                  />
-                </div>
-              </>
-            );
-          })()}
+        <div className="space-y-4 h-full">
+          <StatsCards
+            jobs={paidDisplayJobs}
+            activeStatusFilter={dashboardStatusFilter}
+            onSelectStatusFilter={(next: DashboardStatusFilter) => setDashboardStatusFilter(next)}
+            isCollapsed={isStatsCollapsed}
+            showAnalyticsModal={showAnalyticsModal}
+            onAnalyticsModalChange={setShowAnalyticsModal}
+          />
+          <div className="flex-1">
+            <JobList
+              jobs={paidDisplayJobs}
+              onMarkPrinted={handleMarkPrinted}
+              onPrintStarted={handlePrintStarted}
+              onJobUpdated={(jobId, updates) => {
+                setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...updates } : j)));
+              }}
+              downloadedFilePaths={downloadedFilePaths}
+              externalStatusFilter={dashboardStatusFilter}
+              onStatusFilterChange={(next) => setDashboardStatusFilter(next)}
+            />
+          </div>
         </div>
       </div>
     </div>
