@@ -165,30 +165,30 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     return (
       <div
         key={job.id}
-        className={`card px-6 py-5 hover:shadow-medium border border-gray-200/80 dark:border-gray-700/80 transition-all duration-200 animate-scale-in ${isThisJobPrinting ? 'ring-2 ring-green-500 dark:ring-green-400 shadow-lg shadow-green-500/10' : ''}`}
+        className={`card px-7 py-6 hover:shadow-medium border border-gray-200/80 dark:border-gray-700/80 transition-all duration-200 animate-scale-in ${isThisJobPrinting ? 'ring-2 ring-green-500 dark:ring-green-400 shadow-lg shadow-green-500/10' : ''}`}
         style={{ animationDelay: `${index * 40}ms` }}
       >
-        <div className="flex flex-col gap-4">
-          {/* Top Row: Thumbnail & Order Identity on Left + Payment Status & Price on Right */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="flex items-center gap-4 min-w-0 flex-1">
+        <div className="flex flex-col gap-5">
+          {/* Top Row: Thumbnail & 3-Line Identity on Left + Price & Payment Status on Right */}
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-5">
+            <div className="flex items-start gap-5 min-w-0 flex-1">
               {isThisJobPrinting ? (
-                <div className="w-[60px] h-[60px] rounded-xl flex items-center justify-center flex-shrink-0 bg-green-100 dark:bg-green-900/30 border border-green-200 dark:border-green-700">
-                  <Printer className="h-6 w-6 text-green-600 dark:text-green-400 animate-pulse" />
+                <div className="w-16 h-16 rounded-xl flex items-center justify-center flex-shrink-0 bg-green-100 dark:bg-green-900/30 border border-green-200 dark:border-green-700 mt-0.5">
+                  <Printer className="h-7 w-7 text-green-600 dark:text-green-400 animate-pulse" />
                 </div>
               ) : (
-                <div className="w-[60px] h-[60px] rounded-xl flex items-center justify-center flex-shrink-0 bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-blue-900/60 dark:to-indigo-900/60 border border-blue-100 dark:border-blue-800/50 cursor-pointer overflow-hidden shadow-xs" onClick={() => !(job as any).is_downloading && isPdfFile(job.filename) && handlePreviewPdf(job)}>
+                <div className="w-16 h-16 rounded-xl flex items-center justify-center flex-shrink-0 bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-blue-900/60 dark:to-indigo-900/60 border border-blue-100 dark:border-blue-800/50 cursor-pointer overflow-hidden shadow-xs mt-0.5" onClick={() => !(job as any).is_downloading && isPdfFile(job.filename) && handlePreviewPdf(job)}>
                   {(job as any).is_downloading ? (() => {
                     const pct = Math.max(0, Math.min(100, Math.round((job as any).download_progress || 0)));
-                    const ringRadius = 18;
+                    const ringRadius = 19;
                     const ringCircumference = 2 * Math.PI * ringRadius;
                     const ringOffset = ringCircumference - (Math.max(4, pct) / 100) * ringCircumference;
                     return (
                       <div className="relative w-full h-full flex items-center justify-center bg-blue-50 dark:bg-blue-950/60">
-                        <svg className="w-12 h-12 -rotate-90" viewBox="0 0 46 46">
+                        <svg className="w-12 h-12 -rotate-90" viewBox="0 0 48 48">
                           <circle
-                            cx="23"
-                            cy="23"
+                            cx="24"
+                            cy="24"
                             r={ringRadius}
                             fill="none"
                             stroke="currentColor"
@@ -196,8 +196,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                             className="text-blue-200 dark:text-blue-900"
                           />
                           <circle
-                            cx="23"
-                            cy="23"
+                            cx="24"
+                            cy="24"
                             r={ringRadius}
                             fill="none"
                             stroke="currentColor"
@@ -224,23 +224,14 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                       canvasClassName={`w-full h-full ${(job.shop_id === 'whatsapp-local' || job.file_url?.startsWith('local-pdf:')) ? 'object-contain p-0.5' : 'object-cover'}`}
                     />
                   ) : (
-                    <FileText className="h-6 w-6 text-blue-600 dark:text-blue-400" />
+                    <FileText className="h-7 w-7 text-blue-600 dark:text-blue-400" />
                   )}
                 </div>
               )}
 
-              <div className="flex-1 min-w-0 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h3 className="font-semibold text-base text-gray-900 dark:text-white truncate">
-                    {truncateFilename(job.filename, 44)}
-                  </h3>
-                  {!(job.shop_id === 'whatsapp-local' || job.file_url?.startsWith('local-pdf:') || job.file_url?.startsWith('__whatsapp') || (job as any).is_downloading) && (
-                    <DownloadIndicator
-                      status={(downloadStates.get(job.id)?.status as any || 'idle')}
-                      progress={(downloadStates.get(job.id)?.progress || 0)}
-                      onClick={(e) => handleIndicatorClick(e, job)}
-                    />
-                  )}
+              <div className="flex-1 min-w-0 space-y-2.5">
+                {/* Line 1: Edit Needed -> Date & Time -> Clean Order No. (no hashtag) */}
+                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[13px] tracking-[0.015em]">
                   {job.has_edits && !job.processed_file_url && job.job_status !== 'completed' && !isCancelled && (
                     <button
                       type="button"
@@ -257,38 +248,50 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                       <span>Edit Needed</span>
                     </button>
                   )}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-gray-600 dark:text-gray-400">
-                  <span className="inline-flex items-center font-semibold text-blue-600 dark:text-blue-400">
-                    <Hash className="h-3.5 w-3.5 mr-0.5" />
-                    {getJobDisplayLabel(job)}
-                  </span>
-                  {job.customer_phone && (
-                    <>
-                      <span className="text-gray-300 dark:text-gray-600">•</span>
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-gray-800 dark:text-gray-200">
-                        <Phone className="h-3.5 w-3.5 text-gray-900 dark:text-gray-100 shrink-0" />
-                        <span>{job.customer_phone}</span>
-                      </span>
-                    </>
-                  )}
-                  <span className="text-gray-300 dark:text-gray-600">•</span>
                   <span className="inline-flex items-center gap-1.5 text-gray-500 dark:text-gray-400">
                     <Calendar className="h-3.5 w-3.5 shrink-0" />
                     <span>{formatDate(job.created_at)}</span>
                   </span>
+
+                  <span className="text-gray-300 dark:text-gray-600">•</span>
+
+                  <span className="inline-flex items-center font-semibold text-blue-600 dark:text-blue-400">
+                    Order No. {getJobDisplayLabel(job).replace(/\s*-\s*/, '-')}
+                  </span>
                 </div>
+
+                {/* Line 2: Clear Readable Filename */}
+                <div className="flex flex-wrap items-center gap-3">
+                  <h3 className="font-semibold text-[17px] leading-snug tracking-[0.015em] text-gray-900 dark:text-white truncate">
+                    {truncateFilename(job.filename, 46)}
+                  </h3>
+                  {!(job.shop_id === 'whatsapp-local' || job.file_url?.startsWith('local-pdf:') || job.file_url?.startsWith('__whatsapp') || (job as any).is_downloading) && (
+                    <DownloadIndicator
+                      status={(downloadStates.get(job.id)?.status as any || 'idle')}
+                      progress={(downloadStates.get(job.id)?.progress || 0)}
+                      onClick={(e) => handleIndicatorClick(e, job)}
+                    />
+                  )}
+                </div>
+
+                {/* Line 3: Customer Phone Number Only */}
+                {job.customer_phone && (
+                  <div className="flex items-center gap-2 text-sm font-semibold tracking-[0.02em] text-gray-800 dark:text-gray-200">
+                    <Phone className="h-3.5 w-3.5 text-gray-900 dark:text-gray-100 shrink-0" />
+                    <span>{job.customer_phone}</span>
+                  </div>
+                )}
               </div>
             </div>
 
             {/* Top-Right Financial & Payment Anchor */}
-            <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-1.5 shrink-0 pl-0 sm:pl-4">
-              <span className="text-xl font-bold text-gray-900 dark:text-white tabular-nums tracking-tight">
+            <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-start gap-2 shrink-0 pl-0 sm:pl-6 pt-0.5">
+              <span className="text-2xl font-bold text-gray-900 dark:text-white tabular-nums tracking-tight">
                 ₹{job.total_cost}
               </span>
               {job.payment_status === 'paid' && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/50">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium tracking-[0.015em] bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/50">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                   Payment Paid
                 </span>
@@ -301,7 +304,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             const downloadedMb = (((job as any).download_bytes || 0) / (1024 * 1024)).toFixed(1);
             const totalMb = (((job as any).total_bytes || 0) / (1024 * 1024)).toFixed(1);
             return (
-              <div className="bg-blue-50/80 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50 rounded-xl px-4 py-2.5">
+              <div className="bg-blue-50/80 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50 rounded-xl px-4 py-3">
                 <div className="flex items-center justify-between text-xs font-medium text-blue-700 dark:text-blue-300 mb-1.5 tabular-nums">
                   <span className="inline-flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
@@ -322,23 +325,23 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             );
           })()}
 
-          {/* Bottom Row: Open Unboxed Specs on Left + Generous Action Controls on Right */}
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pt-3.5 border-t border-gray-100 dark:border-gray-700/80">
-            <div className="flex flex-wrap items-center gap-y-2.5 gap-x-4">
+          {/* Bottom Row: Open Generously-Spaced Specs on Left + Comfortable Action Controls on Right */}
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5 pt-4 border-t border-gray-100 dark:border-gray-700/80">
+            <div className="flex flex-wrap items-center gap-y-3 gap-x-5">
               <div className="flex flex-wrap items-center divide-x divide-gray-200 dark:divide-gray-700">
-                <div className="pr-5">
-                  <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400 dark:text-gray-500">Copies</p>
-                  <p className="text-sm font-semibold text-gray-900 dark:text-white mt-0.5 tabular-nums">
+                <div className="pr-6 sm:pr-7">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-gray-400 dark:text-gray-500">Copies</p>
+                  <p className="text-[15px] font-semibold tracking-[0.015em] text-gray-900 dark:text-white mt-1 tabular-nums">
                     {job.copies} {job.copies === 1 ? 'Copy' : 'Copies'}
                   </p>
                 </div>
-                <div className="px-5">
-                  <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400 dark:text-gray-500">Sides</p>
-                  <p className="text-sm font-semibold text-gray-900 dark:text-white mt-0.5">{job.print_type}</p>
+                <div className="px-6 sm:px-7">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-gray-400 dark:text-gray-500">Sides</p>
+                  <p className="text-[15px] font-semibold tracking-[0.015em] text-gray-900 dark:text-white mt-1">{job.print_type}</p>
                 </div>
-                <div className="px-5">
-                  <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400 dark:text-gray-500">Color</p>
-                  <p className={`text-sm font-semibold mt-0.5 ${
+                <div className="px-6 sm:px-7">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-gray-400 dark:text-gray-500">Color</p>
+                  <p className={`text-[15px] font-semibold tracking-[0.015em] mt-1 ${
                     String(job.color_mode).toLowerCase() === 'color'
                       ? 'text-purple-600 dark:text-purple-400'
                       : 'text-gray-900 dark:text-white'
@@ -346,16 +349,16 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                     {job.color_mode}
                   </p>
                 </div>
-                <div className="pl-5">
-                  <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400 dark:text-gray-500">Paper</p>
-                  <p className="text-sm font-semibold text-gray-900 dark:text-white mt-0.5 whitespace-nowrap">
-                    {job.paper_size} · {job.pages_per_sheet === 1 ? '1-up' : `${job.pages_per_sheet || 1}-up`}
+                <div className="pl-6 sm:pl-7">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-gray-400 dark:text-gray-500">Paper</p>
+                  <p className="text-[15px] font-semibold tracking-[0.015em] text-gray-900 dark:text-white mt-1 whitespace-nowrap">
+                    {(/single\s*sided|double\s*sided/i.test(String(job.paper_size || '')) ? 'A4' : (job.paper_size || 'A4'))} · {job.pages_per_sheet === 1 ? '1-up' : `${job.pages_per_sheet || 1}-up`}
                   </p>
                 </div>
               </div>
 
               {(isThisJobCancelling || (job as any).is_downloading || isThisJobPrinting || isCancelled || isFailed || job.job_status === 'completed') && (
-                <div className="flex flex-wrap items-center gap-2 lg:pl-2">
+                <div className="flex flex-wrap items-center gap-2.5 lg:pl-2">
                   <span className={`status-indicator ${isThisJobCancelling ? 'bg-yellow-100 dark:bg-yellow-900/50 text-yellow-800 dark:text-yellow-200' : (job as any).is_downloading ? 'bg-blue-100 dark:bg-blue-900/50 text-blue-800 dark:text-blue-200' : isThisJobPrinting ? 'bg-green-100 dark:bg-green-900/50 text-green-800 dark:text-green-200' : getStatusColor(isCancelled || isFailed ? 'cancelled' : job.job_status)}`}>
                     {isThisJobCancelling ? '⏳' : (job as any).is_downloading ? '⏳' : isThisJobPrinting ? phaseEmoji : getStatusIcon(isCancelled || isFailed ? 'cancelled' : job.job_status)}
                     {isThisJobCancelling
@@ -390,7 +393,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
               {isThisJobCancelling ? (
                 <button
                   disabled
@@ -2724,7 +2727,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               ) : null}
             </div>
 
-            <div className="space-y-4">
+            <div className="space-y-5">
               {/* Top Jobs: Currently Printing or Ready to Print */}
               {topJobs.map((job, idx) => renderJobCard(job, idx, true))}
 
@@ -2826,7 +2829,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               </div>
 
               {mainListJobs.length > 0 ? (
-                <div className="space-y-4">
+                <div className="space-y-5">
                   {mainListJobs.map((job, index) => renderJobCard(job, index))}
                 </div>
               ) : (
