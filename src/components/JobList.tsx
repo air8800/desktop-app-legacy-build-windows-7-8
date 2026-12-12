@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { PrintJob, JobFilters, RecipePage, Printer as SystemPrinter } from '../types';
-import { Clock, Check, AlertTriangle, Search, Download, User, FileText, Calendar, Printer, ExternalLink, Trash2, RefreshCw, CheckCircle, X, Hash, Banknote, Phone, Pencil } from 'lucide-react';
+import { Clock, Check, AlertTriangle, Search, Download, User, FileText, Calendar, Printer, ExternalLink, Trash2, RefreshCw, CheckCircle, X, Hash, Banknote, Phone, Pencil, Info } from 'lucide-react';
 import { formatPickupOrderLabel, getJobDisplayLabel, jobMatchesSearch, buildOrderMarkPayload } from '../utils/orderIdentification';
 import {
   PRINTER_ROUTING_UPDATED_EVENT,
@@ -335,23 +335,52 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                   {(() => {
                     const matched = assignmentsByJobId.get(job.id);
                     if (!matched || job.job_status === 'completed' || isCancelled) return null;
+                    const roleHeading =
+                      matched.printerRole === 'hybrid'
+                        ? `Hybrid Printer${matched.hybridDecision ? ` · ${matched.hybridDecision === 'Color' ? 'Color' : 'B&W'}` : ''}`
+                        : matched.printerRole === 'color'
+                          ? 'Dedicated Color Printer'
+                          : 'Dedicated B&W Printer';
                     return (
-                      <span
-                        title={matched.reason}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
-                          matched.printerRole === 'hybrid'
-                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-800/50'
-                            : matched.printerRole === 'color'
-                              ? 'bg-purple-50 text-purple-700 border-purple-200/80 dark:bg-purple-900/30 dark:text-purple-300 dark:border-purple-800/50'
-                              : 'bg-slate-100 text-slate-700 border-slate-200/80 dark:bg-gray-700/70 dark:text-gray-300 dark:border-gray-600'
-                        }`}
-                      >
-                        <Printer className="h-3 w-3 shrink-0" />
-                        <span className="truncate max-w-[180px]">{matched.printerName}</span>
-                        {matched.hybridDecision && (
-                          <span className="opacity-75">· {matched.reason}</span>
-                        )}
-                      </span>
+                      <div className="relative inline-flex items-center group/printer">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border cursor-default ${
+                            matched.printerRole === 'hybrid'
+                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-800/50'
+                              : matched.printerRole === 'color'
+                                ? 'bg-purple-50 text-purple-700 border-purple-200/80 dark:bg-purple-900/30 dark:text-purple-300 dark:border-purple-800/50'
+                                : 'bg-slate-100 text-slate-700 border-slate-200/80 dark:bg-gray-700/70 dark:text-gray-300 dark:border-gray-600'
+                          }`}
+                        >
+                          <Printer className="h-3 w-3 shrink-0" />
+                          <span className="truncate max-w-[160px]">{matched.printerName}</span>
+                          <Info className="h-3 w-3 shrink-0 opacity-70 group-hover/printer:opacity-100 transition-opacity" />
+                        </span>
+
+                        {/* Side Hover Popover with Detailed Routing Reason */}
+                        <div className="pointer-events-none opacity-0 scale-95 group-hover/printer:opacity-100 group-hover/printer:scale-100 transition-all duration-150 absolute left-0 top-full mt-2 sm:left-full sm:top-1/2 sm:-translate-y-1/2 sm:mt-0 sm:ml-2.5 z-50 w-64 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-xl p-3 text-left">
+                          <div className="flex items-center gap-1.5 mb-1">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                matched.printerRole === 'hybrid'
+                                  ? 'bg-indigo-500'
+                                  : matched.printerRole === 'color'
+                                    ? 'bg-purple-500'
+                                    : 'bg-gray-500'
+                              }`}
+                            />
+                            <p className="text-xs font-semibold text-gray-900 dark:text-white">
+                              {roleHeading}
+                            </p>
+                          </div>
+                          <p className="text-[11px] font-medium text-blue-600 dark:text-blue-400 mb-1">
+                            {matched.reason}
+                          </p>
+                          <p className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-300">
+                            {matched.detailReason || matched.reason}
+                          </p>
+                        </div>
+                      </div>
                     );
                   })()}
                 </div>

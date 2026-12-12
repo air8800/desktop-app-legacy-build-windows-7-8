@@ -20,6 +20,7 @@ export interface ReadyPrinterAssignment {
   printerRole: PrinterColorRole;
   hybridDecision?: 'Color' | 'BW';
   reason: string;
+  detailReason?: string;
 }
 
 export interface MultiPrinterQueueResult {
@@ -330,7 +331,7 @@ function decideHybridTargetLane(
   profiles: Record<string, PrinterColorProfile>,
   systemPrinters: Printer[],
   nowMs: number
-): { lane: 'Color' | 'BW'; reason: string } | null {
+): { lane: 'Color' | 'BW'; reason: string; detailReason: string } | null {
   const colorMetrics = computeLaneMetrics(
     'Color',
     supportedSizes,
@@ -368,6 +369,10 @@ function decideHybridTargetLane(
         hybridMode === 'auto'
           ? 'Auto → B&W (helping B&W queue)'
           : 'Hybrid → B&W (no color waiting)',
+      detailReason:
+        hybridMode === 'auto'
+          ? `No Color jobs are currently waiting, so this Hybrid printer automatically picked up the Black & White queue (${bwMetrics.pendingJobs.length} waiting).`
+          : `No Color jobs are waiting, so this Hybrid printer stepped in to print the Black & White job.`,
     };
   }
   if (bwMetrics.pendingJobs.length === 0) {
@@ -377,14 +382,26 @@ function decideHybridTargetLane(
         hybridMode === 'auto'
           ? 'Auto → Color (helping Color queue)'
           : 'Hybrid → Color (no B&W waiting)',
+      detailReason:
+        hybridMode === 'auto'
+          ? `No Black & White jobs are waiting right now, so this Hybrid printer automatically took the Color job (${colorMetrics.pendingJobs.length} waiting).`
+          : `No Black & White jobs are waiting, so this Hybrid printer is handling the Color job.`,
     };
   }
 
   if (hybridMode === 'prefer_color') {
-    return { lane: 'Color', reason: 'Hybrid → Color (Prefer Color)' };
+    return {
+      lane: 'Color',
+      reason: 'Hybrid → Color (Prefer Color)',
+      detailReason: 'Hybrid mode is set to Color First, so this Color job takes priority over waiting Black & White jobs.',
+    };
   }
   if (hybridMode === 'prefer_bw') {
-    return { lane: 'BW', reason: 'Hybrid → B&W (Prefer B&W)' };
+    return {
+      lane: 'BW',
+      reason: 'Hybrid → B&W (Prefer B&W)',
+      detailReason: 'Hybrid mode is set to B&W First, so this Black & White job takes priority over waiting Color jobs.',
+    };
   }
 
   // Hybrid Auto: balance wait period, queue depth, revenue/cost value, and large-PDF bottlenecks.
@@ -395,7 +412,11 @@ function decideHybridTargetLane(
         : colorMetrics.pendingJobs.length >= 2
           ? `Auto → Color (${colorMetrics.pendingJobs.length} Color waiting · high value)`
           : 'Auto → Color (faster Color finish)';
-    return { lane: 'Color', reason };
+    const detailReason =
+      colorMetrics.hasLargePdfBottleneck && !bwMetrics.hasLargePdfBottleneck
+        ? `Chosen for Color because a large Color PDF is holding up the Color lane (${colorMetrics.pendingJobs.length} Color waiting).`
+        : `Chosen for Color based on higher order value and queue wait (${colorMetrics.pendingJobs.length} Color vs ${bwMetrics.pendingJobs.length} B&W waiting).`;
+    return { lane: 'Color', reason, detailReason };
   }
 
   const reason =
@@ -404,7 +425,11 @@ function decideHybridTargetLane(
       : bwMetrics.pendingJobs.length >= 3
         ? `Auto → B&W (${bwMetrics.pendingJobs.length} B&W queued)`
         : 'Auto → B&W (clearing B&W wait)';
-  return { lane: 'BW', reason };
+  const detailReason =
+    bwMetrics.hasLargePdfBottleneck && !colorMetrics.hasLargePdfBottleneck
+      ? `Chosen for Black & White because a large PDF is keeping B&W printers busy (${bwMetrics.pendingJobs.length} B&W jobs waiting).`
+      : `Chosen for Black & White to clear heavier B&W queue wait (${bwMetrics.pendingJobs.length} B&W vs ${colorMetrics.pendingJobs.length} Color waiting).`;
+  return { lane: 'BW', reason, detailReason };
 }
 
 /**
@@ -485,6 +510,10 @@ export function computeMultiPrinterQueue(
           printerName,
           printerRole: effectiveRole,
           reason: rolePass === 'color' ? 'Dedicated Color' : 'Dedicated B&W',
+          detailReason:
+            rolePass === 'color'
+              ? 'Matched directly to this idle Dedicated Color printer by paper size and Color capability.'
+              : 'Matched directly to this idle Dedicated Black & White printer by paper size.',
         });
       }
     }
@@ -531,6 +560,7 @@ export function computeMultiPrinterQueue(
         printerRole: 'hybrid',
         hybridDecision: decision.lane,
         reason: decision.reason,
+        detailReason: decision.detailReason,
       });
     }
   }
