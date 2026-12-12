@@ -5,6 +5,7 @@ import CostConfig from '../components/CostConfig';
 import { Printer, PrinterConfigItem, PaperSize, CostConfigItem } from '../types';
 import { Settings, Printer as PrinterIcon, IndianRupee, RefreshCw } from 'lucide-react';
 import { syncPrinterConfigs, syncCostConfigs, forceSyncAllConfigurations } from '../utils/supabase';
+import { PRINTER_ROUTING_UPDATED_EVENT } from '../utils/printerRouting';
 
 const STORAGE_KEY = 'printer-configs';
 const CUSTOM_SIZES_KEY = 'custom-paper-sizes';
@@ -31,7 +32,7 @@ const Printers: React.FC = () => {
     safeParseJson<any[]>(localStorage.getItem(CUSTOM_SIZES_KEY), [])
   ); // Array of CustomPaperSize
   const [isLoading, setIsLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'list' | 'config' | 'cost'>('list');
+  const [activeTab, setActiveTab] = useState<'list' | 'config' | 'cost'>('config');
   const [syncStatus, setSyncStatus] = useState<{
     lastSynced: string | null;
     syncing: boolean;
@@ -176,6 +177,7 @@ const Printers: React.FC = () => {
   const handleConfigUpdate = (newConfigs: PrinterConfigItem[]) => {
     setPrinterConfigs(newConfigs);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(newConfigs));
+    window.dispatchEvent(new CustomEvent(PRINTER_ROUTING_UPDATED_EVENT));
   };
 
   const handleCustomSizesUpdate = (newSizes: any[]) => {
@@ -196,12 +198,6 @@ const Printers: React.FC = () => {
 
   const tabs = [
     {
-      id: 'list',
-      label: 'Connected Printers',
-      icon: PrinterIcon,
-      count: printers.length,
-    },
-    {
       id: 'config',
       label: 'Paper Size Config',
       icon: Settings,
@@ -212,6 +208,12 @@ const Printers: React.FC = () => {
       label: 'Cost Configuration',
       icon: IndianRupee,
       count: costConfigs.length,
+    },
+    {
+      id: 'list',
+      label: 'Connected Printers',
+      icon: PrinterIcon,
+      count: printers.length,
     }
   ];
 

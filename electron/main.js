@@ -1204,10 +1204,23 @@ ipcMain.handle('get-printers', async () => {
 $results = @()
 if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
     $printers = Get-Printer
+    $wmiCaps = @{}
+    try {
+        Get-CimInstance -ClassName Win32_Printer -ErrorAction SilentlyContinue | ForEach-Object {
+            $wmiCaps[$_.Name] = ($_.Capabilities -contains 2)
+        }
+    } catch {}
     foreach ($p in $printers) {
         $sizes = @()
+        $supportsColor = $false
+        if ($wmiCaps.ContainsKey($p.Name) -and $wmiCaps[$p.Name]) {
+            $supportsColor = $true
+        }
         try {
             $config = Get-PrintConfiguration -PrinterName $p.Name -ErrorAction SilentlyContinue
+            if ($config -and $config.Color) {
+                $supportsColor = $true
+            }
             if ($config.PrintCapabilitiesXML) {
                 [xml]$xml = $config.PrintCapabilitiesXML
                 $ns = new-object Xml.XmlNamespaceManager $xml.NameTable
@@ -1215,6 +1228,12 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
                 $nodes = $xml.SelectNodes('//psf:Feature[@name=''psk:PageMediaSize'']/psf:Option', $ns)
                 foreach ($node in $nodes) {
                     $sizes += $node.name.Replace('psk:', '').Replace('ns0001:', '')
+                }
+                $colorNodes = $xml.SelectNodes('//psf:Feature[@name=''psk:PageOutputColor'']/psf:Option', $ns)
+                foreach ($cnode in $colorNodes) {
+                    if ($cnode.name -match 'Color') {
+                        $supportsColor = $true
+                    }
                 }
             }
         } catch {}
@@ -1224,18 +1243,26 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
             IsDefault = $p.IsDefault
             PortName = $p.PortName
             SupportedSizes = $sizes
+            SupportsColor = [bool]$supportsColor
         }
     }
 } else {
     $wmiPrinters = Get-WmiObject -Class Win32_Printer -ErrorAction SilentlyContinue
     foreach ($p in $wmiPrinters) {
         $isReady = ($p.PrinterStatus -eq 3 -or $p.PrinterStatus -eq 4 -or ($p.WorkOffline -eq $false -and $p.PrinterState -eq 0))
+        $supportsColor = $false
+        try {
+            if ($p.Capabilities -and ($p.Capabilities -contains 2)) {
+                $supportsColor = $true
+            }
+        } catch {}
         $results += @{
             Name = $p.Name
             PrinterStatus = if ($isReady) { 1 } else { 0 }
             IsDefault = [bool]$p.Default
             PortName = $p.PortName
             SupportedSizes = @()
+            SupportsColor = [bool]$supportsColor
         }
     }
 }
@@ -1251,7 +1278,8 @@ $results | ConvertTo-Json -Depth 3
             status: printer.PrinterStatus === 1 ? 'Ready' : 'Not Ready',
             isVirtual: isVirtualByPort(printer.PortName) || isVirtualByName(printer.Name),
             default: printer.IsDefault || false,
-            supportedPaperSizes: printer.SupportedSizes || []
+            supportedPaperSizes: printer.SupportedSizes || [],
+            supportsColor: Boolean(printer.SupportsColor)
           }));
         }
       } catch (error) {

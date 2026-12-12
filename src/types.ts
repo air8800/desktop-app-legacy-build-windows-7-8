@@ -105,6 +105,18 @@ export interface CustomPaperSize {
   isCustom?: boolean;
 }
 
+// Printer color capability & hybrid routing policy
+export type PrinterColorRole = 'bw' | 'color' | 'hybrid';
+export type HybridRoutingMode = 'auto' | 'prefer_color' | 'prefer_bw';
+
+export interface PrinterColorProfile {
+  printerName: string;
+  colorRole: PrinterColorRole;
+  hybridMode: HybridRoutingMode;
+  hybridConfirmed: boolean;
+  detectedHybrid?: boolean;
+}
+
 // Printer configuration for a paper size
 export interface PrinterConfigItem {
   paperSize: PaperSize;

@@ -1,8 +1,13 @@
-import React, { useState, useEffect } from 'react';
-import { Printer, PaperSize, PrinterConfigItem } from '../types';
-import { GripVertical, Trash2, Plus, X, Settings, CheckCircle, Monitor, Wifi, RefreshCw, FileText, FileImage, ChevronRight, ChevronDown, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Printer, PaperSize, PrinterConfigItem, PrinterColorProfile, PrinterColorRole, HybridRoutingMode } from '../types';
+import { Trash2, Plus, X, Settings, CheckCircle, Monitor, FileText, FileImage, Sparkles, Palette } from 'lucide-react';
 import { syncPrinterConfigs } from '../utils/supabase';
 import { getStoredSession } from '../utils/sessionStorage';
+import {
+  loadPrinterColorProfiles,
+  savePrinterColorProfiles,
+  getEffectivePrinterProfile,
+} from '../utils/printerRouting';
 
 interface PrinterConfigProps {
   printers: Printer[];
@@ -78,6 +83,53 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
   const [configuringPrinter, setConfiguringPrinter] = useState<Printer | null>(null);
   const [smartPopupSelectedSizes, setSmartPopupSelectedSizes] = useState<Set<string>>(new Set());
   const [sizeSearchQuery, setSizeSearchQuery] = useState('');
+
+  // Printer Color Role & Hybrid Auto-Routing Profiles
+  const [colorProfiles, setColorProfiles] = useState<Record<string, PrinterColorProfile>>(() =>
+    loadPrinterColorProfiles()
+  );
+
+  const updatePrinterProfile = (
+    printerName: string,
+    patch: Partial<PrinterColorProfile>
+  ) => {
+    setColorProfiles((prev) => {
+      const current = getEffectivePrinterProfile(printerName, prev, printers);
+      const nextProfile: PrinterColorProfile = {
+        ...current,
+        ...patch,
+        printerName,
+      };
+      const nextMap = { ...prev, [printerName]: nextProfile };
+      savePrinterColorProfiles(nextMap);
+      return nextMap;
+    });
+  };
+
+  // Unconfirmed Windows-detected color/hybrid printers prompting shop confirmation
+  const unconfirmedDetectedHybrids = useMemo(() => {
+    return printers.filter((p) => {
+      if (p.isVirtual) return false;
+      const profile = getEffectivePrinterProfile(p.name, colorProfiles, printers);
+      return Boolean(p.supportsColor) && !profile.hybridConfirmed && !colorProfiles[p.name];
+    });
+  }, [printers, colorProfiles]);
+
+  // Assigned or non-virtual connected printers for Color Role management
+  const manageablePrinters = useMemo(() => {
+    const assignedNames = new Set<string>();
+    configs.forEach((c) => c.printers.forEach((p) => assignedNames.add(p)));
+    const list: string[] = [];
+    printers.forEach((p) => {
+      if (!p.isVirtual || assignedNames.has(p.name)) {
+        list.push(p.name);
+      }
+    });
+    assignedNames.forEach((name) => {
+      if (!list.includes(name)) list.push(name);
+    });
+    return list;
+  }, [printers, configs]);
 
   const customSizeKeys = customSizes.map(s => s.key || s);
   const allPaperSizes = [...DEFAULT_PAPER_SIZES, ...customSizeKeys];
@@ -729,6 +781,245 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
         </div>
       )}
 
+      {/* Detected Hybrid Printer Confirmation Prompt */}
+      {unconfirmedDetectedHybrids.length > 0 && (
+        <div className="bg-indigo-50/90 dark:bg-indigo-950/40 rounded-xl border border-indigo-200 dark:border-indigo-800/70 p-4 space-y-3 shadow-sm">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+              <Sparkles className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="text-sm font-semibold text-indigo-950 dark:text-indigo-100">
+                Hybrid Printer Detected (Color + B&amp;W)
+              </h3>
+              <p className="text-xs text-indigo-800/80 dark:text-indigo-300 mt-0.5">
+                Confirm whether this printer supports both Color &amp; Black-and-White so Auto Routing can balance jobs using cost, queue wait, and large-PDF load.
+              </p>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {unconfirmedDetectedHybrids.map((printer) => (
+              <div
+                key={printer.name}
+                className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-gray-800 rounded-lg border border-indigo-100 dark:border-indigo-900/60 px-3.5 py-2.5"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-gray-900 dark:text-white truncate">{printer.name}</p>
+                  <p className="text-[11px] text-indigo-600 dark:text-indigo-400">Detected Windows Color + B&amp;W support</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePrinterProfile(printer.name, {
+                        colorRole: 'hybrid',
+                        hybridMode: 'auto',
+                        hybridConfirmed: true,
+                        detectedHybrid: true,
+                      })
+                    }
+                    className="btn-primary text-xs py-1.5 px-3"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 mr-1.5" />
+                    Confirm Hybrid + Turn Auto ON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePrinterProfile(printer.name, {
+                        colorRole: 'color',
+                        hybridConfirmed: true,
+                      })
+                    }
+                    className="btn-secondary text-xs py-1.5 px-3"
+                  >
+                    Color Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePrinterProfile(printer.name, {
+                        colorRole: 'bw',
+                        hybridConfirmed: true,
+                      })
+                    }
+                    className="btn-secondary text-xs py-1.5 px-3"
+                  >
+                    B&amp;W Only
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Printer Color Capabilities & Hybrid Auto-Routing */}
+      {manageablePrinters.length > 0 && (
+        <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+            <div className="flex items-center gap-2">
+              <Palette className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+              <h3 className="text-base font-semibold text-gray-900 dark:text-white">
+                Printer Color Roles &amp; Hybrid Auto-Routing
+              </h3>
+            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              Parallel ready slots match jobs by paper size + color capability
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {manageablePrinters.map((printerName) => {
+              const printerObj = printers.find((p) => p.name === printerName);
+              const profile = getEffectivePrinterProfile(printerName, colorProfiles, printers);
+              const isConfirmedHybrid = profile.colorRole === 'hybrid' && profile.hybridConfirmed;
+              const isUnconfirmedHybrid = profile.colorRole === 'hybrid' && !profile.hybridConfirmed;
+              const isAutoOn = isConfirmedHybrid && profile.hybridMode === 'auto';
+
+              return (
+                <div
+                  key={printerName}
+                  className="rounded-xl border border-gray-200 dark:border-gray-700 bg-slate-50/60 dark:bg-gray-900/40 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            printerObj?.status === 'Ready' ? 'bg-emerald-500' : 'bg-amber-500'
+                          }`}
+                        />
+                        <p className="text-sm font-medium text-gray-900 dark:text-white truncate" title={printerName}>
+                          {printerName}
+                        </p>
+                      </div>
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 pl-4">
+                        {printerObj?.supportsColor ? 'Windows: Color + B&W capable' : 'Windows: Monochrome / Standard'}
+                      </p>
+                    </div>
+
+                    {/* Segmented Color Role Picker */}
+                    <div className="inline-flex rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-0.5 shrink-0">
+                      {(['bw', 'color', 'hybrid'] as PrinterColorRole[]).map((role) => {
+                        const active = profile.colorRole === role;
+                        const label = role === 'bw' ? 'B&W' : role === 'color' ? 'Color' : 'Hybrid';
+                        return (
+                          <button
+                            key={role}
+                            type="button"
+                            onClick={() =>
+                              updatePrinterProfile(printerName, {
+                                colorRole: role,
+                                hybridConfirmed: true,
+                                hybridMode:
+                                  role === 'hybrid' && !profile.hybridMode
+                                    ? 'auto'
+                                    : profile.hybridMode || 'auto',
+                              })
+                            }
+                            className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                              active
+                                ? role === 'color'
+                                  ? 'bg-purple-600 text-white'
+                                  : role === 'hybrid'
+                                    ? 'bg-indigo-600 text-white'
+                                    : 'bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-900'
+                                : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Hybrid Confirmation / Auto Control Bar */}
+                  {(isConfirmedHybrid || isUnconfirmedHybrid) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200/80 dark:border-gray-700/70">
+                      {isUnconfirmedHybrid ? (
+                        <>
+                          <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                            Confirm Hybrid to unlock Auto Color/B&amp;W switching
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updatePrinterProfile(printerName, {
+                                colorRole: 'hybrid',
+                                hybridMode: 'auto',
+                                hybridConfirmed: true,
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-md text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white transition-colors"
+                          >
+                            Confirm Hybrid &amp; Enable Auto
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updatePrinterProfile(printerName, {
+                                  hybridMode: isAutoOn ? 'prefer_color' : 'auto',
+                                })
+                              }
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                                isAutoOn
+                                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                  : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600'
+                              }`}
+                              title="When Auto is ON, the app balances Color vs B&W using order value, wait time, and large PDF detection"
+                            >
+                              <Sparkles className="h-3 w-3" />
+                              Auto: {isAutoOn ? 'ON' : 'OFF'}
+                            </button>
+                            {isAutoOn && (
+                              <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                                Balances value, queue wait &amp; large PDFs
+                              </span>
+                            )}
+                          </div>
+
+                          {!isAutoOn && (
+                            <div className="inline-flex rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-0.5">
+                              {(
+                                [
+                                  { id: 'prefer_color', label: 'Color First' },
+                                  { id: 'prefer_bw', label: 'B&W First' },
+                                ] as { id: HybridRoutingMode; label: string }[]
+                              ).map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updatePrinterProfile(printerName, { hybridMode: opt.id })
+                                  }
+                                  className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                                    profile.hybridMode === opt.id
+                                      ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200'
+                                      : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Configuration Controls */}
       <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 shadow-sm">
         <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-4 flex items-center">
@@ -965,7 +1256,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
       )}
 
       {/* Stable Native UI System (Replaces Buggy Drag & Drop) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 flex-1">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 flex-1">
         {displayPaperSizes.map((size) => {
           const sizeConfig = getConfigForSize(size);
           return (
@@ -984,7 +1275,21 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                       {getFriendlyPaperSizeName(size)} {availablePaperSizes.find(s => s.key === size)?.description ? `(${getPaperSizeDescription(size)})` : ''}
                     </h3>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      {sizeConfig.printers.length} printer{sizeConfig.printers.length !== 1 ? 's' : ''}
+                      {(() => {
+                        if (sizeConfig.printers.length === 0) return '0 printers';
+                        let bw = 0, color = 0, hybrid = 0;
+                        sizeConfig.printers.forEach((pName) => {
+                          const prof = getEffectivePrinterProfile(pName, colorProfiles, printers);
+                          if (prof.colorRole === 'color' || (prof.colorRole === 'hybrid' && !prof.hybridConfirmed)) color++;
+                          else if (prof.colorRole === 'hybrid') hybrid++;
+                          else bw++;
+                        });
+                        const parts: string[] = [];
+                        if (bw > 0) parts.push(`${bw} B&W`);
+                        if (color > 0) parts.push(`${color} Color`);
+                        if (hybrid > 0) parts.push(`${hybrid} Hybrid`);
+                        return parts.join(' · ') || `${sizeConfig.printers.length} printer${sizeConfig.printers.length !== 1 ? 's' : ''}`;
+                      })()}
                     </p>
                   </div>
                 </div>
@@ -1010,10 +1315,18 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                   <div className="space-y-1.5 flex-1">
                     {sizeConfig.printers.map((printerName) => {
                       const printer = printers.find(p => p.name === printerName);
+                      const profile = getEffectivePrinterProfile(printerName, colorProfiles, printers);
+                      const selectValue =
+                        profile.colorRole === 'hybrid' && !profile.hybridConfirmed
+                          ? 'confirm_needed'
+                          : profile.colorRole === 'hybrid'
+                            ? `hybrid:${profile.hybridMode}`
+                            : profile.colorRole;
+
                       return (
                         <div
                           key={`${size}-${printerName}`} 
-                          className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700"
+                          className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700"
                         >
                           <div className="flex items-center flex-1 min-w-0">
                             <div className={`w-2 h-2 rounded-full mr-2 flex-shrink-0 ${
@@ -1029,13 +1342,49 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                               </p>
                             </div>
                           </div>
+
+                          {/* Color Role & Hybrid Auto Selector directly inside Paper Size card */}
+                          <select
+                            value={selectValue}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === 'bw') {
+                                updatePrinterProfile(printerName, { colorRole: 'bw', hybridConfirmed: true });
+                              } else if (val === 'color') {
+                                updatePrinterProfile(printerName, { colorRole: 'color', hybridConfirmed: true });
+                              } else if (val === 'hybrid:auto') {
+                                updatePrinterProfile(printerName, { colorRole: 'hybrid', hybridMode: 'auto', hybridConfirmed: true });
+                              } else if (val === 'hybrid:prefer_color') {
+                                updatePrinterProfile(printerName, { colorRole: 'hybrid', hybridMode: 'prefer_color', hybridConfirmed: true });
+                              } else if (val === 'hybrid:prefer_bw') {
+                                updatePrinterProfile(printerName, { colorRole: 'hybrid', hybridMode: 'prefer_bw', hybridConfirmed: true });
+                              }
+                            }}
+                            title="Set printer Color mode for this paper size"
+                            className={`text-[11px] font-medium px-2 py-1 rounded-md border cursor-pointer shrink-0 focus:outline-none ${
+                              profile.colorRole === 'color'
+                                ? 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-900/30 dark:text-purple-300 dark:border-purple-800'
+                                : profile.colorRole === 'hybrid'
+                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-800'
+                                  : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600'
+                            }`}
+                          >
+                            {selectValue === 'confirm_needed' && (
+                              <option value="confirm_needed" disabled>Color (Confirm Hybrid?)</option>
+                            )}
+                            <option value="bw">B&amp;W Only</option>
+                            <option value="color">Color Only</option>
+                            <option value="hybrid:auto">Hybrid · Auto</option>
+                            <option value="hybrid:prefer_color">Hybrid · Color 1st</option>
+                            <option value="hybrid:prefer_bw">Hybrid · B&amp;W 1st</option>
+                          </select>
                           
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
                               handleRemovePrinter(size as PaperSize, printerName);
                             }}
-                            className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-colors ml-1 flex-shrink-0"
+                            className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-colors flex-shrink-0"
                             title="Remove printer"
                           >
                             <Trash2 className="h-3 w-3" />

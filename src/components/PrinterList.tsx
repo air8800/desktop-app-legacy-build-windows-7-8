@@ -68,6 +68,15 @@ const PrinterList: React.FC<PrinterListProps> = ({ printers, isLoading, onRefres
                         <span className={`w-1.5 h-1.5 rounded-full ${isReady ? 'bg-emerald-500' : 'bg-gray-400'}`} />
                         {printer.status || 'Unknown'}
                       </span>
+                      {printer.supportsColor ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
+                          Color + B&W Capable
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 dark:bg-gray-700 dark:text-gray-300">
+                          B&W
+                        </span>
+                      )}
                       {printer.isVirtual && (
                         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">
                           Virtual
