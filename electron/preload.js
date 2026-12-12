@@ -129,6 +129,7 @@ contextBridge.exposeInMainWorld(
     whatsappResetQR: () => ipcRenderer.invoke("whatsapp-reset-qr"),
     whatsappLogoutAccount: () => ipcRenderer.invoke("whatsapp-logout-account"),
     whatsappStatus: () => ipcRenderer.invoke("whatsapp-status"),
+    whatsappEnsureConnected: () => ipcRenderer.invoke("whatsapp-ensure-connected"),
     whatsappGetJobs: () => ipcRenderer.invoke("whatsapp-get-jobs"),
     whatsappClearJobs: () => ipcRenderer.invoke("whatsapp-clear-jobs"),
     whatsappRemoveJob: (jobId, options) => ipcRenderer.invoke("whatsapp-remove-job", jobId, options),

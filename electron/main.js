@@ -398,6 +398,13 @@ ipcMain.handle('whatsapp-status', async () => {
   return { success: false, error: 'Bot not initialized' };
 });
 
+ipcMain.handle('whatsapp-ensure-connected', async () => {
+  if (whatsappBot && typeof whatsappBot.ensureConnected === 'function') {
+      return { success: true, ...whatsappBot.ensureConnected(), status: whatsappBot.getStatus() };
+  }
+  return { success: false, started: false };
+});
+
 ipcMain.handle('whatsapp-get-jobs', async () => {
   if (whatsappBot) {
       whatsappBot._syncPaidStatusesFromSupabase?.().catch(() => {});
@@ -844,15 +851,25 @@ app.whenReady().then(() => {
       }
     }, 2 * 60 * 60 * 1000);
 
-    // Auto-recover immediately when Windows wakes up from sleep/hibernation
+    // Auto-recover updater & WhatsApp connection when Windows wakes from sleep/overnight hibernation
     try {
       powerMonitor.on('resume', () => {
         if (smartUpdater && !smartUpdater.isDownloaded()) {
           smartUpdater.onNetworkOnline();
         }
+        if (whatsappBot && typeof whatsappBot.ensureConnected === 'function') {
+          whatsappBot.ensureConnected();
+        }
       });
     } catch {}
   }
+
+  // Ensure WhatsApp paired session and jobs are cleanly saved on quit without wiping auth
+  app.on('before-quit', () => {
+    try {
+      whatsappBot?.prepareForQuit?.();
+    } catch {}
+  });
 
   const startupOAuthUrl = getProtocolUrlFromArgv(process.argv);
   if (startupOAuthUrl) deliverOAuthUrl(startupOAuthUrl);

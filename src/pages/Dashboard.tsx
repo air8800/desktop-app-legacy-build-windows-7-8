@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import JobList from '../components/JobList';
 import StatsCards, { computeDashboardStats } from '../components/StatsCards';
 // import AveragePrintTimeStats from '../components/AveragePrintTimeStats'; // Removed from main view, used in Sidebar only
@@ -6,9 +7,10 @@ import { PrintJob } from '../types';
 import { supabase, getPrintJobs, subscribeToAllJobChanges, updatePrintJob, requestNotificationPermission, testConnection, upsertPrintJob, getCostConfigs, calculateOrderCost } from '../utils/supabase';
 import { ensureValidSupabaseSession } from '../utils/auth';
 import { NOTIFICATION_ICON_URL } from '../utils/assetUrl';
-import { Activity, FileText, RefreshCw, Wifi, WifiOff, BarChart3 } from 'lucide-react';
+import { Activity, FileText, RefreshCw, Wifi, WifiOff, BarChart3, AlertTriangle, MessageSquare } from 'lucide-react';
 
 const Dashboard: React.FC = () => {
+  const navigate = useNavigate();
   const [jobs, setJobs] = useState<PrintJob[]>([]);
   const jobsRef = useRef<PrintJob[]>([]);
   const jobOrderNumbersRef = useRef<Map<string, string>>(new Map());
@@ -48,6 +50,52 @@ const Dashboard: React.FC = () => {
 
   const [dashboardStatusFilter, setDashboardStatusFilter] = useState<string>('all');
   const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
+
+  // WhatsApp startup & live connection monitoring for Dashboard top warning banner
+  const [waStatus, setWaStatus] = useState<{ status: string; isPaused?: boolean; hasSavedSession?: boolean; lastError?: string | null } | null>(null);
+  const [waStartupSettled, setWaStartupSettled] = useState(false);
+  const [waWarningIgnored, setWaWarningIgnored] = useState(false);
+
+  useEffect(() => {
+    const settleTimer = setTimeout(() => setWaStartupSettled(true), 4500);
+
+    // Check current status & ensure any paired WhatsApp session reconnects cleanly on startup
+    if (window.electron?.whatsappStatus) {
+      window.electron.whatsappStatus().then((res: any) => {
+        if (res?.status) {
+          setWaStatus(res.status);
+        }
+      }).catch(() => {});
+    }
+    (window.electron as any)?.whatsappEnsureConnected?.().catch(() => {});
+
+    const unsubscribe = window.electron?.onWhatsappStatus?.((next: any) => {
+      if (!next) return;
+      setWaStatus(next);
+      if (next.status === 'CONNECTED' && !next.isPaused) {
+        setWaWarningIgnored(false);
+      }
+    });
+
+    const handleOnline = () => {
+      (window.electron as any)?.whatsappEnsureConnected?.().catch(() => {});
+    };
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      clearTimeout(settleTimer);
+      window.removeEventListener('online', handleOnline);
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, []);
+
+  const showWaWarningBanner = Boolean(
+    !waWarningIgnored &&
+    waStatus && (
+      waStatus.isPaused ||
+      (waStatus.status !== 'CONNECTED' && !(waStatus.hasSavedSession && !waStartupSettled))
+    )
+  );
 
   const paidDisplayJobs = useMemo(() => {
     const displayJobs = [...jobs];
@@ -1289,6 +1337,73 @@ const Dashboard: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* WhatsApp Disconnected / Paused Warning Banner */}
+      {showWaWarningBanner && waStatus && (
+        <div
+          className={`mb-4 rounded-xl border px-4 py-3 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+            waStatus.isPaused
+              ? 'bg-amber-50/95 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70'
+              : 'bg-red-50/95 dark:bg-red-950/30 border-red-200 dark:border-red-800/70'
+          }`}
+          role="alert"
+        >
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                waStatus.isPaused
+                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300'
+                  : 'bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-300'
+              }`}
+            >
+              <AlertTriangle className="h-4.5 w-4.5" />
+            </div>
+            <div className="min-w-0">
+              <p
+                className={`text-sm font-semibold ${
+                  waStatus.isPaused ? 'text-amber-900 dark:text-amber-200' : 'text-red-900 dark:text-red-200'
+                }`}
+              >
+                {waStatus.isPaused ? 'WhatsApp Bot is Paused' : 'WhatsApp Number Not Connected'}
+              </p>
+              <p
+                className={`text-xs mt-0.5 ${
+                  waStatus.isPaused ? 'text-amber-800/90 dark:text-amber-300/90' : 'text-red-800/90 dark:text-red-300/90'
+                }`}
+              >
+                {waStatus.isPaused
+                  ? 'Incoming customer WhatsApp messages are currently paused. Resume or connect to continue receiving orders.'
+                  : 'Connect your shop WhatsApp number to receive customer files and orders automatically.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0 self-end sm:self-center">
+            <button
+              type="button"
+              onClick={async () => {
+                if (waStatus.isPaused && window.electron?.whatsappPause) {
+                  await window.electron.whatsappPause(false).catch(() => {});
+                }
+                if (waStatus.status !== 'CONNECTED') {
+                  navigate('/connect');
+                }
+              }}
+              className="btn-primary text-xs px-3.5 py-2"
+            >
+              <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
+              Connect
+            </button>
+            <button
+              type="button"
+              onClick={() => setWaWarningIgnored(true)}
+              className="btn-secondary text-xs px-3.5 py-2"
+            >
+              Ignore
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Content */}
       <div className="content-max-space animate-slide-up">

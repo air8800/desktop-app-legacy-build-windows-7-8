@@ -16,6 +16,8 @@ interface SidebarProps {
 
 const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggleSidebar, currentUser, onLogout, jobs = [] }) => {
   const [appVersion, setAppVersion] = useState<string>('');
+  const [waStatus, setWaStatus] = useState<{ status: string; isPaused?: boolean; hasSavedSession?: boolean } | null>(null);
+  const [waStartupSettled, setWaStartupSettled] = useState(false);
 
   useEffect(() => {
     if (window.electron?.getAppVersion) {
@@ -24,6 +26,29 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggleSidebar, currentUser, o
       }).catch(() => {});
     }
   }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setWaStartupSettled(true), 4500);
+    if (window.electron?.whatsappStatus) {
+      window.electron.whatsappStatus().then((res: any) => {
+        if (res?.status) setWaStatus(res.status);
+      }).catch(() => {});
+    }
+    const unsubscribe = window.electron?.onWhatsappStatus?.((next: any) => {
+      if (next) setWaStatus(next);
+    });
+    return () => {
+      clearTimeout(timer);
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, []);
+
+  const showConnectAlertDot = Boolean(
+    waStatus && (
+      waStatus.isPaused ||
+      (waStatus.status !== 'CONNECTED' && !(waStatus.hasSavedSession && !waStartupSettled))
+    )
+  );
   const handleNavClick = (e: React.MouseEvent) => {
     e.stopPropagation();
   };
@@ -150,15 +175,33 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, toggleSidebar, currentUser, o
               to="/connect"
               onClick={handleNavClick}
               className={({ isActive }) =>
-                `flex items-center rounded-lg transition-all duration-200 group ${isActive
+                `relative flex items-center rounded-lg transition-all duration-200 group ${isActive
                   ? 'bg-gradient-primary text-white shadow-large'
                   : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
                 } ${isOpen ? 'px-3 py-2.5' : 'p-3 justify-center'}`
               }
-              title={!isOpen ? "Connect" : ""}
+              title={
+                !isOpen
+                  ? showConnectAlertDot
+                    ? (waStatus?.isPaused ? 'Connect (WhatsApp Paused)' : 'Connect (WhatsApp Not Connected)')
+                    : 'Connect'
+                  : showConnectAlertDot
+                    ? (waStatus?.isPaused ? 'WhatsApp Bot is Paused' : 'WhatsApp Not Connected')
+                    : undefined
+              }
             >
               <MessageSquare className="h-5 w-5 flex-shrink-0" />
               {isOpen && <span className="ml-3 font-medium">Connect</span>}
+              {showConnectAlertDot && (
+                <span
+                  className={
+                    isOpen
+                      ? 'ml-auto w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-white/80 dark:ring-gray-900/80 shrink-0'
+                      : 'absolute top-2 right-2 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-gray-900'
+                  }
+                  aria-label={waStatus?.isPaused ? 'WhatsApp Paused' : 'WhatsApp Not Connected'}
+                />
+              )}
             </NavLink>
         </nav>
 

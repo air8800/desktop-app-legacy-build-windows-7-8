@@ -1,9 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Settings as SettingsIcon, User, Building, CreditCard, Globe, QrCode, Palette, Bell, Shield, Database, Wifi, CheckCircle, AlertTriangle, RefreshCw, Save, Eye, EyeOff, Copy, ExternalLink, Clock, MapPin, Link2, FileText, Info, ArrowRight, Scale, ShieldCheck, HelpCircle } from 'lucide-react';
+import { Settings as SettingsIcon, User, Building, CreditCard, QrCode, Shield, Database, CheckCircle, AlertTriangle, RefreshCw, Save, Eye, EyeOff, Copy, ExternalLink, Clock, MapPin, Link2, FileText, Info, ArrowRight, Scale, ShieldCheck, HelpCircle, Lock } from 'lucide-react';
 import QRUploader from '../components/QRUploader';
-import QRGenerator from '../components/QRGenerator';
-import WebAppConnection from '../components/WebAppConnection';
+// REMOVED: Web App settings tab and client cloud-disconnect / endpoint override code removed because shop owners do not need it and it risks letting them remove themselves from the cloud.
 import { testConnection, syncShopInfoToDatabase, syncPaymentInfo, syncBusinessDetails, syncShopTiming, fetchShopSettingsFromDatabase } from '../utils/supabase';
 import { DEFAULT_SHOP_TIMING, type ShopTiming } from '../utils/defaultShopHours';
 import {
@@ -49,7 +48,7 @@ interface BusinessDetails {
 }
 
 const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
-  const [activeTab, setActiveTab] = useState<'profile' | 'shop' | 'timing' | 'payment' | 'business' | 'qr' | 'webapp' | 'legal'>('profile');
+  const [activeTab, setActiveTab] = useState<'profile' | 'shop' | 'timing' | 'payment' | 'business' | 'qr' | 'legal'>('profile');
   const [shopInfo, setShopInfo] = useState<ShopInfo>({
     name: '',
     address: '',
@@ -97,6 +96,8 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
   const [copied, setCopied] = useState<string | null>(null);
 
   useEffect(() => {
+    // Ensure legacy endpoint override config is never active on customer devices
+    try { localStorage.removeItem('webapp-config'); } catch {}
     void loadSettings();
     testSupabaseConnection();
   }, []);
@@ -428,15 +429,10 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
       label: 'QR Codes',
       group: 'Payments & Branding',
       icon: QrCode,
-      description: 'Shop QR poster and store sharing links'
+      locked: true,
+      description: 'Shop QR poster and store sharing links (Locked for future update)'
     },
-    {
-      id: 'webapp',
-      label: 'Web App',
-      group: 'System & Legal',
-      icon: Globe,
-      description: 'Cloud sync status and online storefront settings'
-    },
+    // REMOVED: 'webapp' tab removed because customers do not need Web App sync controls and must not be able to disconnect/remove themselves from the cloud.
     {
       id: 'legal',
       label: 'Legal',
@@ -516,19 +512,27 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
+              const isLocked = Boolean((tab as any).locked);
               return (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id as any)}
+                  disabled={isLocked}
+                  onClick={() => {
+                    if (!isLocked) setActiveTab(tab.id as any);
+                  }}
+                  title={isLocked ? 'Locked for a future update' : undefined}
                   className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                    isActive
-                      ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm'
-                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                    isLocked
+                      ? 'text-gray-400 dark:text-gray-500 opacity-60 cursor-not-allowed'
+                      : isActive
+                        ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm'
+                        : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0" />
                   <span>{tab.label}</span>
+                  {isLocked && <Lock className="h-3 w-3 shrink-0" />}
                 </button>
               );
             })}
@@ -549,23 +553,33 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
                     .map((tab) => {
                       const Icon = tab.icon;
                       const isActive = activeTab === tab.id;
+                      const isLocked = Boolean((tab as any).locked);
                       return (
                         <button
                           key={tab.id}
                           type="button"
-                          onClick={() => setActiveTab(tab.id as any)}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left cursor-pointer ${
-                            isActive
-                              ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
-                              : 'text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50 hover:text-gray-900 dark:hover:text-white'
+                          disabled={isLocked}
+                          onClick={() => {
+                            if (!isLocked) setActiveTab(tab.id as any);
+                          }}
+                          title={isLocked ? 'Locked for a future update' : undefined}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left ${
+                            isLocked
+                              ? 'text-gray-400 dark:text-gray-500 opacity-65 cursor-not-allowed'
+                              : isActive
+                                ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 cursor-pointer'
+                                : 'text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50 hover:text-gray-900 dark:hover:text-white cursor-pointer'
                           }`}
                         >
-                          <Icon
-                            className={`h-4 w-4 shrink-0 ${
-                              isActive ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400 dark:text-gray-500'
-                            }`}
-                          />
-                          <span className="truncate">{tab.label}</span>
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Icon
+                              className={`h-4 w-4 shrink-0 ${
+                                isActive && !isLocked ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400 dark:text-gray-500'
+                              }`}
+                            />
+                            <span className="truncate">{tab.label}</span>
+                          </span>
+                          {isLocked && <Lock className="h-3.5 w-3.5 text-gray-400 dark:text-gray-500 shrink-0" />}
                         </button>
                       );
                     })}
@@ -1325,77 +1339,18 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
         )}
 
         {activeTab === 'qr' && (
-          <div className="space-y-6">
-            <QRGenerator />
+          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-8 text-center shadow-sm">
+            <div className="w-12 h-12 rounded-full bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 flex items-center justify-center mx-auto mb-3">
+              <Lock className="h-5 w-5" />
+            </div>
+            <h3 className="text-base font-semibold text-gray-900 dark:text-white">QR Codes Locked</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-sm mx-auto">
+              This section is currently locked and reserved for a future update.
+            </p>
           </div>
         )}
 
-        {activeTab === 'webapp' && (
-          <div className="space-y-5">
-            {/* Cloud Sync Status */}
-            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 shadow-sm">
-              <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-lg flex items-center justify-center">
-                    <Database className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-semibold text-gray-900 dark:text-white">Cloud Database Sync</h3>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">Real-time connection to PrintGet servers</p>
-                  </div>
-                </div>
-                
-                <div className={`inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium ${
-                  connectionStatus.isConnected 
-                    ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300'
-                }`}>
-                  {connectionStatus.testing ? (
-                    <RefreshCw className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                  ) : connectionStatus.isConnected ? (
-                    <CheckCircle className="h-3.5 w-3.5 mr-1.5" />
-                  ) : (
-                    <AlertTriangle className="h-3.5 w-3.5 mr-1.5" />
-                  )}
-                  <span>
-                    {connectionStatus.testing ? 'Testing...' : connectionStatus.isConnected ? 'Connected' : 'Disconnected'}
-                  </span>
-                </div>
-              </div>
-              
-              {connectionStatus.isConnected && (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div className="flex items-center p-3 bg-slate-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-lg">
-                    <CheckCircle className="h-4 w-4 text-emerald-600 mr-2.5 shrink-0" />
-                    <span className="text-gray-800 dark:text-gray-200 font-medium text-xs">Real-time sync active</span>
-                  </div>
-                  <div className="flex items-center p-3 bg-slate-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-lg">
-                    <CheckCircle className="h-4 w-4 text-emerald-600 mr-2.5 shrink-0" />
-                    <span className="text-gray-800 dark:text-gray-200 font-medium text-xs">File storage ready</span>
-                  </div>
-                  <div className="flex items-center p-3 bg-slate-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-lg">
-                    <CheckCircle className="h-4 w-4 text-emerald-600 mr-2.5 shrink-0" />
-                    <span className="text-gray-800 dark:text-gray-200 font-medium text-xs">Web app integration</span>
-                  </div>
-                </div>
-              )}
-              
-              {connectionStatus.error && (
-                <div className="mt-4 p-3.5 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/60 rounded-lg">
-                  <div className="flex items-start">
-                    <AlertTriangle className="h-4 w-4 text-red-600 mr-2.5 mt-0.5 shrink-0" />
-                    <div>
-                      <p className="font-medium text-xs text-red-800 dark:text-red-300">Connection Failed</p>
-                      <p className="text-xs text-red-700 dark:text-red-400 mt-0.5">{connectionStatus.error}</p>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-            
-            <WebAppConnection />
-          </div>
-        )}
+        {/* REMOVED: Web App tab removed so customers cannot alter cloud settings or remove themselves from the cloud */}
 
         {activeTab === 'legal' && (
           <div className="space-y-6">

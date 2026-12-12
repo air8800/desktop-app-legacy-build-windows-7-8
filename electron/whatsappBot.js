@@ -3344,8 +3344,9 @@ class WhatsAppBot {
             );
         } else {
             this.broadcastConnectHistory();
-            // If user just signed in or switched accounts and this account already has its own paired session, connect it cleanly
-            if ((accountSwitched || prevSignedOut) && hasAccount && this.hasRegisteredSession()) {
+            // On cold start or login/account switch, always reconnect any paired session cleanly so
+            // shop owners never have to re-link their WhatsApp number the next day.
+            if (hasAccount && this.status !== 'CONNECTED' && this.hasRegisteredSession()) {
                 this.connect().catch(() => {});
             }
         }
@@ -5430,12 +5431,47 @@ class WhatsAppBot {
         return { success: true };
     }
 
+    /** Safely triggers background reconnect if a paired session exists and the socket is disconnected. */
+    ensureConnected() {
+        if (this._isSignedOut) return { started: false, reason: 'signed_out' };
+        if (this.status === 'CONNECTED' || this.status === 'CONNECTING') {
+            return { started: false, reason: this.status.toLowerCase() };
+        }
+        if (!this.hasRegisteredSession()) {
+            return { started: false, reason: 'no_saved_session' };
+        }
+        if (this.lastError && String(this.lastError).includes('linked to another')) {
+            return { started: false, reason: 'policy_blocked' };
+        }
+        if (!this._reconnectTimer) {
+            this.connect().catch((err) => {
+                console.warn('[WA] ensureConnected retry failed:', err?.message || err);
+            });
+        }
+        return { started: true };
+    }
+
+    /** Gracefully flushes jobs/bot state & closes socket without wiping paired session auth on app quit. */
+    prepareForQuit() {
+        try {
+            this._connectionGen++;
+            this._clearConnectionTimers();
+            this._safeCloseSocket();
+            this.saveJobs();
+            this.saveBotState();
+            this.saveShopConfig();
+        } catch (err) {
+            console.warn('[WA] prepareForQuit warning:', err?.message || err);
+        }
+    }
+
     getStatus() {
         return {
             status: this.status,
             qrCode: this.qrCode,
             user: this.user?.id ? this.user.id.split(':')[0] : null,
             isPaused: this.isPaused,
+            hasSavedSession: this.hasRegisteredSession(),
             lastError: this.lastError,
             statusDetail: this.statusDetail
         };
