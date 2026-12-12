@@ -38,7 +38,7 @@ const QR_CONNECT_TIMEOUT_MS = 35000;
 
 const DICT = {
   'en_mr': {
-    quickCopiesMsg: "*PrintGet  ›  Documents Ready*\n{files} file(s)  ·  {pages} pages total\n\n*Default Settings*\n• Paper: A4   |   Color: B&W\n• Sides: Single   |   Layout: Normal\n\n*How to continue*\nReply with your *number of copies* (e.g. *1*, *2*, *5*).\n\n_Still sending more files? Type *wait* first._\n_(You can customize Color, Sides & Size in the next step.)_\n\n────────────\n\n*पुढे कसे करावे*\n\nअजून फाईल्स पाठवायच्या असल्यास आधी *wait* लिहा.\n\nसर्व फाईल्स पाठवून झाल्यावर फक्त *कॉपीजचा नंबर* लिहून पाठवा (उदा. *1*, *2*).",
+    quickCopiesMsg: "*PrintGet  ›  Documents Ready*\n{files} file(s)  ·  {pages} pages total\n\n*Default Settings*\n• Paper: {defaultSize}   |   Color: B&W\n• Sides: Single   |   Layout: Normal\n\n*How to continue*\nReply with your *number of copies* (e.g. *1*, *2*, *5*).\n\n_Still sending more files? Type *wait* first._\n_(You can customize Color, Sides & Size in the next step.)_\n\n────────────\n\n*पुढे कसे करावे*\n\nअजून फाईल्स पाठवायच्या असल्यास आधी *wait* लिहा.\n\nसर्व फाईल्स पाठवून झाल्यावर फक्त *कॉपीजचा नंबर* लिहून पाठवा (उदा. *1*, *2*).",
     confirmPoll: {
       q: "*CHECK TOTAL FILES FIRST*\nReceived: *{files} file(s)  ·  {pages} pages*\n_Make sure this matches all files you sent._\n\nCopies: {copies}  |  {size}  |  {color}  |  {sides}{layout}\nTotal Cost: *Rs {cost}*\n\n(आधी एकूण फाईल्स व पेजेसची संख्या तपासा, मगच पर्याय निवडा:)",
       opts: [
@@ -52,7 +52,9 @@ const DICT = {
     layoutPoll: { q: "Select the print layout:\n\n(कोणता लेआउट हवा आहे?)", opts: ["Normal", "Booklet (2 pages/sheet)", "Micro (4/6/9 pages/sheet)"] },
     microPoll: { q: "How many pages per sheet?\n\n(एका शीटवर किती पेजेस?)", opts: ["4 Pages per sheet", "6 Pages per sheet", "9 Pages per sheet"] },
     sidesPoll: { q: "Single sided or double sided?\n\n(एका साईडने की दोन्ही साईडने?)", opts: ["Single Sided", "Double Sided"] },
-    sizePoll: { q: "Select the paper size:\n\n(कागदाचा साईझ निवडा:)", opts: ["A4", "A3", "Legal"] },
+    sizePoll: { q: "Select the paper size:\n\n(कागदाचा साईझ निवडा:)" },
+    allSizesPoll: { q: "All available paper sizes:\n\n(उपलब्ध सर्व कागदाचे साईझ:)" },
+    showMoreSizeOpt: "Show More",
     copiesMsg: "How many copies do you want?\nPlease reply with a number (e.g. *1*, *2*).\n\n(किती कॉपीज हव्या आहेत?)",
     editPoll: { q: "Files received: {files}  ·  Total pages: {pages}\n\nIf any files are missing, tap Option 3 to add them.\nDo you need any edits before printing?\n\n(फाईलमध्ये एडिटिंग करायचे आहे का?)", opts: ["Yes, I need edits", "No, print as is", "Add more files"] },
     queuedMsg: "✓ *Order Received*\n\nVerify and pay securely:\n{link}\n\n_(Regular customers — your print will start automatically)_",
@@ -68,7 +70,7 @@ const DICT = {
     }
   },
   'hi': {
-    quickCopiesMsg: "*PrintGet  ›  दस्तावेज़ तैयार हैं*\n{files} फ़ाइल  ·  कुल {pages} पेज\n\n*डिफ़ॉल्ट प्रिंट सेटिंग*\n• पेपर: A4   |   रंग: ब्लैक एंड वाइट\n• प्रिंट: सिंगल साइड   |   लेआउट: नॉर्मल\n\n*आगे क्या करें*\nजितनी कॉपी चाहिए, बस वह *नंबर* लिखकर भेजें (जैसे *1*, *2*, *5*)।\n\n_और फ़ाइलें भेजनी हैं? पहले *wait* लिखें।_\n_(अगले स्टेप में आप कलर, डबल-साइड और साइज बदल सकते हैं।)_\n\n────────────\n\nकॉपी की संख्या टाइप करें (उदा. *1*, *2*):",
+    quickCopiesMsg: "*PrintGet  ›  दस्तावेज़ तैयार हैं*\n{files} फ़ाइल  ·  कुल {pages} पेज\n\n*डिफ़ॉल्ट प्रिंट सेटिंग*\n• पेपर: {defaultSize}   |   रंग: ब्लैक एंड वाइट\n• प्रिंट: सिंगल साइड   |   लेआउट: नॉर्मल\n\n*आगे क्या करें*\nजितनी कॉपी चाहिए, बस वह *नंबर* लिखकर भेजें (जैसे *1*, *2*, *5*)।\n\n_और फ़ाइलें भेजनी हैं? पहले *wait* लिखें।_\n_(अगले स्टेप में आप कलर, डबल-साइड और साइज बदल सकते हैं।)_\n\n────────────\n\nकॉपी की संख्या टाइप करें (उदा. *1*, *2*):",
     confirmPoll: {
       q: "*पहले अपनी कुल फ़ाइलें जांच लें*\nमिली फ़ाइलें: *{files} फ़ाइल  ·  {pages} पेज*\n_कन्फर्म करने से पहले जांच लें कि सभी फ़ाइलें जुड़ गई हैं।_\n\nकॉपी: {copies}  |  {size}  |  {color}  |  {sides}{layout}\nकुल राशि: *Rs {cost}*\n\nनीचे एक विकल्प चुनें:",
       opts: [
@@ -83,6 +85,8 @@ const DICT = {
     microPoll: { q: "एक शीट पर कितने पेज चाहिए?", opts: ["4 पेज", "6 पेज", "9 पेज"] },
     sidesPoll: { q: "सिंगल साइड या डबल साइड?", opts: ["सिंगल साइड", "डबल साइड"] },
     sizePoll: { q: "पेपर साइज चुनें:" },
+    allSizesPoll: { q: "उपलब्ध सभी पेपर साइज चुनें:" },
+    showMoreSizeOpt: "और साइज देखें",
     copiesMsg: "आपको कितनी कॉपी चाहिए?\nकृपया नंबर टाइप करें (उदा. *1*, *2*)।",
     editPoll: { q: "फ़ाइलें मिलीं: {files}  ·  कुल पेज: {pages}\n\nप्रिंट से पहले कोई बदलाव चाहिए?", opts: ["हाँ, बदलाव चाहिए", "नहीं, ऐसे ही प्रिंट करें", "और फ़ाइलें जोड़ें"] },
     queuedMsg: "✓ *ऑर्डर प्राप्त हुआ*\n\nयहाँ सुरक्षित पेमेंट करें:\n{link}\n\n_(रेगुलर ग्राहक — आपका प्रिंट अपने आप शुरू होगा)_",
@@ -101,6 +105,7 @@ const DICT = {
 
 function mapOptionToStandard(opt) {
     if (!opt) return opt;
+    if (opt.includes('Show More') || opt.includes('और साइज देखें') || opt.includes('आणखी साईझ')) return 'SHOW_MORE_SIZES';
     if (opt.includes('Merge with previous order') || opt.includes('पिछले ऑर्डर में जोड़ें')) return 'FOLLOWUP_MERGE';
     if (opt.includes('Start a new order') || opt.includes('नया ऑर्डर शुरू करें')) return 'FOLLOWUP_NEW';
     if (opt.includes('more files coming') || opt.includes('और फ़ाइलें आ रही हैं')) return 'FOLLOWUP_WAIT';
@@ -118,9 +123,9 @@ function mapOptionToStandard(opt) {
     if (opt.includes('Normal') || opt.includes('नॉर्मल')) return 'Normal';
     if (opt.includes('Booklet') || opt.includes('बुकलेट')) return 'Booklet';
     if (opt.includes('Micro') || opt.includes('माइक्रो') || opt.includes('मायक्रो')) return 'Micro';
-    if (opt.includes('4 Pages') || opt.includes('4 पेजेस') || opt === '4') return 4;
-    if (opt.includes('6 Pages') || opt.includes('6 पेजेस') || opt === '6') return 6;
-    if (opt.includes('9 Pages') || opt.includes('9 पेजेस') || opt === '9') return 9;
+    if (opt.includes('4 Pages') || opt.includes('4 पेजेस') || opt.includes('4 पेज') || opt === '4') return 4;
+    if (opt.includes('6 Pages') || opt.includes('6 पेजेस') || opt.includes('6 पेज') || opt === '6') return 6;
+    if (opt.includes('9 Pages') || opt.includes('9 पेजेस') || opt.includes('9 पेज') || opt === '9') return 9;
     if (opt.includes('Single') || opt.includes('सिंगल साइड') || opt.includes('सिंगल साईड')) return 'Single Sided';
     if (opt.includes('Double') || opt.includes('डबल साइड') || opt.includes('डबल साईड')) return 'Double Sided';
     if (opt.includes('Yes') || opt.includes('हाँ') || opt.includes('हो')) return 'Yes';
@@ -3238,11 +3243,12 @@ class WhatsAppBot {
     saveShopConfig(extra = {}) {
         try {
             if (!this.shopConfigPath) return;
-            // Only persist shopId, ownerId, userEmail, and costs (keep file lean)
+            // Persist shopId, ownerId, userEmail, printers (paper sizes), and costs
             const toSave = {
                 shopId: this.shopConfig?.shopId || '',
                 ownerId: this.shopConfig?.ownerId || '',
                 userEmail: this.shopConfig?.userEmail || '',
+                printers: Array.isArray(this.shopConfig?.printers) ? this.shopConfig.printers : [],
                 costs: this.shopConfig?.costs || [],
                 ...(extra.signedOut ? { signedOut: true } : {}),
             };
@@ -3262,15 +3268,102 @@ class WhatsAppBot {
                         shopId: saved.shopId || '',
                         ownerId: saved.ownerId || '',
                         userEmail: saved.userEmail || '',
-                        printers: [],
+                        printers: Array.isArray(saved.printers) ? saved.printers : [],
                         costs: saved.costs || []
                     };
-                    console.log(`[WA] Loaded shopConfig from disk (shopId: ${saved.shopId}, costs: ${(saved.costs || []).length})`);
+                    console.log(`[WA] Loaded shopConfig from disk (shopId: ${saved.shopId}, printers: ${(this.shopConfig.printers || []).length}, costs: ${(saved.costs || []).length})`);
                 }
             }
         } catch(e) {
             console.error('[WA] Failed to load shopConfig:', e.message);
         }
+    }
+
+    _normalizePaperSizeName(rawSize) {
+        const raw = String(rawSize || '').trim();
+        if (!raw || /single\s*sided|double\s*sided/i.test(raw)) return 'A4';
+        const compact = raw.toLowerCase().replace(/[\s_-]+/g, '');
+        const map = {
+            isoa0: 'A0', a0: 'A0',
+            isoa1: 'A1', a1: 'A1',
+            isoa2: 'A2', a2: 'A2',
+            isoa3: 'A3', a3: 'A3',
+            isoa4: 'A4', isoa4rotated: 'A4', a4: 'A4',
+            isoa5: 'A5', isoa5rotated: 'A5', a5: 'A5',
+            isoa6: 'A6', isoa6rotated: 'A6', a6: 'A6',
+            northamericaletter: 'Letter', letter: 'Letter',
+            northamericalegal: 'Legal', legal: 'Legal',
+            northamericaexecutive: 'Executive', executive: 'Executive',
+            northamericatabloid: 'Tabloid', tabloid: 'Tabloid',
+            jisb4: 'B4', b4: 'B4',
+            jisb5: 'B5', b5: 'B5',
+        };
+        return map[compact] || raw;
+    }
+
+    _getRealShopPaperSizes() {
+        const collected = new Set();
+        const printerRows = Array.isArray(this.shopConfig?.printers) ? this.shopConfig.printers : [];
+
+        for (const entry of printerRows) {
+            if (!entry || typeof entry !== 'object') continue;
+            if (entry.is_available === false) continue;
+
+            const sizeField = entry.paperSize || entry.paper_size;
+            if (sizeField) {
+                const assignedList = Array.isArray(entry.printers) ? entry.printers : null;
+                if (!assignedList || assignedList.length > 0) {
+                    collected.add(this._normalizePaperSizeName(sizeField));
+                }
+            }
+
+            const supported = entry.supported_paper_sizes || entry.supportedPaperSizes;
+            if (Array.isArray(supported)) {
+                supported.forEach((s) => {
+                    if (s) collected.add(this._normalizePaperSizeName(s));
+                });
+            }
+        }
+
+        // Infer from configured cost rows if printer sizes are empty
+        if (collected.size === 0 && Array.isArray(this.shopConfig?.costs)) {
+            for (const cost of this.shopConfig.costs) {
+                const pSize = cost?.paperSize || cost?.paper_size;
+                if (pSize) collected.add(this._normalizePaperSizeName(pSize));
+            }
+        }
+
+        if (collected.size === 0) {
+            return ['A4'];
+        }
+
+        const PRIORITY_ORDER = ['A4', 'A5', 'A3', 'Letter', 'Legal', 'Executive', 'B4', 'B5'];
+        return Array.from(collected).sort((a, b) => {
+            const idxA = PRIORITY_ORDER.indexOf(a);
+            const idxB = PRIORITY_ORDER.indexOf(b);
+            if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+            if (idxA !== -1) return -1;
+            if (idxB !== -1) return 1;
+            return a.localeCompare(b);
+        });
+    }
+
+    async _syncRealPrinterConfigsFromSupabase(shopId) {
+        if (!shopId) return;
+        try {
+            const { data, error } = await supabase
+                .from('printer_configs')
+                .select('paper_size, printers, is_available')
+                .eq('shop_id', shopId)
+                .eq('is_available', true);
+            if (!error && Array.isArray(data) && data.length > 0) {
+                const hasAssigned = data.some(d => Array.isArray(d.printers) && d.printers.length > 0);
+                if (hasAssigned || !Array.isArray(this.shopConfig?.printers) || this.shopConfig.printers.length === 0) {
+                    this.shopConfig.printers = data;
+                    this.saveShopConfig();
+                }
+            }
+        } catch {}
     }
 
     /**
@@ -3289,9 +3382,13 @@ class WhatsAppBot {
             shopId: config.shopId || (accountSwitched ? '' : (prev.shopId || '')),
             ownerId: accountSwitched ? (config.ownerId || '') : (config.ownerId || prev.ownerId || ''),
             userEmail: accountSwitched ? (config.userEmail || '') : (config.userEmail || prev.userEmail || ''),
-            printers: Array.isArray(config.printers) && config.printers.length > 0 ? config.printers : (accountSwitched ? [] : (prev.printers || [])),
+            printers: Array.isArray(config.printers) ? config.printers : (accountSwitched ? [] : (prev.printers || [])),
             costs: Array.isArray(config.costs) && config.costs.length > 0 ? config.costs : (accountSwitched ? [] : (prev.costs || [])),
         };
+
+        if (this.shopConfig.shopId && (!Array.isArray(config.printers) || config.printers.length === 0)) {
+            this._syncRealPrinterConfigsFromSupabase(this.shopConfig.shopId).catch(() => {});
+        }
 
         const targetKey = this._getConnectHistoryKey();
         const hasAccount = targetKey !== 'local';
@@ -4928,16 +5025,26 @@ class WhatsAppBot {
             job.settings.sides = standardValue;
             if (job.pollStep <= 2) job.pollStep = 3;
             updatedPoll = true;
-        } else if (['A4', 'A3', 'Legal', 'Letter'].includes(standardValue)) {
-            job.settings.size = standardValue;
-            if (job.pollStep <= 3) job.pollStep = 4;
-            updatedPoll = true;
+        } else if (standardValue === 'SHOW_MORE_SIZES') {
+            job.pollStep = 3.5;
+            this.saveJobs();
+            this.broadcastJobs();
+            return this.sendNextPoll(sender, job.id);
         } else if (standardValue === 'Yes' || standardValue === 'No') {
             job.settings.needsEdit = standardValue === 'Yes';
             job.status = 'READY';
             job.forcePaymentResend = Date.now();
             job.pollStep = 5;
             updatedPoll = true;
+        } else {
+            const realSizes = this._getRealShopPaperSizes();
+            const normalizedVote = this._normalizePaperSizeName(standardValue);
+            const matchedSize = realSizes.find(s => s.toLowerCase() === normalizedVote.toLowerCase());
+            if (matchedSize || ((job.pollStep === 3 || job.pollStep === 3.5) && selectedOption)) {
+                job.settings.size = matchedSize || normalizedVote;
+                if (job.pollStep <= 3.5) job.pollStep = 4;
+                updatedPoll = true;
+            }
         }
 
         if (updatedPoll) {
@@ -4978,11 +5085,11 @@ class WhatsAppBot {
         console.log(`[WA-PAY] 🔍 Searching pricing for: ${paperSize}-${colorMode}-${sides}`);
 
         const matchingConfig = costs.find(c =>
-            c.paper_size === paperSize &&
+            this._normalizePaperSizeName(c.paper_size || c.paperSize) === this._normalizePaperSizeName(paperSize) &&
             c.color_mode === colorMode &&
             c.print_type === sides
         ) || costs.find(c =>
-            c.paper_size === 'A4' &&
+            this._normalizePaperSizeName(c.paper_size || c.paperSize) === 'A4' &&
             c.color_mode === colorMode &&
             c.print_type === sides
         ) || costs[0];
@@ -5197,19 +5304,15 @@ class WhatsAppBot {
 
             if (job.pollStep === 0) {
                 // NEW: Quick default flow — apply defaults silently, ask only for copies
+                const realSizes = this._getRealShopPaperSizes();
+                const defaultSize = realSizes.includes('A4') ? 'A4' : (realSizes[0] || 'A4');
                 if (!job.settings.color) job.settings.color = 'B&W';
                 if (!job.settings.pages_per_sheet) job.settings.pages_per_sheet = 1;
                 if (!job.settings.sides) job.settings.sides = 'Single Sided';
                 if (!job.settings.size) {
-                    // Auto-pick size: use shop default if only one, else A4
-                    let defaultSize = 'A4';
-                    if (this.shopConfig && this.shopConfig.printers && this.shopConfig.printers.length > 0) {
-                        const supported = new Set();
-                        this.shopConfig.printers.forEach(p => (p.supported_paper_sizes || []).forEach(s => supported.add(s)));
-                        if (supported.size === 1) defaultSize = Array.from(supported)[0];
-                    }
                     job.settings.size = defaultSize;
                 }
+                const displayDefaultSize = job.settings.size || defaultSize;
                 this.saveJobs();
                 const pageCount = job.totalPages || 0;
                 const totalFiles = job._mergedFilesCount || job.filesCount || 1;
@@ -5219,12 +5322,13 @@ class WhatsAppBot {
                     const pagesPart = pageCount > 0 ? `${pageCount} pages  ·  downloading in background` : 'downloading in background';
                     const pagesPartHi = pageCount > 0 ? `कुल ${pageCount} पेज  ·  डाउनलोड जारी है` : 'बैकग्राउंड में डाउनलोड जारी है';
                     if (job.lang === 'hi') {
-                        quickMsg = `*PrintGet  ›  फ़ाइल प्राप्त हो रही है${sizeStr}*\n${totalFiles} फ़ाइल  ·  ${pagesPartHi}\n\n*डिफ़ॉल्ट प्रिंट सेटिंग*\n• पेपर: A4   |   रंग: ब्लैक एंड वाइट\n• प्रिंट: सिंगल साइड   |   लेआउट: नॉर्मल\n\n*आगे क्या करें*\nअभी जितनी कॉपी चाहिए, बस वह *नंबर* लिखकर भेजें (उदा. *1*, *2*) — डाउनलोड अपने आप चलता रहेगा।\n\n_और फ़ाइलें भेजनी हैं? पहले *wait* लिखें।_\n\n────────────\n\nकॉपी की संख्या टाइप करें:`;
+                        quickMsg = `*PrintGet  ›  फ़ाइल प्राप्त हो रही है${sizeStr}*\n${totalFiles} फ़ाइल  ·  ${pagesPartHi}\n\n*डिफ़ॉल्ट प्रिंट सेटिंग*\n• पेपर: ${displayDefaultSize}   |   रंग: ब्लैक एंड वाइट\n• प्रिंट: सिंगल साइड   |   लेआउट: नॉर्मल\n\n*आगे क्या करें*\nअभी जितनी कॉपी चाहिए, बस वह *नंबर* लिखकर भेजें (उदा. *1*, *2*) — डाउनलोड अपने आप चलता रहेगा।\n\n_और फ़ाइलें भेजनी हैं? पहले *wait* लिखें।_\n\n────────────\n\nकॉपी की संख्या टाइप करें:`;
                     } else {
-                        quickMsg = `*PrintGet  ›  Receiving Files${sizeStr}*\n${totalFiles} file(s)  ·  ${pagesPart}\n\n*Default Settings*\n• Paper: A4   |   Color: B&W\n• Sides: Single   |   Layout: Normal\n\n*How to continue*\nReply now with your *number of copies* (e.g. *1*, *2*, *5*) — download continues automatically.\n\n_Still sending more files? Type *wait* first._\n_(You can customize Color, Sides & Size in the next step.)_\n\n────────────\n\n*पुढे कसे करावे*\n\nतुमची फाईल डाउनलोड होत आहे; तुम्ही आत्ताच *कॉपीजचा नंबर* (उदा. *1*, *2*) पाठवू शकता.\n\nअजून फाईल्स पाठवायच्या असल्यास आधी *wait* लिहा.`;
+                        quickMsg = `*PrintGet  ›  Receiving Files${sizeStr}*\n${totalFiles} file(s)  ·  ${pagesPart}\n\n*Default Settings*\n• Paper: ${displayDefaultSize}   |   Color: B&W\n• Sides: Single   |   Layout: Normal\n\n*How to continue*\nReply now with your *number of copies* (e.g. *1*, *2*, *5*) — download continues automatically.\n\n_Still sending more files? Type *wait* first._\n_(You can customize Color, Sides & Size in the next step.)_\n\n────────────\n\n*पुढे कसे करावे*\n\nतुमची फाईल डाउनलोड होत आहे; तुम्ही आत्ताच *कॉपीजचा नंबर* (उदा. *1*, *2*) पाठवू शकता.\n\nअजून फाईल्स पाठवायच्या असल्यास आधी *wait* लिहा.`;
                     }
                 } else {
                     quickMsg = d.quickCopiesMsg
+                        .replace('{defaultSize}', displayDefaultSize)
                         .replace('{files}', String(totalFiles))
                         .replace('{pages}', String(pageCount || 1));
                 }
@@ -5232,10 +5336,11 @@ class WhatsAppBot {
                 // pollStep stays at 0 — waiting for the customer to type a number
 
             } else if (job.pollStep === -1) {
-                // CUSTOM SETTINGS entry point — send the original Color poll
+                // CUSTOM SETTINGS entry point — send the Color poll
+                const colorFallback = `${d.colorPoll.q}\n\n${d.colorPoll.opts.map((o, i) => `${i + 1}. ${o}`).join('\n')}`;
                 await sendPollSafe(
                     { name: d.colorPoll.q, values: d.colorPoll.opts, selectableCount: 1 },
-                    `${d.colorPoll.q}\n\nPlease reply with:\n1. ${d.colorPoll.opts[0]}\n2. ${d.colorPoll.opts[1]}`
+                    colorFallback
                 );
 
             } else if (job.pollStep === 'CONFIRM') {
@@ -5259,11 +5364,11 @@ class WhatsAppBot {
                         const colorMode = color === 'Color' ? 'Color' : 'BW';
                         const sidesMode = sides === 'Double Sided' ? 'Double' : 'Single';
                         const matchedCfg = costs.find(c =>
-                            c.paper_size === size &&
+                            this._normalizePaperSizeName(c.paper_size || c.paperSize) === this._normalizePaperSizeName(size) &&
                             c.color_mode === colorMode &&
                             c.print_type === sidesMode
                         ) || costs.find(c =>
-                            c.paper_size === 'A4' &&
+                            this._normalizePaperSizeName(c.paper_size || c.paperSize) === 'A4' &&
                             c.color_mode === colorMode &&
                             c.print_type === sidesMode
                         ) || costs[0];
@@ -5317,23 +5422,31 @@ class WhatsAppBot {
                     `${d.sidesPoll.q}\n\nPlease reply with:\n1. ${d.sidesPoll.opts[0]}\n2. ${d.sidesPoll.opts[1]}`
                 );
             } else if (job.pollStep === 3) {
-                // CUSTOM flow: Paper size poll
-                let sizes = ['A4', 'A3', 'Legal', 'Letter'];
-                if (this.shopConfig.printers.length > 0) {
-                    const supported = new Set();
-                    this.shopConfig.printers.forEach(p => (p.supported_paper_sizes || []).forEach(s => supported.add(s)));
-                    if (supported.size > 0) sizes = Array.from(supported);
-                }
-                if (sizes.length === 1) {
-                    job.settings.size = sizes[0];
+                // CUSTOM flow: Paper size poll — strictly real sizes offered by this shop
+                const sizes = this._getRealShopPaperSizes().slice(0, 12);
+                if (sizes.length <= 1) {
+                    job.settings.size = sizes[0] || 'A4';
                     job.pollStep = 4;
+                    this.saveJobs();
                     return this.sendNextPoll(sender, jobId);
                 }
-                sizes = sizes.slice(0, 12);
-                const sizeFallback = `${d.sizePoll.q}\n\nPlease reply with one of: ${sizes.join(', ')}`;
+                // Keep Poll 1 uncluttered: if shop offers > 3 sizes, show top 3 + 4th option "Show More"
+                const pollOptions = sizes.length > 3
+                    ? [sizes[0], sizes[1], sizes[2], d.showMoreSizeOpt]
+                    : sizes;
+                const sizeFallback = `${d.sizePoll.q}\n\n${pollOptions.map((o, i) => `${i + 1}. ${o}`).join('\n')}`;
                 await sendPollSafe(
-                    { name: d.sizePoll.q, values: sizes, selectableCount: 1 },
+                    { name: d.sizePoll.q, values: pollOptions, selectableCount: 1 },
                     sizeFallback
+                );
+            } else if (job.pollStep === 3.5) {
+                // CUSTOM flow: Full paper sizes poll triggered when customer taps "Show More"
+                const allSizes = this._getRealShopPaperSizes().slice(0, 12);
+                const sizeQuestion = d.allSizesPoll?.q || d.sizePoll.q;
+                const allFallback = `${sizeQuestion}\n\n${allSizes.map((o, i) => `${i + 1}. ${o}`).join('\n')}`;
+                await sendPollSafe(
+                    { name: sizeQuestion, values: allSizes, selectableCount: 1 },
+                    allFallback
                 );
             } else if (job.pollStep === 4) {
                 // CUSTOM flow: Copies text message (same as quick flow but shown after all polls)

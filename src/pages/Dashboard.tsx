@@ -4,7 +4,8 @@ import JobList from '../components/JobList';
 import StatsCards, { computeDashboardStats } from '../components/StatsCards';
 // import AveragePrintTimeStats from '../components/AveragePrintTimeStats'; // Removed from main view, used in Sidebar only
 import { PrintJob } from '../types';
-import { supabase, getPrintJobs, subscribeToAllJobChanges, updatePrintJob, requestNotificationPermission, testConnection, upsertPrintJob, getCostConfigs, calculateOrderCost } from '../utils/supabase';
+import { supabase, getPrintJobs, subscribeToAllJobChanges, updatePrintJob, requestNotificationPermission, testConnection, upsertPrintJob, getCostConfigs, getPrinterConfigs, calculateOrderCost } from '../utils/supabase';
+import { PRINTER_ROUTING_UPDATED_EVENT } from '../utils/printerRouting';
 import { ensureValidSupabaseSession } from '../utils/auth';
 import { NOTIFICATION_ICON_URL } from '../utils/assetUrl';
 import { Activity, FileText, RefreshCw, Wifi, WifiOff, BarChart3, AlertTriangle, MessageSquare } from 'lucide-react';
@@ -300,19 +301,42 @@ const Dashboard: React.FC = () => {
     }
   }, [shopIdState]);
 
-  // Sync shop config to whatsapp bot INCLUDING pricing so bot can send payment links without renderer round-trip
+  // Sync shop config to whatsapp bot INCLUDING pricing & configured paper sizes so bot sends real options & instant payment links
   useEffect(() => {
-    if (shopIdState && window.electron?.whatsappSetShopConfig) {
-      // Fetch cost configs and push everything to main process
-      getCostConfigs(shopIdState).then(result => {
-        const costData = result.data || [];
-        window.electron.whatsappSetShopConfig({
+    if (!shopIdState || !window.electron?.whatsappSetShopConfig) return undefined;
+
+    const pushShopConfigToBot = async () => {
+      try {
+        const [costRes, printerRes] = await Promise.all([
+          getCostConfigs(shopIdState),
+          getPrinterConfigs(shopIdState),
+        ]);
+        const costData = costRes.data || [];
+        let printerData: any[] = Array.isArray(printerRes.data) ? printerRes.data : [];
+
+        // Prefer local printer-configs if it has assigned printers (or if Supabase returned none yet)
+        try {
+          const localPrinters = JSON.parse(localStorage.getItem('printer-configs') || '[]');
+          if (Array.isArray(localPrinters) && localPrinters.some((c: any) => Array.isArray(c?.printers) && c.printers.length > 0)) {
+            printerData = localPrinters;
+          }
+        } catch {}
+
+        await window.electron!.whatsappSetShopConfig({
           shopId: shopIdState,
-          printers: [],
-          costs: costData  // ← pricing data now available in main process!
-        }).catch(console.error);
-      }).catch(console.error);
-    }
+          printers: printerData,
+          costs: costData
+        });
+      } catch (err) {
+        console.error('Failed to sync shop config to WhatsApp bot:', err);
+      }
+    };
+
+    void pushShopConfigToBot();
+    window.addEventListener(PRINTER_ROUTING_UPDATED_EVENT, pushShopConfigToBot);
+    return () => {
+      window.removeEventListener(PRINTER_ROUTING_UPDATED_EVENT, pushShopConfigToBot);
+    };
   }, [shopIdState]);
 
   useEffect(() => {

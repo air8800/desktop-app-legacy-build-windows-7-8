@@ -95,6 +95,9 @@ const Printers: React.FC = () => {
       if (savedConfigs) {
         const printerConfigsData = JSON.parse(savedConfigs);
         await syncPrinterConfigs(shopId, printerConfigsData);
+        if (window.electron?.whatsappSetShopConfig) {
+          window.electron.whatsappSetShopConfig({ shopId, printers: printerConfigsData }).catch(() => {});
+        }
       }
       
       if (savedCostConfigs) {
@@ -177,6 +180,9 @@ const Printers: React.FC = () => {
   const handleConfigUpdate = (newConfigs: PrinterConfigItem[]) => {
     setPrinterConfigs(newConfigs);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(newConfigs));
+    if (window.electron?.whatsappSetShopConfig) {
+      window.electron.whatsappSetShopConfig({ printers: newConfigs }).catch(() => {});
+    }
     window.dispatchEvent(new CustomEvent(PRINTER_ROUTING_UPDATED_EVENT));
   };
 
