@@ -237,14 +237,14 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               </span>
             </div>
 
-            <div className="flex items-center justify-end gap-3 shrink-0 sm:w-[236px]">
+            <div className="flex items-center justify-end gap-2 shrink-0 sm:w-[184px]">
               {job.payment_status === 'paid' && (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium tracking-[0.015em] bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/50 mr-auto">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11.5px] font-medium tracking-[0.015em] bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/50 mr-auto whitespace-nowrap">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
                   Payment Paid
                 </span>
               )}
-              <span className="text-lg font-semibold text-gray-900 dark:text-white tabular-nums tracking-[0.01em]">
+              <span className="text-lg font-semibold text-gray-900 dark:text-white tabular-nums tracking-[0.01em] whitespace-nowrap">
                 ₹{job.total_cost}
               </span>
             </div>
@@ -358,8 +358,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               </div>
             </div>
 
-            {/* Right Side of Zone 2: Straight Vertical Rail Aligned with Payment Paid & Preview/Menu */}
-            <div className="flex flex-col items-stretch sm:items-end gap-2 shrink-0 sm:w-[236px]">
+            {/* Right Side of Zone 2: Balanced Medium Vertical Rail Aligned with Payment Paid & Preview/Menu */}
+            <div className="flex flex-col items-stretch sm:items-end gap-2 shrink-0 sm:w-[184px]">
               {(isCancelled || isFailed || job.job_status === 'completed') && !isThisJobPrinting && !isThisJobCancelling && (
                 <div className="flex flex-col items-start sm:items-end gap-1.5 w-full">
                   <span className={`status-indicator tracking-[0.015em] ${getStatusColor(isCancelled || isFailed ? 'cancelled' : job.job_status)}`}>
@@ -402,17 +402,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                   Cancelling...
                 </button>
               ) : isThisJobPrinting ? (
-                <div className="flex items-center gap-2 w-full">
+                <div className="flex items-center justify-end gap-2 w-max min-w-full sm:self-end">
                   <button
                     disabled
-                    className="btn-primary flex-1 justify-center px-3 opacity-90 cursor-default whitespace-nowrap"
+                    className="btn-primary flex-1 justify-center px-3 py-2 opacity-90 cursor-default whitespace-nowrap"
                   >
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-1.5 shrink-0"></div>
                     {phaseLabel}
                   </button>
                   <button
                     onClick={() => handleCancelJob(job)}
-                    className="btn-danger shrink-0 px-3.5"
+                    className="btn-danger shrink-0 px-3 py-2"
                   >
                     <X className="h-4 w-4 mr-1.5 shrink-0" />
                     Cancel
@@ -423,7 +423,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                   onClick={() => handleQuickPrint(job, assignmentsByJobId.get(job.id)?.printerName)}
                   disabled={printingJobs.has(job.id) || Boolean((job as any).is_downloading)}
                   title={(job as any).is_downloading ? 'Waiting for WhatsApp file download to complete' : undefined}
-                  className={`btn-primary w-full justify-center py-2.5 ${(job as any).is_downloading ? 'opacity-60 cursor-not-allowed' : ''}`}
+                  className={`btn-primary w-full justify-center py-2 ${(job as any).is_downloading ? 'opacity-60 cursor-not-allowed' : ''}`}
                 >
                   {(job as any).is_downloading ? (
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2" />
@@ -495,10 +495,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2.5 shrink-0 sm:w-[236px]">
+            <div className="flex items-center justify-end gap-2 shrink-0 sm:w-[184px]">
               {isPdfFile(job.filename) && (
                 <button
-                  className="btn-secondary flex-1 justify-center px-4 py-2 gap-2 text-sm font-medium"
+                  className="btn-secondary flex-1 justify-center px-3.5 py-2 gap-2 text-sm font-medium"
                   title="Preview & Edit PDF"
                   onClick={() => handlePreviewPdf(job)}
                 >
