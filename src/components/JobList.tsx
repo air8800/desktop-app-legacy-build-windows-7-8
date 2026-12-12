@@ -298,38 +298,81 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               </div>
             </div>
 
-            {/* Right Status Block directly under Payment Paid / Cost */}
-            {(isThisJobCancelling || (job as any).is_downloading || isThisJobPrinting || isCancelled || isFailed || job.job_status === 'completed') && (
-              <div className="flex flex-wrap sm:flex-col items-start sm:items-end gap-2 shrink-0">
-                <span className={`status-indicator tracking-[0.015em] ${isThisJobCancelling ? 'bg-yellow-100 dark:bg-yellow-900/50 text-yellow-800 dark:text-yellow-200' : (job as any).is_downloading ? 'bg-blue-100 dark:bg-blue-900/50 text-blue-800 dark:text-blue-200' : isThisJobPrinting ? 'bg-green-100 dark:bg-green-900/50 text-green-800 dark:text-green-200' : getStatusColor(isCancelled || isFailed ? 'cancelled' : job.job_status)}`}>
-                  {isThisJobCancelling ? '⏳' : (job as any).is_downloading ? '⏳' : isThisJobPrinting ? phaseEmoji : getStatusIcon(isCancelled || isFailed ? 'cancelled' : job.job_status)}
-                  {isThisJobCancelling
-                    ? 'Cancelling...'
-                    : (job as any).is_downloading
-                      ? 'Waiting for File'
-                      : isThisJobPrinting ? phaseStatusText : isCancelled ? 'Cancelled' : isFailed ? 'Payment Failed' : job.job_status.charAt(0).toUpperCase() + job.job_status.slice(1)}
-                </span>
-                {isThisJobPrinting && !isThisJobCancelling && printingStartTimes.has(job.id) && <ElapsedTimer startTime={printingStartTimes.get(job.id)!} />}
-                {job.job_status === 'completed' && !isCancelled && !isThisJobPrinting && (job.completed_at || job.updated_at || printDurations.has(job.id)) && (
-                  <span className="status-indicator bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300 text-xs tracking-[0.015em]">
-                    {(job.completed_at || job.updated_at) && (
-                      <>Printed at: {new Date(job.completed_at || job.updated_at).toLocaleDateString([], { day: 'numeric', month: 'short' })},{' '}
-                        {new Date(job.completed_at || job.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </>
-                    )}
-                    {(job.processing_time_seconds || printDurations.get(job.id)) && (
-                      <> · ⏱ {(job.processing_time_seconds || printDurations.get(job.id))?.toFixed(1)}s taken</>
-                    )}
+            {/* Right Side of Zone 2: Print Now / Active Controls / Completed & Printed Status directly under Payment Paid & Price */}
+            <div className="flex flex-wrap sm:flex-col items-start sm:items-end gap-2.5 shrink-0">
+              {(isThisJobCancelling || (job as any).is_downloading || isThisJobPrinting || isCancelled || isFailed || job.job_status === 'completed') && (
+                <div className="flex flex-wrap sm:flex-col items-start sm:items-end gap-2">
+                  <span className={`status-indicator tracking-[0.015em] ${isThisJobCancelling ? 'bg-yellow-100 dark:bg-yellow-900/50 text-yellow-800 dark:text-yellow-200' : (job as any).is_downloading ? 'bg-blue-100 dark:bg-blue-900/50 text-blue-800 dark:text-blue-200' : isThisJobPrinting ? 'bg-green-100 dark:bg-green-900/50 text-green-800 dark:text-green-200' : getStatusColor(isCancelled || isFailed ? 'cancelled' : job.job_status)}`}>
+                    {isThisJobCancelling ? '⏳' : (job as any).is_downloading ? '⏳' : isThisJobPrinting ? phaseEmoji : getStatusIcon(isCancelled || isFailed ? 'cancelled' : job.job_status)}
+                    {isThisJobCancelling
+                      ? 'Cancelling...'
+                      : (job as any).is_downloading
+                        ? 'Waiting for File'
+                        : isThisJobPrinting ? phaseStatusText : isCancelled ? 'Cancelled' : isFailed ? 'Payment Failed' : job.job_status.charAt(0).toUpperCase() + job.job_status.slice(1)}
                   </span>
-                )}
-                {isCancelled && !isThisJobCancelling && !isThisJobPrinting && job.updated_at && (
-                  <span className="status-indicator bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 text-xs tracking-[0.015em]">
-                    {new Date(job.updated_at).toLocaleDateString([], { day: 'numeric', month: 'short' })},{' '}
-                    {new Date(job.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </span>
-                )}
-              </div>
-            )}
+                  {isThisJobPrinting && !isThisJobCancelling && printingStartTimes.has(job.id) && <ElapsedTimer startTime={printingStartTimes.get(job.id)!} />}
+                  {job.job_status === 'completed' && !isCancelled && !isThisJobPrinting && (job.completed_at || job.updated_at || printDurations.has(job.id)) && (
+                    <span className="status-indicator bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300 text-xs tracking-[0.015em]">
+                      {(job.completed_at || job.updated_at) && (
+                        <>Printed at: {new Date(job.completed_at || job.updated_at).toLocaleDateString([], { day: 'numeric', month: 'short' })},{' '}
+                          {new Date(job.completed_at || job.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </>
+                      )}
+                      {(job.processing_time_seconds || printDurations.get(job.id)) && (
+                        <> · ⏱ {(job.processing_time_seconds || printDurations.get(job.id))?.toFixed(1)}s taken</>
+                      )}
+                    </span>
+                  )}
+                  {isCancelled && !isThisJobCancelling && !isThisJobPrinting && job.updated_at && (
+                    <span className="status-indicator bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 text-xs tracking-[0.015em]">
+                      {new Date(job.updated_at).toLocaleDateString([], { day: 'numeric', month: 'short' })},{' '}
+                      {new Date(job.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {isThisJobCancelling ? (
+                <button
+                  disabled
+                  className="btn-danger opacity-90 cursor-default"
+                >
+                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2"></div>
+                  Cancelling...
+                </button>
+              ) : isThisJobPrinting ? (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    disabled
+                    className="btn-primary opacity-90 cursor-default"
+                  >
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2"></div>
+                    {phaseLabel}
+                  </button>
+                  <button
+                    onClick={() => handleCancelJob(job)}
+                    className="btn-danger"
+                  >
+                    <X className="h-4 w-4 mr-2" />
+                    Cancel
+                  </button>
+                </div>
+              ) : (job.job_status === 'pending' || job.job_status === 'printing') && !isCancelled ? (
+                <button
+                  onClick={() => handleQuickPrint(job)}
+                  disabled={printingJobs.has(job.id) || Boolean((job as any).is_downloading)}
+                  title={(job as any).is_downloading ? 'Waiting for WhatsApp file download to complete' : undefined}
+                  className={`btn-primary px-5 py-2.5 ${(job as any).is_downloading ? 'opacity-60 cursor-not-allowed' : ''}`}
+                >
+                  {(job as any).is_downloading ? (
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2" />
+                  ) : (
+                    <Printer className="h-4 w-4 mr-2" />
+                  )}
+                  {(job as any).is_downloading ? 'Waiting for File...' : 'Print Now'}
+                </button>
+              ) : null}
+            </div>
           </div>
 
           {(job as any).is_downloading && (() => {
@@ -358,8 +401,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             );
           })()}
 
-          {/* Zone 3: Non-Wrapping 4-Column Print Specs on Left + Generous Action Controls on Right */}
-          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-5 pt-4 border-t border-gray-100 dark:border-gray-700/80">
+          {/* Zone 3: Non-Wrapping 4-Column Print Specs on Left + Labeled Preview & More Menu on Right */}
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5 pt-4 border-t border-gray-100 dark:border-gray-700/80">
             <div className="grid grid-cols-4 gap-6 sm:gap-9 shrink-0">
               <div>
                 <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-gray-400 dark:text-gray-500">Copies</p>
@@ -391,75 +434,19 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-3 shrink-0">
-              {isThisJobCancelling ? (
+            <div className="flex items-center justify-end gap-3 shrink-0">
+              {isPdfFile(job.filename) && (
                 <button
-                  disabled
-                  className="btn-danger opacity-90 cursor-default"
+                  className="btn-secondary px-4 py-2 gap-2 text-sm font-medium"
+                  title="Preview & Edit PDF"
+                  onClick={() => handlePreviewPdf(job)}
                 >
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2"></div>
-                  Cancelling...
+                  <FileText className="h-4 w-4 shrink-0" />
+                  <span>Preview</span>
                 </button>
-              ) : isThisJobPrinting ? (
-                <>
-                  <button
-                    disabled
-                    className="btn-primary opacity-90 cursor-default"
-                  >
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2"></div>
-                    {phaseLabel}
-                  </button>
-                  <button
-                    onClick={() => handleCancelJob(job)}
-                    className="btn-danger"
-                  >
-                    <X className="h-4 w-4 mr-2" />
-                    Cancel
-                  </button>
-                </>
-              ) : (
-                <>
-                  {(job.job_status === 'pending' || job.job_status === 'printing') && !isCancelled && (
-                    <button
-                      onClick={() => handleQuickPrint(job)}
-                      disabled={printingJobs.has(job.id) || Boolean((job as any).is_downloading)}
-                      title={(job as any).is_downloading ? 'Waiting for WhatsApp file download to complete' : undefined}
-                      className={`btn-primary ${(job as any).is_downloading ? 'opacity-60 cursor-not-allowed' : ''}`}
-                    >
-                      {(job as any).is_downloading ? (
-                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2" />
-                      ) : (
-                        <Printer className="h-4 w-4 mr-2" />
-                      )}
-                      {(job as any).is_downloading ? 'Waiting for File...' : 'Print Now'}
-                    </button>
-                  )}
-
-                  {(job.job_status === 'pending' || job.job_status === 'printing') && !isCancelled && (
-                    <button
-                      onClick={() => onMarkPrinted(job.id)}
-                      className="btn-success"
-                    >
-                      <Check className="h-4 w-4 mr-2" />
-                      Mark Completed
-                    </button>
-                  )}
-
-                  <div className="flex gap-2.5">
-                    {isPdfFile(job.filename) && (
-                      <button
-                        className="btn-secondary p-2.5"
-                        title="Preview & Edit PDF"
-                        onClick={() => handlePreviewPdf(job)}
-                      >
-                        <FileText className="h-4 w-4" />
-                      </button>
-                    )}
-
-                    <ActionMenu items={actionItems} buttonClassName="btn-secondary p-2.5" />
-                  </div>
-                </>
               )}
+
+              <ActionMenu items={actionItems} buttonClassName="btn-secondary p-2.5" />
             </div>
           </div>
         </div>
