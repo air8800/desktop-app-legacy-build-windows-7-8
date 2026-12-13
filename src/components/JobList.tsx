@@ -342,7 +342,13 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                           ? 'Dedicated Color Printer'
                           : 'Dedicated B&W Printer';
                     return (
-                      <div className="relative inline-flex items-center group/printer">
+                      <div
+                        className="relative inline-flex items-center group/printer select-none cursor-default"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                      >
                         <span
                           className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border cursor-default ${
                             matched.printerRole === 'hybrid'
