@@ -1296,46 +1296,23 @@ const Dashboard: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Inline Single-Line Live Summary Pill */}
-            <div className="inline-flex flex-wrap items-center bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-2 py-1 shadow-sm text-xs gap-1">
-              <button
-                type="button"
-                onClick={() => setDashboardStatusFilter(prev => (prev === 'pending' ? 'all' : 'pending'))}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
-                  dashboardStatusFilter === 'pending'
-                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
-                    : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
-                }`}
-                title="Filter Waiting to Print"
-              >
+            {/* Inline Single-Line Live Summary Strip (Display Only — Non-Clickable) */}
+            <div className="inline-flex flex-wrap items-center bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-2.5 py-1 shadow-sm text-xs gap-1 select-none cursor-default">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium text-gray-700 dark:text-gray-200">
                 <span className={`w-1.5 h-1.5 rounded-full ${summaryStats.waitingNow > 0 ? 'bg-amber-500 animate-pulse' : 'bg-gray-400'}`} />
                 <span>Waiting</span>
                 <span className="font-bold tabular-nums">{summaryStats.waitingNow}</span>
-              </button>
+              </span>
               <span className="text-gray-300 dark:text-gray-600">|</span>
-              <button
-                type="button"
-                onClick={() => setDashboardStatusFilter(prev => (prev === 'completed' ? 'all' : 'completed'))}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
-                  dashboardStatusFilter === 'completed'
-                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
-                    : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
-                }`}
-                title="Filter Printed Today"
-              >
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium text-gray-700 dark:text-gray-200">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                 <span>Done Today</span>
                 <span className="font-bold tabular-nums">{summaryStats.printedToday}</span>
-              </button>
+              </span>
               <span className="text-gray-300 dark:text-gray-600">|</span>
-              <button
-                type="button"
-                onClick={() => setShowAnalyticsModal(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold text-green-700 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/20 transition-colors tabular-nums"
-                title="Open Revenue & Channel Breakdown"
-              >
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold text-green-700 dark:text-green-400 tabular-nums">
                 <span>Today ₹{summaryStats.revenue.today.toLocaleString()}</span>
-              </button>
+              </span>
             </div>
 
             {/* Analytics Quick Button */}

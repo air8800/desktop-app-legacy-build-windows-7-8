@@ -27,6 +27,11 @@ import { updatePrintJob } from '../utils/supabase';
 import { truncateFilename, isPdfFile } from '../utils/fileUtils';
 import DownloadManager from './DownloadManager';
 import DownloadIndicator from './DownloadIndicator';
+import {
+  MARGIN_SETTING_UPDATED_EVENT,
+  loadUniversalMargin,
+  type MarginSetting,
+} from '../utils/printPreferences';
 
 
 interface JobListProps {
@@ -73,7 +78,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     setFilters(prev => ({ ...prev, status: nextStatus }));
     onStatusFilterChange?.(nextStatus);
   };
-  const [marginSetting, setMarginSetting] = useState<'off' | 'low' | 'normal'>('normal');
+  const [marginSetting, setMarginSetting] = useState<MarginSetting>(() => loadUniversalMargin());
+
+  useEffect(() => {
+    const syncMargin = () => setMarginSetting(loadUniversalMargin());
+    window.addEventListener(MARGIN_SETTING_UPDATED_EVENT, syncMargin);
+    window.addEventListener('storage', syncMargin);
+    return () => {
+      window.removeEventListener(MARGIN_SETTING_UPDATED_EVENT, syncMargin);
+      window.removeEventListener('storage', syncMargin);
+    };
+  }, []);
   const [printingJobs, setPrintingJobs] = useState<Set<string>>(new Set());
   const [showPrinterSelection, setShowPrinterSelection] = useState<string | null>(null);
   const [availablePrinters] = useState<any[]>([]);
@@ -2279,47 +2294,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             <p className="text-sm text-gray-600 dark:text-gray-400">{jobs.length} jobs</p>
           </div>
         </div>
-
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => setShowDownloadManager(true)}
-            className="btn-secondary flex items-center gap-2"
-          >
-            <Download className="h-4 w-4" />
-            Downloads
-          </button>
-
-          {/* Margin Toggle */}
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-medium text-gray-600 dark:text-gray-300 hidden sm:inline">Margin</span>
-            <div className="relative flex items-center bg-gray-100 dark:bg-gray-800 rounded-full p-0.5 border border-gray-200 dark:border-gray-600" style={{ minWidth: '116px' }}>
-              {/* Sliding pill indicator */}
-              <div
-                className="absolute top-0.5 bottom-0.5 rounded-full transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]"
-                style={{
-                  width: 'calc(50% - 2px)',
-                  left: marginSetting === 'low' ? '2px' : 'calc(50% + 0px)',
-                  background: 'linear-gradient(135deg, #3b82f6, #6366f1)',
-                  boxShadow: '0 1px 3px rgba(59, 130, 246, 0.4), 0 1px 2px rgba(59, 130, 246, 0.2)',
-                }}
-              />
-              {(['low', 'normal'] as const).map((option) => (
-                <button
-                  key={option}
-                  onClick={() => setMarginSetting(option)}
-                  className="relative z-10 flex-1 py-1 text-[11px] font-semibold text-center rounded-full transition-colors duration-300"
-                  style={{
-                    color: marginSetting === option ? '#ffffff' : undefined,
-                  }}
-                >
-                  <span className={marginSetting !== option ? 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200' : ''}>
-                    {option === 'low' ? 'Low' : 'Normal'}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
+        {/* Downloads & universal Margin controls moved to Settings → Downloads & Margin */}
       </div>
 
 

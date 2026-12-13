@@ -50,6 +50,7 @@ interface PdfPreviewProps {
     contentOffsetX?: PageSetting<number> | number;
     contentOffsetY?: PageSetting<number> | number;
     contentCrop?: PageSetting<CropRect | null>;
+    margin?: 'off' | 'low' | 'normal';
     preProcessedPath?: string;
   }) => Promise<void>;
   onClose?: () => void;
@@ -983,6 +984,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
         contentOffsetX: contentOffsetX,
         contentOffsetY: contentOffsetY,
         contentCrop: contentCrop,
+        margin: marginSetting,
         preProcessedPath
       };
 
@@ -1498,106 +1500,231 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           </div>
         </div>
 
-        {/* SIMPLIFIED Print Settings Panel - Right sidebar */}
-        <div className="w-80 border-l border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4 flex-shrink-0 overflow-y-auto">
-          <h4 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center">
-            <Printer className="h-5 w-5 mr-2" />
+        {/* Organized Print Settings Panel - Right sidebar */}
+        <div className="w-80 border-l border-gray-200 dark:border-gray-700 bg-slate-50/70 dark:bg-gray-900/40 p-4 flex-shrink-0 overflow-y-auto">
+          <h4 className="text-base font-bold text-gray-900 dark:text-white mb-4 flex items-center">
+            <Printer className="h-4.5 w-4.5 mr-2 text-blue-600 dark:text-blue-400" />
             Print Settings
           </h4>
 
           <div className="space-y-4">
-            {/* Printer Selection */}
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Printer:
-              </label>
-              <select
-                value={printerName}
-                onChange={(e) => setPrinterName(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg cursor-pointer focus:ring-2 focus:ring-blue-500"
-              >
-                <option value="">Choose Printer</option>
-                {availablePrinters.map((printer) => (
-                  <option key={printer.name} value={printer.name}>
-                    {printer.name} {printer.default ? '(Default)' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {/* Section 1: Print Setup */}
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-3.5 space-y-3 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                Print Setup
+              </p>
 
-            {/* Paper Size */}
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Paper Size:
-              </label>
-              <select
-                value={paperSize}
-                onChange={(e) => setPaperSize(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg cursor-pointer focus:ring-2 focus:ring-blue-500"
-              >
-                {paperSizes.map((size) => (
-                  <option key={size.value} value={size.value}>
-                    {size.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+              {/* Printer Selection */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-gray-700 dark:text-gray-300">
+                  Printer
+                </label>
+                <select
+                  value={printerName}
+                  onChange={(e) => setPrinterName(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg cursor-pointer focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="">Choose Printer</option>
+                  {availablePrinters.map((printer) => (
+                    <option key={printer.name} value={printer.name}>
+                      {printer.name} {printer.default ? '(Default)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            {/* Pages per Sheet - ENHANCED */}
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Layout (N-up):
-              </label>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => handleNupChange(1)}
-                  className={`flex-1 px-2 py-2 text-sm rounded-lg border transition-colors ${nupPages === 1
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
-                >
-                  Normal
-                </button>
-                <button
-                  onClick={() => handleNupChange(2)}
-                  className={`flex-1 px-2 py-2 text-sm rounded-lg border transition-colors ${nupPages === 2
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
-                >
-                  Booklet
-                </button>
-                <div className="flex-1 relative">
+              {/* Paper Size & Copies */}
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2 space-y-1.5">
+                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Paper Size
+                  </label>
                   <select
-                    value={nupPages > 2 ? nupPages : ''}
-                    onChange={(e) => handleNupChange(parseInt(e.target.value))}
-                    className={`w-full px-2 py-2 text-sm rounded-lg border transition-colors appearance-none text-center cursor-pointer ${nupPages > 2
+                    value={paperSize}
+                    onChange={(e) => setPaperSize(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg cursor-pointer focus:ring-2 focus:ring-blue-500"
+                  >
+                    {paperSizes.map((size) => (
+                      <option key={size.value} value={size.value}>
+                        {size.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Copies
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={copies}
+                    onChange={(e) => setCopies(parseInt(e.target.value) || 1)}
+                    className="w-full px-2.5 py-2 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {/* Color & Sides */}
+              <div className="grid grid-cols-2 gap-2.5 pt-0.5">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Color
+                  </label>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setColorMode('BW')}
+                      className={`px-2 py-1.5 text-xs font-medium rounded-lg border transition-colors ${colorMode === 'BW'
+                        ? 'bg-gray-700 text-white border-gray-700'
+                        : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                        }`}
+                    >
+                      B&W
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setColorMode('Color')}
+                      className={`px-2 py-1.5 text-xs font-medium rounded-lg border transition-colors ${colorMode === 'Color'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                        }`}
+                    >
+                      Color
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Sides
+                  </label>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setPrintType('Single')}
+                      className={`px-2 py-1.5 text-xs font-medium rounded-lg border transition-colors ${printType === 'Single'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                        }`}
+                    >
+                      Single
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintType('Double')}
+                      className={`px-2 py-1.5 text-xs font-medium rounded-lg border transition-colors ${printType === 'Double'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                        }`}
+                    >
+                      Double
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 2: Layout & Margin */}
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-3.5 space-y-3 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                Layout &amp; Margin
+              </p>
+
+              {/* Pages per Sheet */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-gray-700 dark:text-gray-300">
+                  Layout (N-up)
+                </label>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleNupChange(1)}
+                    className={`flex-1 px-2 py-1.5 text-xs font-medium rounded-lg border transition-colors ${nupPages === 1
                       ? 'bg-blue-600 text-white border-blue-600'
                       : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
                       }`}
                   >
-                    <option value="" disabled hidden>{nupPages > 2 ? `Micro ${nupPages}` : 'Micro'}</option>
-                    <option value="4" className="text-gray-900 bg-white">Micro 4</option>
-                    <option value="6" className="text-gray-900 bg-white">Micro 6</option>
-                    <option value="9" className="text-gray-900 bg-white">Micro 9</option>
-                  </select>
+                    Normal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleNupChange(2)}
+                    className={`flex-1 px-2 py-1.5 text-xs font-medium rounded-lg border transition-colors ${nupPages === 2
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                      }`}
+                  >
+                    Booklet
+                  </button>
+                  <div className="flex-1 relative">
+                    <select
+                      value={nupPages > 2 ? nupPages : ''}
+                      onChange={(e) => handleNupChange(parseInt(e.target.value))}
+                      className={`w-full px-2 py-1.5 text-xs font-medium rounded-lg border transition-colors appearance-none text-center cursor-pointer ${nupPages > 2
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                        }`}
+                    >
+                      <option value="" disabled hidden>{nupPages > 2 ? `Micro ${nupPages}` : 'Micro'}</option>
+                      <option value="4" className="text-gray-900 bg-white">Micro 4</option>
+                      <option value="6" className="text-gray-900 bg-white">Micro 6</option>
+                      <option value="9" className="text-gray-900 bg-white">Micro 9</option>
+                    </select>
+                  </div>
                 </div>
-              </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                {nupPages === 1 ? 'One page per sheet' : `${nupPages} pages side-by-side`}
-              </p>
-              {nupPages > 1 && totalPages > 0 && (
-                <p className="text-xs text-blue-600 dark:text-blue-400 mt-1">
-                  {totalSheets} sheet{totalSheets !== 1 ? 's' : ''} total
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  {nupPages === 1 ? 'One page per sheet' : `${nupPages} pages side-by-side`}
+                  {nupPages > 1 && totalPages > 0 ? ` · ${totalSheets} sheet${totalSheets !== 1 ? 's' : ''} total` : ''}
                 </p>
-              )}
+              </div>
+
+              {/* Per-PDF Margin Selector */}
+              <div className="space-y-1.5 pt-2 border-t border-gray-100 dark:border-gray-700">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Margin (This PDF)
+                  </label>
+                  <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                    {marginSetting === 'off' ? 'Off (100%)' : marginSetting === 'low' ? 'Low (97%)' : 'Normal (92%)'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    { id: 'off', label: 'Off' },
+                    { id: 'low', label: 'Low' },
+                    { id: 'normal', label: 'Normal' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setMarginSetting(opt.id)}
+                      className={`py-1.5 px-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                        marginSetting === opt.id
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Applies to this PDF only · Universal default in Settings
+                </p>
+              </div>
             </div>
 
-            {/* Editing Mode Master Toggle */}
-            <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
-              <div className="flex items-center justify-between mb-3">
-                <label className="text-sm font-semibold text-gray-900 dark:text-white">Page Settings</label>
+            {/* Section 3: Page Adjustments (Scale, Crop, Position, Rotation) */}
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-3.5 space-y-3.5 shadow-xs">
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                  Page Adjustments
+                </p>
                 <button
+                  type="button"
                   onClick={() => {
                     setContentScale({ global: 1.0, overrides: {} });
                     setContentRotation({ global: 0, overrides: {} });
@@ -1608,170 +1735,75 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     manualScanCleanTouchedRef.current = true;
                     setAutoScanStatus('manual');
                   }}
-                  className="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 font-medium transition-colors"
+                  className="text-[11px] text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 font-medium transition-colors"
                 >
                   Clear All Edits
                 </button>
               </div>
-              
-              <div className="flex bg-gray-100 dark:bg-gray-800 p-1 rounded-lg">
+
+              <div className="flex bg-gray-100 dark:bg-gray-900 p-1 rounded-lg">
                 <button
+                  type="button"
                   onClick={() => setEditMode('all')}
                   className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-all ${
-                    editMode === 'all' 
-                      ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm' 
+                    editMode === 'all'
+                      ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm'
                       : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
                   }`}
                 >
                   Apply to All Pages
                 </button>
                 <button
+                  type="button"
                   onClick={() => setEditMode('current')}
                   className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-all ${
-                    editMode === 'current' 
-                      ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm' 
+                    editMode === 'current'
+                      ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm'
                       : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
                   }`}
                 >
                   Current Page Only
                 </button>
               </div>
-            </div>
 
-            {/* Custom Scale & Rotation */}
-            <div className="space-y-4 pt-4 border-t border-gray-200 dark:border-gray-700">
               {/* Scale Slider */}
-              <div>
-                <div className="flex justify-between items-center mb-2">
-                  <span className="text-sm text-gray-600 dark:text-gray-400">Content Scale:</span>
-                  <span className="text-sm font-medium text-blue-600 dark:text-blue-400">
-                    {Math.round((contentScale.overrides[editTargetPage] ?? contentScale.global) * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="2.0"
-                  step="0.05"
-                  value={contentScale.overrides[editTargetPage] ?? contentScale.global}
-                  onChange={(e) => updateSetting(setContentScale, parseFloat(e.target.value), editTargetPage)}
-                  className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
-                />
-              </div>
-
-              {/* Clear Dark Photo / Scan Clean */}
-              <div className="pt-3 border-t border-gray-100 dark:border-gray-700">
-                <div className="flex justify-between items-center mb-2">
-                  <span className="inline-flex items-center gap-1.5 text-sm text-gray-700 dark:text-gray-300 font-medium">
-                    <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                    Clean Dark Scan:
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none" title="Automatically detect dark camera shadows and clean them">
-                      <span className="text-[11px] font-medium text-gray-600 dark:text-gray-300">Auto</span>
-                      <input
-                        type="checkbox"
-                        checked={autoScanClean}
-                        onChange={(e) => {
-                          const enabled = e.target.checked;
-                          setAutoScanClean(enabled);
-                          localStorage.setItem('printget-auto-scan-clean', enabled ? 'true' : 'false');
-                          if (!enabled) {
-                            autoCleanSeqRef.current++;
-                            manualScanCleanTouchedRef.current = false;
-                            setScanClean({ global: 0, overrides: {} });
-                            setAutoScanStatus('idle');
-                          } else if (totalPages > 0) {
-                            manualScanCleanTouchedRef.current = false;
-                            const mySeq = ++autoCleanSeqRef.current;
-                            setAutoScanStatus('detecting');
-                            detectPdfDarkScanStrength(fileUrl, totalPages)
-                              .then((strength) => {
-                                if (mySeq !== autoCleanSeqRef.current) return;
-                                setScanClean({ global: strength, overrides: {} });
-                                setAutoScanStatus(strength > 0 ? 'applied' : 'clean');
-                              })
-                              .catch(() => {
-                                if (mySeq === autoCleanSeqRef.current) setAutoScanStatus('idle');
-                              });
-                          }
-                        }}
-                        className="sr-only peer"
-                      />
-                      <span className="relative w-8 h-4 bg-gray-300 dark:bg-gray-600 rounded-full peer peer-checked:bg-blue-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:after:translate-x-4" />
-                    </label>
-                    <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 min-w-[32px] text-right">
-                      {(scanClean.overrides[editTargetPage] ?? scanClean.global) === 0
-                        ? 'Off'
-                        : `${scanClean.overrides[editTargetPage] ?? scanClean.global}%`}
-                    </span>
+              {(() => {
+                const currentScaleVal = contentScale.overrides[editTargetPage] ?? contentScale.global;
+                const scalePct = Math.max(0, Math.min(100, ((currentScaleVal - 0.5) / 1.5) * 100));
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between items-center">
+                      <span className="text-xs font-medium text-gray-700 dark:text-gray-300">Content Scale</span>
+                      <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
+                        {Math.round(currentScaleVal * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.5"
+                      max="2.0"
+                      step="0.05"
+                      value={currentScaleVal}
+                      onChange={(e) => updateSetting(setContentScale, parseFloat(e.target.value), editTargetPage)}
+                      style={{ '--slider-pct': `${scalePct}%` } as React.CSSProperties}
+                      className="pg-slider"
+                    />
                   </div>
-                </div>
-                <div className="grid grid-cols-4 gap-1 mb-2">
-                  {([
-                    { label: 'Off', val: 0 },
-                    { label: 'Light', val: 45 },
-                    { label: 'Med', val: 68 },
-                    { label: 'Strong', val: 88 }
-                  ] as const).map((preset) => {
-                    const currVal = scanClean.overrides[editTargetPage] ?? scanClean.global;
-                    const active = preset.val === 0 ? currVal === 0 : Math.abs(currVal - preset.val) <= 3;
-                    return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => {
-                          manualScanCleanTouchedRef.current = true;
-                          setAutoScanStatus('manual');
-                          updateSetting(setScanClean, preset.val, editTargetPage);
-                        }}
-                        className={`py-1.5 px-1 text-[11px] font-medium rounded border transition-colors ${
-                          active
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="5"
-                  value={scanClean.overrides[editTargetPage] ?? scanClean.global}
-                  onChange={(e) => {
-                    manualScanCleanTouchedRef.current = true;
-                    setAutoScanStatus('manual');
-                    updateSetting(setScanClean, parseInt(e.target.value, 10) || 0, editTargetPage);
-                  }}
-                  className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
-                  title="Whitens dark/blackish camera shadows while keeping text crisp"
-                />
-                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
-                  {autoScanClean && autoScanStatus === 'detecting'
-                    ? 'Checking pages for dark camera shadows...'
-                    : autoScanClean && autoScanStatus === 'applied'
-                      ? 'Auto-detected dark scan shadow and cleaned.'
-                      : autoScanClean && autoScanStatus === 'clean'
-                        ? 'Auto check: document background is already bright white.'
-                        : 'Clears dark gray shadows from photo-taken PDFs.'}
-                </p>
-              </div>
+                );
+              })()}
 
               {/* Position Reset (only show if offset exists) */}
-              {((contentOffsetX.overrides[editTargetPage] ?? contentOffsetX.global) !== 0 || 
+              {((contentOffsetX.overrides[editTargetPage] ?? contentOffsetX.global) !== 0 ||
                  (contentOffsetY.overrides[editTargetPage] ?? contentOffsetY.global) !== 0) && (
-                <div className="flex justify-between items-center mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
-                  <span className="text-sm text-gray-500 dark:text-gray-400">Custom Position</span>
+                <div className="flex justify-between items-center pt-2 border-t border-gray-100 dark:border-gray-700">
+                  <span className="text-xs text-gray-600 dark:text-gray-400">Custom Position</span>
                   <button
+                    type="button"
                     onClick={() => {
                       updateSetting(setContentOffsetX, 0, editTargetPage);
                       updateSetting(setContentOffsetY, 0, editTargetPage);
                     }}
-                    className="px-2 py-1 text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded transition-colors"
+                    className="px-2.5 py-1 text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded-md transition-colors"
                   >
                     Reset Center
                   </button>
@@ -1779,20 +1811,22 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
               )}
 
               {/* Crop Controls */}
-              <div className="flex flex-col gap-2 mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
+              <div className="flex flex-col gap-2 pt-2 border-t border-gray-100 dark:border-gray-700">
                 <div className="flex justify-between items-center">
-                  <span className="text-sm text-gray-500 dark:text-gray-400">Crop Content</span>
+                  <span className="text-xs font-medium text-gray-700 dark:text-gray-300">Crop Content</span>
                   {!isCropMode && (
-                    <div className="flex gap-2">
+                    <div className="flex gap-1.5">
                       {(contentCrop.overrides[editTargetPage] ?? contentCrop.global) && (
                         <button
+                          type="button"
                           onClick={() => updateSetting(setContentCrop, null, editTargetPage)}
-                          className="px-2 py-1 text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 rounded transition-colors"
+                          className="px-2 py-1 text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 rounded-md transition-colors"
                         >
                           Clear Crop
                         </button>
                       )}
                       <button
+                        type="button"
                         onClick={async () => {
                           if (nupPages > 1) {
                             alert("Please switch back to Normal view to apply a crop.");
@@ -1800,7 +1834,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                           }
                           const currentCrop = contentCrop.overrides[editTargetPage] ?? contentCrop.global;
                           setInitialCropBeforeEdit(currentCrop);
-                          
+
                           if (currentCrop) {
                             try {
                               const pCrop = await mapSourceCropToPaperCrop(
@@ -1826,29 +1860,31 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                             setCropOverlayInitialCrop(defaultCrop);
                             cropOverlayCurrentCropRef.current = defaultCrop;
                           }
-                          
+
                           setIsCropMode(true);
                         }}
-                        className="px-2 py-1 text-xs font-medium rounded transition-colors text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50"
+                        className="px-2.5 py-1 text-xs font-medium rounded-md transition-colors text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50"
                       >
                         {(contentCrop.overrides[editTargetPage] ?? contentCrop.global) ? 'Edit Crop' : 'Set Crop'}
                       </button>
                     </div>
                   )}
                 </div>
-                
+
                 {isCropMode && (
                   <div className="flex justify-end gap-2 mt-1">
                     <button
+                      type="button"
                       onClick={() => {
                         updateSetting(setContentCrop, initialCropBeforeEdit, editTargetPage);
                         setIsCropMode(false);
                       }}
-                      className="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded transition-colors"
+                      className="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-md transition-colors"
                     >
                       Cancel
                     </button>
                     <button
+                      type="button"
                       onClick={async () => {
                         const currentCrop = cropOverlayCurrentCropRef.current;
                         if (currentCrop) {
@@ -1870,7 +1906,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                         }
                         setIsCropMode(false);
                       }}
-                      className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors shadow-sm"
+                      className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors shadow-sm"
                     >
                       Apply Crop
                     </button>
@@ -1878,14 +1914,14 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                 )}
               </div>
 
-
-              <div className="space-y-2">
+              {/* Rotation */}
+              <div className="space-y-2 pt-2 border-t border-gray-100 dark:border-gray-700">
                 <div className="flex justify-between items-center">
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Rotation:
+                  <label className="block text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Rotation
                   </label>
-                  {/* Current angle label + reset */}
                   <button
+                    type="button"
                     onClick={() => updateSetting(setContentRotation, 0, editTargetPage)}
                     className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-semibold"
                     title="Reset to 0°"
@@ -1894,11 +1930,9 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                   </button>
                 </div>
 
-                {/* 4-preset orientation picker — every angle is one click away */}
                 <div className="grid grid-cols-4 gap-1">
                   {([0, 90, 180, 270] as const).map((angle) => {
                     const isActive = (contentRotation.overrides[editTargetPage] ?? contentRotation.global) === angle;
-                    // Small page icon rotated to preview each orientation
                     const labels: Record<number, string> = {
                       0: '0°',
                       90: '90°',
@@ -1908,6 +1942,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     return (
                       <button
                         key={angle}
+                        type="button"
                         onClick={() => updateSetting(setContentRotation, angle, editTargetPage)}
                         title={`Rotate ${angle}°`}
                         className={`flex flex-col items-center justify-center gap-0.5 py-2 rounded-lg border text-[10px] font-semibold transition-all ${
@@ -1916,13 +1951,11 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                             : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
                         }`}
                       >
-                        {/* Mini page icon rotated to show orientation */}
                         <div
                           className="relative w-4 h-5 flex-shrink-0"
                           style={{ transform: `rotate(${angle}deg)`, transition: 'transform 0.2s' }}
                         >
                           <div className={`absolute inset-0 rounded-sm border-2 ${isActive ? 'border-white/70' : 'border-gray-400 dark:border-gray-500'}`} />
-                          {/* A small "line" to show top of page */}
                           <div className={`absolute top-[3px] left-[2px] right-[2px] h-[1.5px] rounded-full ${isActive ? 'bg-white/70' : 'bg-gray-400 dark:border-gray-500'}`} />
                         </div>
                         <span>{labels[angle]}</span>
@@ -1931,9 +1964,9 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                   })}
                 </div>
 
-                {/* Fine-control incremental arrows */}
-                <div className="flex gap-1 mt-1">
+                <div className="flex gap-1">
                   <button
+                    type="button"
                     onClick={() => updateSetting(setContentRotation, (prev: number) => (prev - 90 + 360) % 360, editTargetPage)}
                     className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors text-gray-600 dark:text-gray-400"
                     title="Rotate 90° counterclockwise"
@@ -1942,6 +1975,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     −90°
                   </button>
                   <button
+                    type="button"
                     onClick={() => updateSetting(setContentRotation, (prev: number) => (prev + 90) % 360, editTargetPage)}
                     className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors text-gray-600 dark:text-gray-400"
                     title="Rotate 90° clockwise"
@@ -1953,73 +1987,120 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
               </div>
             </div>
 
-            {/* Copies */}
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Copies:
-              </label>
-              <input
-                type="number"
-                min="1"
-                max="100"
-                value={copies}
-                onChange={(e) => setCopies(parseInt(e.target.value) || 1)}
-                className="w-full px-3 py-2 text-sm bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
+            {/* Section 4: Image Cleanup */}
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-3.5 space-y-2.5 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                Image Cleanup
+              </p>
 
-            {/* Color Mode */}
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Color:
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  onClick={() => setColorMode('BW')}
-                  className={`px-3 py-2 text-sm rounded-lg border transition-colors ${colorMode === 'BW'
-                    ? 'bg-gray-600 text-white border-gray-600'
-                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
-                >
-                  B&W
-                </button>
-                <button
-                  onClick={() => setColorMode('Color')}
-                  className={`px-3 py-2 text-sm rounded-lg border transition-colors ${colorMode === 'Color'
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
-                >
-                  Color
-                </button>
+              <div className="flex justify-between items-center">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-300">
+                  <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  Clean Dark Scan
+                </span>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none" title="Automatically detect dark camera shadows and clean them">
+                    <span className="text-[11px] font-medium text-gray-600 dark:text-gray-300">Auto</span>
+                    <input
+                      type="checkbox"
+                      checked={autoScanClean}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        setAutoScanClean(enabled);
+                        localStorage.setItem('printget-auto-scan-clean', enabled ? 'true' : 'false');
+                        if (!enabled) {
+                          autoCleanSeqRef.current++;
+                          manualScanCleanTouchedRef.current = false;
+                          setScanClean({ global: 0, overrides: {} });
+                          setAutoScanStatus('idle');
+                        } else if (totalPages > 0) {
+                          manualScanCleanTouchedRef.current = false;
+                          const mySeq = ++autoCleanSeqRef.current;
+                          setAutoScanStatus('detecting');
+                          detectPdfDarkScanStrength(fileUrl, totalPages)
+                            .then((strength) => {
+                              if (mySeq !== autoCleanSeqRef.current) return;
+                              setScanClean({ global: strength, overrides: {} });
+                              setAutoScanStatus(strength > 0 ? 'applied' : 'clean');
+                            })
+                            .catch(() => {
+                              if (mySeq === autoCleanSeqRef.current) setAutoScanStatus('idle');
+                            });
+                        }
+                      }}
+                      className="sr-only peer"
+                    />
+                    <span className="relative w-8 h-4 bg-gray-300 dark:bg-gray-600 rounded-full peer peer-checked:bg-blue-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:after:translate-x-4" />
+                  </label>
+                  <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 min-w-[32px] text-right tabular-nums">
+                    {(scanClean.overrides[editTargetPage] ?? scanClean.global) === 0
+                      ? 'Off'
+                      : `${scanClean.overrides[editTargetPage] ?? scanClean.global}%`}
+                  </span>
+                </div>
               </div>
-            </div>
 
-            {/* Print Type */}
-            <div className="space-y-2">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Sides:
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  onClick={() => setPrintType('Single')}
-                  className={`px-3 py-2 text-sm rounded-lg border transition-colors ${printType === 'Single'
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
-                >
-                  Single
-                </button>
-                <button
-                  onClick={() => setPrintType('Double')}
-                  className={`px-3 py-2 text-sm rounded-lg border transition-colors ${printType === 'Double'
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
-                    }`}
-                >
-                  Double
-                </button>
+              <div className="grid grid-cols-4 gap-1">
+                {([
+                  { label: 'Off', val: 0 },
+                  { label: 'Light', val: 45 },
+                  { label: 'Med', val: 68 },
+                  { label: 'Strong', val: 88 }
+                ] as const).map((preset) => {
+                  const currVal = scanClean.overrides[editTargetPage] ?? scanClean.global;
+                  const active = preset.val === 0 ? currVal === 0 : Math.abs(currVal - preset.val) <= 3;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        manualScanCleanTouchedRef.current = true;
+                        setAutoScanStatus('manual');
+                        updateSetting(setScanClean, preset.val, editTargetPage);
+                      }}
+                      className={`py-1.5 px-1 text-[11px] font-medium rounded-md border transition-colors ${
+                        active
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
               </div>
+
+              {(() => {
+                const scanVal = scanClean.overrides[editTargetPage] ?? scanClean.global;
+                const scanPct = Math.max(0, Math.min(100, scanVal));
+                return (
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="5"
+                    value={scanVal}
+                    onChange={(e) => {
+                      manualScanCleanTouchedRef.current = true;
+                      setAutoScanStatus('manual');
+                      updateSetting(setScanClean, parseInt(e.target.value, 10) || 0, editTargetPage);
+                    }}
+                    style={{ '--slider-pct': `${scanPct}%` } as React.CSSProperties}
+                    className="pg-slider"
+                    title="Whitens dark/blackish camera shadows while keeping text crisp"
+                  />
+                );
+              })()}
+
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                {autoScanClean && autoScanStatus === 'detecting'
+                  ? 'Checking pages for dark camera shadows...'
+                  : autoScanClean && autoScanStatus === 'applied'
+                    ? 'Auto-detected dark scan shadow and cleaned.'
+                    : autoScanClean && autoScanStatus === 'clean'
+                      ? 'Auto check: document background is already bright white.'
+                      : 'Clears dark gray shadows from photo-taken PDFs.'}
+              </p>
             </div>
 
             {/* Print Button */}
@@ -2027,7 +2108,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
               <button
                 onClick={handlePrint}
                 disabled={!printerName || isPrinting || isRendering}
-                className="w-full px-4 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center justify-center font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-lg hover:shadow-xl mt-6"
+                className="w-full px-4 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 flex items-center justify-center font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-lg hover:shadow-xl"
               >
                 {isPrinting ? (
                   <>
@@ -2044,7 +2125,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             )}
 
             {!printerName && (
-              <div className="mt-3 p-3 bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-200 dark:border-yellow-800 rounded-lg">
+              <div className="p-3 bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-200 dark:border-yellow-800 rounded-xl">
                 <div className="flex items-center text-yellow-800 dark:text-yellow-300">
                   <AlertTriangle className="h-4 w-4 mr-2" />
                   <span className="text-sm font-medium">Select a printer</span>
@@ -2052,9 +2133,11 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
               </div>
             )}
 
-            {/* PDF Info */}
-            <div className="mt-6 p-3 bg-gray-50 dark:bg-gray-700 rounded-lg">
-              <h5 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Document Info</h5>
+            {/* Document Info */}
+            <div className="p-3.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl">
+              <h5 className="text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-2">
+                Document Info
+              </h5>
               <div className="text-xs text-gray-600 dark:text-gray-400 space-y-1">
                 <div>Total Pages: {totalPages}</div>
                 {nupPages > 1 && (

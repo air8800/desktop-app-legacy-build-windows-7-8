@@ -423,7 +423,7 @@ function App() {
             >
               <Route index element={<Dashboard />} />
               <Route path="printers" element={<Printers />} />
-              <Route path="settings" element={<Settings currentUser={currentUser} />} />
+              <Route path="settings" element={<Settings currentUser={currentUser} jobs={jobs} />} />
               <Route path="connect" element={<ConnectPage currentUser={currentUser} />} />
               <Route path="about" element={<AboutPage />} />
               <Route path="contact" element={<ContactPage />} />

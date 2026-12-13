@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Settings as SettingsIcon, User, Building, CreditCard, QrCode, Shield, Database, CheckCircle, AlertTriangle, RefreshCw, Save, Eye, EyeOff, Copy, ExternalLink, Clock, MapPin, Link2, FileText, Info, ArrowRight, Scale, ShieldCheck, HelpCircle, Lock } from 'lucide-react';
+import { Settings as SettingsIcon, User, Building, CreditCard, QrCode, Shield, Database, CheckCircle, AlertTriangle, RefreshCw, Save, Eye, EyeOff, Copy, ExternalLink, Clock, MapPin, Link2, FileText, Info, ArrowRight, Scale, ShieldCheck, HelpCircle, Lock, Download, SlidersHorizontal } from 'lucide-react';
 import QRUploader from '../components/QRUploader';
+import DownloadManager from '../components/DownloadManager';
+import { loadUniversalMargin, saveUniversalMargin, type MarginSetting } from '../utils/printPreferences';
 // REMOVED: Web App settings tab and client cloud-disconnect / endpoint override code removed because shop owners do not need it and it risks letting them remove themselves from the cloud.
 import { testConnection, syncShopInfoToDatabase, syncPaymentInfo, syncBusinessDetails, syncShopTiming, fetchShopSettingsFromDatabase } from '../utils/supabase';
 import { DEFAULT_SHOP_TIMING, type ShopTiming } from '../utils/defaultShopHours';
@@ -15,6 +17,7 @@ import {
 
 interface SettingsProps {
   currentUser?: any;
+  jobs?: any[];
 }
 
 interface ShopInfo {
@@ -47,8 +50,10 @@ interface BusinessDetails {
   establishedYear: string;
 }
 
-const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
-  const [activeTab, setActiveTab] = useState<'profile' | 'shop' | 'timing' | 'payment' | 'business' | 'qr' | 'legal'>('profile');
+const Settings: React.FC<SettingsProps> = ({ currentUser, jobs = [] }) => {
+  const [activeTab, setActiveTab] = useState<'profile' | 'shop' | 'timing' | 'payment' | 'business' | 'qr' | 'preferences' | 'legal'>('profile');
+  const [universalMargin, setUniversalMargin] = useState<MarginSetting>(() => loadUniversalMargin());
+  const [showDownloadManager, setShowDownloadManager] = useState(false);
   const [shopInfo, setShopInfo] = useState<ShopInfo>({
     name: '',
     address: '',
@@ -433,6 +438,13 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
       description: 'Shop QR poster and store sharing links (Locked for future update)'
     },
     // REMOVED: 'webapp' tab removed because customers do not need Web App sync controls and must not be able to disconnect/remove themselves from the cloud.
+    {
+      id: 'preferences',
+      label: 'Downloads & Margin',
+      group: 'System & Legal',
+      icon: SlidersHorizontal,
+      description: 'Universal print margin default and downloaded files manager'
+    },
     {
       id: 'legal',
       label: 'Legal',
@@ -1351,6 +1363,98 @@ const Settings: React.FC<SettingsProps> = ({ currentUser }) => {
         )}
 
         {/* REMOVED: Web App tab removed so customers cannot alter cloud settings or remove themselves from the cloud */}
+
+        {activeTab === 'preferences' && (
+          <div className="space-y-5">
+            {/* Universal Print Margin Card */}
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h3 className="text-base font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                    <SlidersHorizontal className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                    Universal Print Margin
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                    Applied by default to all incoming print jobs. You can still override the margin for an individual PDF inside Preview.
+                  </p>
+                </div>
+
+                <div className="inline-flex items-center bg-gray-100 dark:bg-gray-900 rounded-full p-1 border border-gray-200 dark:border-gray-700 shrink-0">
+                  {([
+                    { id: 'off', label: 'Off' },
+                    { id: 'low', label: 'Low' },
+                    { id: 'normal', label: 'Normal' },
+                  ] as const).map((opt) => {
+                    const active = universalMargin === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setUniversalMargin(opt.id);
+                          saveUniversalMargin(opt.id);
+                        }}
+                        className={`px-4 py-1.5 text-xs font-semibold rounded-full transition-all cursor-pointer ${
+                          active
+                            ? 'bg-gradient-to-r from-blue-500 to-indigo-600 text-white shadow-sm'
+                            : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5 pt-4 border-t border-gray-100 dark:border-gray-700">
+                <div className={`rounded-lg border p-3 ${universalMargin === 'off' ? 'border-blue-300 bg-blue-50/60 dark:border-blue-700 dark:bg-blue-950/30' : 'border-gray-200 dark:border-gray-700 bg-slate-50/60 dark:bg-gray-900/40'}`}>
+                  <p className="text-xs font-semibold text-gray-900 dark:text-white">Off (100%)</p>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">Edge-to-edge fill with no border padding.</p>
+                </div>
+                <div className={`rounded-lg border p-3 ${universalMargin === 'low' ? 'border-blue-300 bg-blue-50/60 dark:border-blue-700 dark:bg-blue-950/30' : 'border-gray-200 dark:border-gray-700 bg-slate-50/60 dark:bg-gray-900/40'}`}>
+                  <p className="text-xs font-semibold text-gray-900 dark:text-white">Low (97%)</p>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">Minimal white border for full-page prints.</p>
+                </div>
+                <div className={`rounded-lg border p-3 ${universalMargin === 'normal' ? 'border-blue-300 bg-blue-50/60 dark:border-blue-700 dark:bg-blue-950/30' : 'border-gray-200 dark:border-gray-700 bg-slate-50/60 dark:bg-gray-900/40'}`}>
+                  <p className="text-xs font-semibold text-gray-900 dark:text-white">Normal (92%)</p>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">Safe border for standard office printers.</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Downloads Manager Card */}
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <Download className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-semibold text-gray-900 dark:text-white">Downloaded Files</h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                      View download progress, pause/resume active transfers, or clear cached print files from this PC.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDownloadManager(true)}
+                  className="btn-primary text-sm px-4 py-2 shrink-0"
+                >
+                  <Download className="h-4 w-4 mr-2" />
+                  Open Downloads
+                </button>
+              </div>
+            </div>
+
+            <DownloadManager
+              isOpen={showDownloadManager}
+              onClose={() => setShowDownloadManager(false)}
+              jobs={jobs}
+            />
+          </div>
+        )}
 
         {activeTab === 'legal' && (
           <div className="space-y-6">
