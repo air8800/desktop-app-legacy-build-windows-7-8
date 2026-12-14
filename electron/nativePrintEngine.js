@@ -151,13 +151,11 @@ const printWithPDFtoPrinter = async (filePath, printerName, options = {}, isDev 
 
   const printFilePath = filePath;
 
-  // Set printer paper size on Windows 8+ physical printers (skip PowerShell overhead on virtual printers)
-  if (!virtualPrinter) {
-    try {
-      await setPrinterPaperSize(printerName, paperSize);
-    } catch (psError) {
-      console.warn('⚠️ Could not set printer paper size:', psError.message);
-    }
+  // Set printer paper size on Windows 8+ (physical & virtual drivers, graceful no-op on Windows 7)
+  try {
+    await setPrinterPaperSize(printerName, paperSize);
+  } catch (psError) {
+    console.warn('⚠️ Could not set printer paper size:', psError.message);
   }
 
   // PDFtoPrinter.exe syntax: PDFtoPrinter.exe "filename" ["printername"]
@@ -221,7 +219,7 @@ const setPrinterPaperSize = async (printerName, paperSize) => {
 
   try {
     const escapedPrinter = printerName.replace(/'/g, "''");
-    const psCommand = `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "if (Get-Command Set-PrintConfiguration -ErrorAction SilentlyContinue) { Set-PrintConfiguration -PrinterName '${escapedPrinter}' -PaperSize ${winPaperSize} -ErrorAction Stop }"`;
+    const psCommand = `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "if (Get-Command Set-PrintConfiguration -ErrorAction SilentlyContinue) { $cfg = Get-PrintConfiguration -PrinterName '${escapedPrinter}' -ErrorAction SilentlyContinue; if (-not $cfg -or ([int]$cfg.PaperSize -ne ${winPaperSize} -and [string]$cfg.PaperSize -ne '${dimInfo.windowsName}')) { Set-PrintConfiguration -PrinterName '${escapedPrinter}' -PaperSize ${winPaperSize} -ErrorAction Stop } }"`;
     await execPromise(psCommand, { timeout: 10000 });
     console.log(`✅ Printer paper size set: ${dimInfo.key} (${winPaperSize}) on ${printerName}`);
   } catch (error) {
@@ -822,12 +820,10 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
     // - SumatraPDF.exe (Hybrid Parallel): handles Double-Sided (duplex), Extended/Custom paper sizes,
     //   and oversized multi-copy jobs cleanly with zero PDF copy duplication.
     const virtualPrinter = isVirtualPrinterName(printerName);
-    const isLargeNupJob = nupPages > 1 && rawFileSize > 15 * 1024 * 1024;
     const exceedsPreDupCap = copyCount > 1 && (rawFileSize > 30 * 1024 * 1024 || sourcePageCount * copyCount > 150);
     const needsSumatraFeatures =
       preferEngine === 'sumatra' ||
       isDoubleSided ||
-      isLargeNupJob ||
       !dimInfo.isPdfToPrinterStandardSize ||
       (isDoubleSided && copyCount > 1) ||
       exceedsPreDupCap;
