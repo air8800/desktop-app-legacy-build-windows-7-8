@@ -598,12 +598,14 @@ const processPdf = async (inputPath, options = {}) => {
       if (resizedResult !== pdfBytes) modified = true;
       pdfBytes = resizedResult;
     }
+    await new Promise((resolve) => setImmediate(resolve));
 
     if (copies > 1 && !skipDuplication) {
       const dupResult = await duplicatePdfPages(pdfBytes, copies);
       if (dupResult.duplicated) modified = true;
       pdfBytes = dupResult.pdfBytes;
       preDuplicated = dupResult.duplicated;
+      await new Promise((resolve) => setImmediate(resolve));
     }
 
     const shouldStampOrderMark = Boolean(

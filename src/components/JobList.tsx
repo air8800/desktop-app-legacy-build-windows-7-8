@@ -2030,6 +2030,9 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       }
     })();
 
+    // Yield 1 paint frame so the card moves to Printing Now visually before heavy IPC/PDF work starts
+    await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+
     const isCancelled = () => cancelledJobIdsRef.current.has(originalJob.id);
 
     try {
