@@ -106,7 +106,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
   const [printOutput, setPrintOutput] = useState<string>('');
   const [showPdfPreview, setShowPdfPreview] = useState<string | null>(null);
   const [previewJobId, setPreviewJobId] = useState<string | null>(null);
-  const [muPDFInstalled, setMuPDFInstalled] = useState<boolean>(false);
+  const [printEngineLabel, setPrintEngineLabel] = useState<string>('PDFtoPrinter (Vector) + SumatraPDF');
 
   const [selectedJob, setSelectedJob] = useState<PrintJob | null>(null);
   const [recordingPaymentJobId, setRecordingPaymentJobId] = useState<string | null>(null);
@@ -145,9 +145,50 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
   const [printingStartTimes, setPrintingStartTimes] = useState<Map<string, number>>(new Map());
   const [printDurations, setPrintDurations] = useState<Map<string, number>>(new Map());
   const [activePrinterByJobId, setActivePrinterByJobId] = useState<Map<string, string>>(new Map());
+  const [spoolerQueues, setSpoolerQueues] = useState<Record<string, { activeJobs: number; hasError: boolean; errorText: string | null }>>({});
+  const [spoolPollUntilMs, setSpoolPollUntilMs] = useState<number>(0);
   const [systemPrinters, setSystemPrinters] = useState<SystemPrinter[]>([]);
   const [routingConfigRevision, setRoutingConfigRevision] = useState(0);
   const [showFullQueue, setShowFullQueue] = useState(false);
+
+  const refreshPrinterQueues = React.useCallback(async () => {
+    try {
+      if (window.electron?.getPrinterQueues) {
+        const res = await window.electron.getPrinterQueues();
+        if (res?.success && res.queues) {
+          setSpoolerQueues(res.queues);
+        }
+      }
+    } catch {
+      // ignore transient WMI queue query issues
+    }
+  }, []);
+
+  const hasSpoolerActivity = useMemo(() => {
+    return (
+      activePrinterByJobId.size > 0 ||
+      printingJobs.size > 0 ||
+      Object.values(spoolerQueues).some((q) => q.activeJobs > 0) ||
+      spoolPollUntilMs > Date.now()
+    );
+  }, [activePrinterByJobId, printingJobs, spoolerQueues, spoolPollUntilMs]);
+
+  useEffect(() => {
+    if (!hasSpoolerActivity) return;
+    refreshPrinterQueues();
+    const timer = setInterval(refreshPrinterQueues, 2500);
+    return () => clearInterval(timer);
+  }, [hasSpoolerActivity, refreshPrinterQueues]);
+
+  const { spoolerBusyPrinters, erroredPrinterNames } = useMemo(() => {
+    const busy = new Set<string>();
+    const errored = new Set<string>();
+    for (const [name, q] of Object.entries(spoolerQueues)) {
+      if (q.activeJobs > 0) busy.add(name);
+      if (q.hasError) errored.add(name);
+    }
+    return { spoolerBusyPrinters: busy, erroredPrinterNames: errored };
+  }, [spoolerQueues]);
 
   useEffect(() => {
     let mounted = true;
@@ -631,29 +672,30 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     });
   }, [jobs, printingStartTimes, printingJobs]);
 
-  // Check if MuPDF is installed
+  // Check active Native Print Engine capabilities once on mount
   useEffect(() => {
     const checkPdfTools = async () => {
-      if (window.electron) {
+      if (window.electron?.checkNativePrintEngine) {
         try {
-          // Check MuPDF
-          const muPdfResult = await window.electron.checkMuPDFInstalled();
-          if (muPdfResult.success) {
-            setMuPDFInstalled(muPdfResult.installed);
-            if (muPdfResult.installed) {
-              console.log('MuPDF is installed:', muPdfResult.version);
+          const res = await window.electron.checkNativePrintEngine();
+          if (res?.success) {
+            if (res.pdfToPrinterAvailable && res.sumatraAvailable) {
+              setPrintEngineLabel('PDFtoPrinter (Vector) + SumatraPDF');
+            } else if (res.pdfToPrinterAvailable) {
+              setPrintEngineLabel('PDFtoPrinter (Vector)');
+            } else if (res.sumatraAvailable) {
+              setPrintEngineLabel('SumatraPDF');
             }
           }
-
-
         } catch (error) {
-          console.error('Failed to check PDF tools installation:', error);
+          console.error('Failed to check print engine status:', error);
         }
       }
+      refreshPrinterQueues();
     };
 
     checkPdfTools();
-  }, []);
+  }, [refreshPrinterQueues]);
 
   const filteredJobs = jobs
     .filter(job => !deletedJobIds.has(job.id))
@@ -940,17 +982,23 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           printType,
           1,
           'portrait',
-          buildOrderMarkPayload(job)
+          buildOrderMarkPayload(job),
+          {
+            margin: marginSetting,
+            selectedPages: !job.processed_file_path && job.selected_pages?.length ? job.selected_pages : null
+          }
         );
 
         if (!result.success) {
           throw new Error(result.error || 'PDF printing failed');
         }
 
+        setSpoolPollUntilMs(Date.now() + 45000);
+        refreshPrinterQueues();
         console.log('✅ PDF printing completed:', result);
 
-        const pdfToolName = muPDFInstalled ? 'MuPDF' : 'PDFtoPrinter';
-        setPrintOutput(prev => prev + `PDF print job sent successfully to ${printerName}!\n\nThe file is being printed silently with ${pdfToolName}.\n`);
+        const usedEngine = result.engine || printEngineLabel;
+        setPrintOutput(prev => prev + `PDF print job sent successfully to ${printerName}!\n\nEngine: ${usedEngine}\n`);
       } else {
         // Use direct Windows printing for non-PDFs
         const result = await window.electron.directPrintWindows(
@@ -1127,7 +1175,12 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       }
 
       if (isPdf) {
-        // For PDFs, use the downloadAndPrintFile function which will use silent PDF printing
+        const effNupPages = selectedNupPages || job.pages_per_sheet || 1;
+        const effNupOrientation = effNupPages > 1
+          ? (job.nup_orientation || 'landscape')
+          : (selectedNupOrientation || job.nup_orientation || 'portrait');
+
+        // For PDFs, use the downloadAndPrintFile function with silent hybrid vector/duplex printing
         const result = await window.electron.downloadAndPrintFile(
           fileToUse,
           job.filename,
@@ -1136,19 +1189,25 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           selectedPaperSize || job.paper_size,
           selectedColorMode || job.color_mode,
           selectedPrintType || job.print_type,
-          selectedNupPages || job.pages_per_sheet || 1,
-          selectedNupOrientation || job.nup_orientation || 'portrait',
-          buildOrderMarkPayload(job)
+          effNupPages,
+          effNupOrientation,
+          buildOrderMarkPayload(job),
+          {
+            margin: marginSetting,
+            selectedPages: !job.processed_file_path && job.selected_pages?.length ? job.selected_pages : null
+          }
         );
 
         if (!result.success) {
           throw new Error(result.error || 'PDF printing failed');
         }
 
+        setSpoolPollUntilMs(Date.now() + 45000);
+        refreshPrinterQueues();
         console.log('✅ PDF printing completed:', result);
 
-        const pdfToolName = muPDFInstalled ? 'MuPDF' : 'PDFtoPrinter';
-        setPrintOutput(prev => prev + `PDF print job sent successfully to ${printerName}!\n\nThe file is being printed silently with ${pdfToolName}.\n`);
+        const usedEngine = result.engine || printEngineLabel;
+        setPrintOutput(prev => prev + `PDF print job sent successfully to ${printerName}!\n\nEngine: ${usedEngine}\n`);
 
         // Show success notification
         const event = new CustomEvent('show-notification', {
@@ -1559,10 +1618,13 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         return newMap;
       });
 
-      // Track print start for queue UI
+      // Track print start & active printer for queue UI
       const startTime = Date.now();
       setPrintingStartTimes(prev => new Map(prev).set(job.id, startTime));
       setPrintingJobs(prev => new Set(prev).add(job.id));
+      if (printOptions.printerName) {
+        setActivePrinterByJobId(prev => new Map(prev).set(job.id, printOptions.printerName));
+      }
 
       // Notify parent for stats tracking
       if (onPrintStarted) {
@@ -1673,9 +1735,15 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           printOptions.printType,
           printOptions.nupPages,
           printOptions.nupOrientation,
-          buildOrderMarkPayload(job)
+          buildOrderMarkPayload(job),
+          {
+            margin: (printOptions as any).margin || marginSetting,
+            selectedPages: !job.processed_file_path && !hasExclusions && job.selected_pages?.length ? job.selected_pages : null
+          }
         );
 
+        setSpoolPollUntilMs(Date.now() + 45000);
+        refreshPrinterQueues();
         console.log('🖨️ Print result from Electron:', result);
 
         if (result.success) {
@@ -1735,6 +1803,12 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           newSet.delete(job.id);
           return newSet;
         });
+        setActivePrinterByJobId(prev => {
+          if (!prev.has(job.id)) return prev;
+          const next = new Map(prev);
+          next.delete(job.id);
+          return next;
+        });
       }
     };
   };
@@ -1760,7 +1834,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     try {
       const configs = loadPrinterConfigs();
       const profiles = loadPrinterColorProfiles();
-      const busySet = new Set(activePrinterByJobId.values());
+      const busySet = new Set([
+        ...Array.from(activePrinterByJobId.values()),
+        ...Array.from(spoolerBusyPrinters)
+      ]);
 
       if (!printerName) {
         printerName = resolveBestPrinterForJob(
@@ -1769,7 +1846,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           profiles,
           systemPrinters,
           busySet,
-          assignmentsByJobId.get(originalJob.id)
+          assignmentsByJobId.get(originalJob.id),
+          erroredPrinterNames
         );
       }
 
@@ -1804,7 +1882,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       ? (recipePrint.duplex ? 'Double' : 'Single')
       : originalJob.print_type;
     const nupPages = recipePrint?.pagesPerSheet || originalJob.pages_per_sheet || 1;
-    const nupOrientation = originalJob.nup_orientation || 'portrait';
+    const nupOrientation =
+      (recipePrint as any)?.nupOrientation ||
+      (nupPages > 1 ? 'landscape' : (originalJob.nup_orientation || 'portrait'));
+    const effectiveMargin = (recipePrint as any)?.margin || marginSetting;
 
     // Phase 0c - Snapshot what's already been done by background queues.
     const hasProcessed = !!originalJob.processed_file_path;
@@ -1822,7 +1903,16 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       }
     }
 
-    const needsRecipe = !!(originalJob.has_edits && originalJob.recipe && !hasProcessed);
+    const hasSelectedSubset = Array.isArray(originalJob.selected_pages) && originalJob.selected_pages.length > 0;
+    const hasRecipeEdits = Boolean(
+      recipe && (
+        originalJob.has_edits ||
+        recipe.pages?.some((p: any) => p.hasEdits) ||
+        (recipe as any).excludedPages?.length ||
+        (recipe as any).selectedPages?.length
+      )
+    );
+    const needsRecipe = !hasProcessed && (hasRecipeEdits || hasSelectedSubset);
     const needsDownload = !hasProcessed && !filePathToUse;
 
     // Common setup: clear cancelled, mark printing-started, update Supabase, etc.
@@ -1920,7 +2010,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       if (needsRecipe && filePathToUse && window.electron.processPdfWithRecipe) {
         setPhase(originalJob.id, 'applying_edits');
         try {
-          const result = await window.electron.processPdfWithRecipe(filePathToUse, originalJob.recipe);
+          const effectiveRecipe = recipe
+            ? { ...recipe, selectedPages: (recipe as any).selectedPages || originalJob.selected_pages }
+            : { selectedPages: originalJob.selected_pages };
+          const result = await window.electron.processPdfWithRecipe(filePathToUse, effectiveRecipe);
           if (result.success && result.processedPath) {
             phase2ProcessedPath = result.processedPath;
             originalJob.processed_file_path = result.processedPath;
@@ -1962,10 +2055,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         printType,
         nupPages,
         nupOrientation,
-        buildOrderMarkPayload(originalJob)
+        buildOrderMarkPayload(originalJob),
+        {
+          margin: effectiveMargin,
+          selectedPages: !phase2ProcessedPath && !hasProcessed && hasSelectedSubset ? originalJob.selected_pages : null
+        }
       );
 
       if (!result.success) throw new Error(result.error || 'Print failed');
+
+      setSpoolPollUntilMs(Date.now() + 45000);
+      refreshPrinterQueues();
 
       if (isPdf) {
         // Match the existing PDF flow's "last page out" wait (line 908).
@@ -2265,7 +2365,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       profiles,
       systemPrinters,
       activePrinterByJobId,
-      printingStartTimes
+      printingStartTimes,
+      Date.now(),
+      spoolerBusyPrinters,
+      erroredPrinterNames
     );
 
     const ids = new Set<string>();
@@ -2279,7 +2382,11 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       queueJobIds: ids,
       assignmentsByJobId: result.assignmentsByJobId,
     };
-  }, [jobs, printingStartTimes, cancelledJobIds, deletedJobIds, printingJobs, cancellingJobs, filters.searchQuery, activePrinterByJobId, systemPrinters, routingConfigRevision]);
+  }, [jobs, printingStartTimes, cancelledJobIds, deletedJobIds, printingJobs, cancellingJobs, filters.searchQuery, activePrinterByJobId, spoolerBusyPrinters, erroredPrinterNames, systemPrinters, routingConfigRevision]);
+
+  const activeSpoolerEntries = useMemo(() => {
+    return Object.entries(spoolerQueues).filter(([, q]) => q.activeJobs > 0 || q.hasError);
+  }, [spoolerQueues]);
 
   return (
     <div className="card p-5 sm:p-6">
@@ -2294,6 +2401,24 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             <p className="text-sm text-gray-600 dark:text-gray-400">{jobs.length} jobs</p>
           </div>
         </div>
+        {activeSpoolerEntries.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {activeSpoolerEntries.map(([prn, q]) => (
+              <span
+                key={prn}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
+                  q.hasError
+                    ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-900/30 dark:text-red-300 dark:border-red-800/60'
+                    : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800/60'
+                }`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${q.hasError ? 'bg-red-500' : 'bg-amber-500 animate-pulse'}`} />
+                <span className="max-w-[140px] truncate">{prn}</span>
+                <span>{q.hasError ? `· ${q.errorText || 'Error'}` : `· ${q.activeJobs} printing in queue`}</span>
+              </span>
+            ))}
+          </div>
+        )}
         {/* Downloads & universal Margin controls moved to Settings → Downloads & Margin */}
       </div>
 
@@ -2313,15 +2438,18 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             })()}
             jobData={(() => {
               const job = jobs.find(j => j.id === previewJobId);
-              return job ? {
+              if (!job) return undefined;
+              const nup = job.pages_per_sheet || 1;
+              return {
                 paper_size: job.paper_size,
                 copies: job.copies,
                 color_mode: job.color_mode as 'BW' | 'Color',
                 print_type: job.print_type as 'Single' | 'Double',
-                pages_per_sheet: job.pages_per_sheet || 1,
-                nup_orientation: job.nup_orientation || 'portrait',
-                margin: marginSetting
-              } : undefined;
+                pages_per_sheet: nup,
+                nup_orientation: nup > 1 ? (job.nup_orientation || 'landscape') : (job.nup_orientation || 'portrait'),
+                margin: marginSetting,
+                selected_pages: job.processed_file_path ? undefined : job.selected_pages
+              };
             })()}
             onPrint={(() => {
               const job = jobs.find(j => j.id === previewJobId);
@@ -2342,7 +2470,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
           <div className="flex justify-between">
             <p className="text-sm text-gray-600 dark:text-gray-400">
-              PDF files are printed silently using {muPDFInstalled ? 'MuPDF' : 'PDFtoPrinter'} without opening any windows.
+              PDF files print silently via {printEngineLabel} without opening any popup windows.
             </p>
             <button
               onClick={() => setShowPrintOutput(false)}

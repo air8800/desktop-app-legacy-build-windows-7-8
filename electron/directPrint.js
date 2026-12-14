@@ -7,6 +7,8 @@ const os = require('os');
 const { exec } = require('child_process');
 const util = require('util');
 const execPromise = util.promisify(exec);
+const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
+const { getPaperDimensionsInPoints } = require('./paperSizeConfig');
 
 // Create a batch file that will directly print the file
 const createPrintBatchFile = (filePath, printerName, paperSize, copies = 1, colorMode = 'BW', printType = 'Single', nupPages = 1) => {
@@ -347,35 +349,70 @@ Created: ${new Date().toLocaleString()}
   }
 };
 
-// Create test PDF file for paper size testing
-const createTestPdfFile = async (paperSize) => {
+// Create a REAL vector PDF test page for paper size & margin verification
+const createTestPdfFile = async (paperSize = 'A4', printerName = '') => {
   try {
     const tempDir = path.join(os.tmpdir(), 'xerox-print-jobs');
     if (!fs.existsSync(tempDir)) {
       fs.mkdirSync(tempDir, { recursive: true });
     }
-    
-    // Create a simple text file with paper size info (since we can't create PDFs directly)
-    const testFilePath = path.join(tempDir, `test-pdf-${paperSize}-${Date.now()}.txt`);
-    const testContent = `
-=======================================================
-                TEST PDF FOR ${paperSize}
-=======================================================
 
-This is a test file to simulate a PDF for ${paperSize} paper size.
-When printed, this should use ${paperSize} paper size settings.
+    const dim = getPaperDimensionsInPoints(paperSize);
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage([dim.width, dim.height]);
+    const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
 
-Created: ${new Date().toLocaleString()}
+    const inset = 18; // 0.25 in calibration border
+    page.drawRectangle({
+      x: inset,
+      y: inset,
+      width: Math.max(10, dim.width - inset * 2),
+      height: Math.max(10, dim.height - inset * 2),
+      borderColor: rgb(0.15, 0.35, 0.75),
+      borderWidth: 1.5,
+    });
 
-=======================================================
-`;
-    
-    fs.writeFileSync(testFilePath, testContent);
-    console.log('📝 Created test PDF file for', paperSize, ':', testFilePath);
-    
+    let y = dim.height - 56;
+    page.drawText('PrintGet Test Print Calibration Sheet', {
+      x: 36,
+      y,
+      size: 18,
+      font: fontBold,
+      color: rgb(0.08, 0.08, 0.08),
+    });
+    y -= 26;
+
+    const lines = [
+      `Paper Size: ${dim.key} (${dim.widthMm} x ${dim.heightMm} mm / ${dim.width} x ${dim.height} pt)`,
+      printerName ? `Target Printer: ${printerName}` : 'Target Printer: Selected Shop Printer',
+      `Generated: ${new Date().toLocaleString()}`,
+      'Print Path: Native Vector PDF Print Engine',
+      'Check: Confirm the blue 0.25-inch border prints evenly inside paper edges.',
+    ];
+
+    for (const line of lines) {
+      page.drawText(line, {
+        x: 36,
+        y,
+        size: 11,
+        font,
+        color: rgb(0.22, 0.22, 0.22),
+      });
+      y -= 18;
+    }
+
+    const safeSize = String(dim.key).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const testFilePath = path.join(tempDir, `test-pdf-${safeSize}-${Date.now()}.pdf`);
+    const pdfBytes = await pdfDoc.save({ useObjectStreams: true });
+    fs.writeFileSync(testFilePath, pdfBytes);
+    console.log('📝 Created real test PDF file for', dim.key, ':', testFilePath);
+
     return {
       success: true,
-      filePath: testFilePath
+      filePath: testFilePath,
+      pdfPath: testFilePath,
+      paperSize: dim.key
     };
   } catch (error) {
     console.error('❌ Test PDF creation failed:', error);

@@ -149,16 +149,15 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
             
             // Merge any system paper sizes safely without overwriting existing saved customSizes
             const existingKeys = new Set(customSizes.map(s => typeof s === 'string' ? s : (s.key || s.name)));
-            const systemSizes = result.paperSizes.map(size => size.key);
-            const newCustomSizes = systemSizes.filter(size => 
-              !DEFAULT_PAPER_SIZES.includes(size as PaperSize) && 
-              !existingKeys.has(size)
-            ).map(size => ({
-              key: size,
-              name: size,
-              width: 210, // dummy defaults for auto-discovered sizes
-              height: 297,
-              unit: 'mm'
+            const newCustomSizes = result.paperSizes.filter((sizeObj: any) =>
+              !DEFAULT_PAPER_SIZES.includes(sizeObj.key as PaperSize) &&
+              !existingKeys.has(sizeObj.key)
+            ).map((sizeObj: any) => ({
+              key: sizeObj.key,
+              name: sizeObj.name || sizeObj.key,
+              width: Number(sizeObj.width) || 210,
+              height: Number(sizeObj.height) || 297,
+              unit: sizeObj.unit === 'in' ? 'in' : 'mm'
             }));
             
             if (newCustomSizes.length > 0) {

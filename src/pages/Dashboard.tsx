@@ -463,8 +463,17 @@ const Dashboard: React.FC = () => {
       });
     }
 
-    // 2. Pre-process recipe in Electron (for instant edits)
-    if (window.electron?.processPdfWithRecipe && job.has_edits && job.recipe && !job.processed_file_url) {
+    // 2. Pre-process recipe in Electron (for instant edits & page selections)
+    const hasSelectedSubset = Array.isArray(job.selected_pages) && job.selected_pages.length > 0;
+    const hasRecipeEdits = Boolean(
+      job.recipe && (
+        job.has_edits ||
+        job.recipe.pages?.some((p) => p.hasEdits) ||
+        (job.recipe as any).excludedPages?.length ||
+        (job.recipe as any).selectedPages?.length
+      )
+    );
+    if (window.electron?.processPdfWithRecipe && (hasRecipeEdits || hasSelectedSubset) && !job.processed_file_url) {
       try {
         // CRITICAL: Check if file is downloaded first - recipe processor ONLY accepts local files
         const localFilePath = downloadedFilePaths.get(job.id);
@@ -474,12 +483,16 @@ const Dashboard: React.FC = () => {
           return; // Don't process, don't download - just skip
         }
 
+        const effectiveRecipe = job.recipe
+          ? { ...job.recipe, selectedPages: (job.recipe as any).selectedPages || job.selected_pages }
+          : { selectedPages: job.selected_pages };
+
         console.log('🔄 [BACKGROUND] Starting recipe processing for:', job.filename);
-        console.log('🧾 [BACKGROUND] Job Recipe:', JSON.stringify(job.recipe, null, 2));
+        console.log('🧾 [BACKGROUND] Job Recipe:', JSON.stringify(effectiveRecipe, null, 2));
         console.log('📁 [BACKGROUND] Using cached local file:', localFilePath);
 
         const startTime = performance.now();
-        const result = await window.electron.processPdfWithRecipe(localFilePath, job.recipe);
+        const result = await window.electron.processPdfWithRecipe(localFilePath, effectiveRecipe);
         const duration = performance.now() - startTime;
 
         if (result.success && (result.processedUrl || result.processedPath)) {
@@ -764,15 +777,21 @@ const Dashboard: React.FC = () => {
     // 1. Check if queue is already running
     if (processingQueueRef.current) return;
 
-    // 2. Identify candidates: Has edits, Has recipe, Not processed, AND Downloaded
+    // 2. Identify candidates: Has edits (recipe or selected_pages), Not processed, AND Downloaded
     // Sort by created_at ascending (Oldest first)
     const candidates = jobs
-      .filter(job =>
-        job.has_edits &&
-        job.recipe &&
-        !job.processed_file_url &&
-        downloadedFilePaths.has(job.id)
-      )
+      .filter(job => {
+        const hasSubset = Array.isArray(job.selected_pages) && job.selected_pages.length > 0;
+        const hasEdits = Boolean(
+          job.recipe && (
+            job.has_edits ||
+            job.recipe.pages?.some((p) => p.hasEdits) ||
+            (job.recipe as any).excludedPages?.length ||
+            (job.recipe as any).selectedPages?.length
+          )
+        );
+        return (hasEdits || hasSubset) && !job.processed_file_url && downloadedFilePaths.has(job.id);
+      })
       .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
 
     if (candidates.length === 0) return;

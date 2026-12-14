@@ -10,6 +10,7 @@ import {
   calculatePaperOptimalScale,
   drawSettingsIndicators,
   PAPER_SIZES,
+  getPreviewPaperDimensions,
   PaperSizeKey,
   calculateTotalSheets,
   getSheetStartPage,
@@ -35,6 +36,7 @@ interface PdfPreviewProps {
     pages_per_sheet?: number;
     nup_orientation?: 'portrait' | 'landscape';
     margin?: 'off' | 'low' | 'normal';
+    selected_pages?: number[];
   };
   onPrint?: (printOptions: {
     printerName: string;
@@ -116,7 +118,11 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const [colorMode, setColorMode] = useState<'BW' | 'Color'>(jobData?.color_mode || 'BW');
   const [printType, setPrintType] = useState<'Single' | 'Double'>(jobData?.print_type || 'Single');
   const [nupPages, setNupPages] = useState<number>(jobData?.pages_per_sheet || 1); // 1, 2, 4, 6, 9
-  const [nupOrientation, setNupOrientation] = useState<'portrait' | 'landscape'>('landscape');
+  const [nupOrientation, setNupOrientation] = useState<'portrait' | 'landscape'>(
+    (jobData?.pages_per_sheet && jobData.pages_per_sheet > 1)
+      ? (jobData?.nup_orientation || 'landscape')
+      : (jobData?.nup_orientation || 'landscape')
+  );
   
   // Custom transformations (Global vs Page Overrides)
   const [contentScale, setContentScale] = useState<PageSetting<number>>({ global: 1.0, overrides: {} });
@@ -180,15 +186,21 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const [thumbnailsGenerating, setThumbnailsGenerating] = useState(false);
   const [excludedPages, setExcludedPages] = useState<Set<number>>(new Set());
 
-  // Available paper sizes
-  const paperSizes = [
+  // Available paper sizes (including extended sizes supported by hybrid engine)
+  const basePaperSizes = [
     { value: 'A3', label: 'A3 (297 × 420 mm)' },
     { value: 'A4', label: 'A4 (210 × 297 mm)' },
     { value: 'A5', label: 'A5 (148 × 210 mm)' },
+    { value: 'B4', label: 'B4 (257 × 364 mm)' },
+    { value: 'B5', label: 'B5 (182 × 257 mm)' },
     { value: 'Letter', label: 'Letter (8.5 × 11 inches)' },
     { value: 'Legal', label: 'Legal (8.5 × 14 inches)' },
-    { value: 'Executive', label: 'Executive (7.25 × 10.5 inches)' }
+    { value: 'Executive', label: 'Executive (7.25 × 10.5 inches)' },
+    { value: 'Tabloid', label: 'Tabloid (11 × 17 inches)' }
   ];
+  const paperSizes = basePaperSizes.some((s) => s.value === paperSize)
+    ? basePaperSizes
+    : [...basePaperSizes, { value: paperSize, label: paperSize }];
 
 
   // Derived values - calculate on demand, no separate state
@@ -469,22 +481,15 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       let cssHeight = 0;
 
       if (nupPages > 1) {
-        const layout = calculateNupLayout(paperSize as PaperSizeKey, nupPages, 'landscape');
+        const layout = calculateNupLayout(paperSize as PaperSizeKey, nupPages, nupOrientation);
         cssWidth = layout.paperWidth * scale; // Use state 'scale', not 'renderScale'
         cssHeight = layout.paperHeight * scale;
       } else {
         // For single page, use PAPER dimensions (not PDF page dimensions)
         // This shows how content will fit on the selected paper
-        const paper = PAPER_SIZES[paperSize as PaperSizeKey];
-        if (paper) {
-          cssWidth = paper.width * scale;
-          cssHeight = paper.height * scale;
-        } else {
-          // Fallback to PDF dimensions if paper size unknown
-          const dims = await getScaledPageDimensions(fileUrl, currentSheet, scale);
-          cssWidth = dims.width;
-          cssHeight = dims.height;
-        }
+        const paper = getPreviewPaperDimensions(String(paperSize));
+        cssWidth = paper.width * scale;
+        cssHeight = paper.height * scale;
       }
 
       // Check version before DOM update
@@ -512,17 +517,18 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       });
 
       if (nupPages > 1) {
+        const marginFactor = marginSetting === 'off' ? 1.0 : marginSetting === 'low' ? 0.97 : 0.92;
         await renderNupPreview(
           fileUrl,
           currentSheet,
           offscreenCanvas,
           paperSize as PaperSizeKey,
           nupPages,
-          'landscape',
+          nupOrientation,
           renderScale,
           totalPages,
           true, // preventStyleResize: TRUE - we handle style manually above
-          0.92,
+          marginFactor,
           contentScale,
           contentRotation,
           contentOffsetX,
@@ -755,7 +761,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           newOptimalScale = calculateNupOptimalScale(
             paperSize as PaperSizeKey,
             nupPages,
-            'landscape',
+            nupOrientation,
             effectiveWidth,
             effectiveHeight
           );
@@ -835,6 +841,14 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       // This prevents the race condition.
 
       setTotalPages(pageCount);
+      if (Array.isArray(jobData?.selected_pages) && jobData.selected_pages.length > 0 && pageCount > 0) {
+        const keep = new Set(jobData.selected_pages.map(Number));
+        const excluded = new Set<number>();
+        for (let p = 1; p <= pageCount; p++) {
+          if (!keep.has(p)) excluded.add(p);
+        }
+        setExcludedPages(excluded);
+      }
       setCurrentSheet(1);
       setIsLoading(false);
 
@@ -977,7 +991,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
         colorMode: colorMode,
         printType: printType,
         nupPages: nupPages,
-        nupOrientation: 'landscape' as const, // Always landscape for proper side-by-side layout
+        nupOrientation: nupPages > 1 ? nupOrientation : 'portrait',
         contentScale: contentScale,
         contentRotation: contentRotation,
         excludedPages: Array.from(excludedPages),

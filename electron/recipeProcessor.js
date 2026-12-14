@@ -42,7 +42,7 @@ function getPaperSize(size) {
 /**
  * Calculate transformation matrix for rotation/scale/centering
  */
-function calculateTransformMatrix(rotation, scale, crop, origW, origH, pageW, pageH, pageX = 0, pageY = 0, offsetX = 0, offsetY = 0) {
+function calculateTransformMatrix(rotation, scale, crop, origW, origH, pageW, pageH, pageX = 0, pageY = 0, offsetX = 0, offsetY = 0, fitCropToPage = true) {
     // 1. Center of content (User Crop or Full Image)
     let cx = origW / 2;
     let cy = origH / 2;
@@ -65,9 +65,12 @@ function calculateTransformMatrix(rotation, scale, crop, origW, origH, pageW, pa
     const rotatedW = isSwapped ? contentH : contentW;
     const rotatedH = isSwapped ? contentW : contentH;
 
-    // Auto-scale to fit page (if needed) - in this mode, pageW/H = origW/H usually
+    // Auto-scale cropped region to fill target page when fitCropToPage is enabled (matches Preview WYSIWYG),
+    // or shrink to fit if rotated content exceeds page dimensions.
     let fitScale = 1.0;
-    if (rotatedW > pageW || rotatedH > pageH) {
+    if (crop && fitCropToPage && rotatedW > 0 && rotatedH > 0) {
+        fitScale = Math.min(pageW / rotatedW, pageH / rotatedH);
+    } else if (rotatedW > pageW || rotatedH > pageH) {
         fitScale = Math.min(pageW / rotatedW, pageH / rotatedH);
     }
 
@@ -84,7 +87,7 @@ function calculateTransformMatrix(rotation, scale, crop, origW, origH, pageW, pa
     const tx = pageX + pageW / 2;
     const ty = pageY + pageH / 2;
 
-    // Apply offset (note: PDF Y axis is bottom-up, so we invert offsetY if we want screen-space drag behavior, or if the UI sends Y as down-positive, we subtract. UI offset Y means "move content down" which means subtract in PDF Y.)
+    // Apply offset (UI offsetY down-positive maps to inverted PDF Y axis)
     const e = tx - (a * cx + c * cy) + offsetX;
     const f = ty - (b * cx + d * cy) - offsetY;
 
@@ -109,14 +112,14 @@ function applyPageTransforms(page, recipePage, doc) {
     const offsetX = transforms.offsetX || 0;
     const offsetY = transforms.offsetY || 0;
     const crop = transforms.crop;
+    const fitCropToPage = recipePage.fitCropToPage !== false;
 
     console.log(`📄 Applying Transforms (In-Place) to Page ${recipePage.pageNumber}:`, {
-        rotation, scale, offsetX, offsetY, crop
+        rotation, scale, offsetX, offsetY, crop, fitCropToPage
     });
 
     // Calculate Matrix
-    // We pass origW/H as pageW/H because we are transforming WITHIN the original page boundaries.
-    const matrix = calculateTransformMatrix(rotation, scale, crop, origW, origH, origW, origH, pageX, pageY, offsetX, offsetY);
+    const matrix = calculateTransformMatrix(rotation, scale, crop, origW, origH, origW, origH, pageX, pageY, offsetX, offsetY, fitCropToPage);
 
     const ops = [];
 
@@ -220,6 +223,7 @@ async function processPdfWithRecipe(pdfBytes, recipe) {
 
                 const recipePage = {
                     pageNumber: pageNum,
+                    fitCropToPage: true,
                     transforms: {
                         rotation: getPageSetting(recipe.contentRotation, 0),
                         scale: getPageSetting(recipe.contentScale, 1.0) * 100,
@@ -232,20 +236,33 @@ async function processPdfWithRecipe(pdfBytes, recipe) {
             }
         }
 
-        // Remove excluded pages (must remove from highest index to lowest)
+        // Remove excluded pages or keep only selectedPages (must remove from highest index to lowest)
+        const pagesToRemoveSet = new Set();
         if (recipe && recipe.excludedPages && Array.isArray(recipe.excludedPages)) {
-            const pagesToRemove = recipe.excludedPages
-                .map(p => p - 1)
-                .filter(p => p >= 0 && p < pageCount)
-                .sort((a, b) => b - a); // descending order
-                
+            for (const p of recipe.excludedPages) {
+                const idx = Number(p) - 1;
+                if (idx >= 0 && idx < pageCount) pagesToRemoveSet.add(idx);
+            }
+        }
+        const rawSelected = recipe?.selectedPages || recipe?.selected_pages;
+        if (Array.isArray(rawSelected) && rawSelected.length > 0) {
+            const keepSet = new Set(rawSelected.map(Number).filter((p) => Number.isInteger(p) && p >= 1 && p <= pageCount));
+            if (keepSet.size > 0) {
+                for (let p = 1; p <= pageCount; p++) {
+                    if (!keepSet.has(p)) pagesToRemoveSet.add(p - 1);
+                }
+            }
+        }
+
+        if (pagesToRemoveSet.size > 0 && pagesToRemoveSet.size < pageCount) {
+            const pagesToRemove = Array.from(pagesToRemoveSet).sort((a, b) => b - a);
             for (const idx of pagesToRemove) {
                 doc.removePage(idx);
             }
         }
 
-        const resultBytes = await doc.save();
-        console.log(`✅ Processed PDF size: ${(resultBytes.length / 1024).toFixed(1)}KB`);
+        const resultBytes = await doc.save({ useObjectStreams: true });
+        console.log(`✅ Processed PDF size (compressed): ${(resultBytes.length / 1024).toFixed(1)}KB`);
         return resultBytes;
 
     } catch (e) {

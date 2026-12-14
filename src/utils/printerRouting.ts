@@ -444,11 +444,13 @@ export function computeMultiPrinterQueue(
   systemPrinters: Printer[],
   busyPrinterByJobId: Map<string, string>,
   printingStartTimes: Map<string, number>,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  spoolerBusyPrinters?: Set<string>,
+  erroredPrinterNames?: Set<string>
 ): MultiPrinterQueueResult {
   const printerSizesMap = getPrinterPaperSizesMap(configs);
   const allConfiguredPrinters = Array.from(printerSizesMap.keys());
-  const busyPrinterNames = new Set<string>();
+  const busyPrinterNames = new Set<string>(spoolerBusyPrinters ? Array.from(spoolerBusyPrinters) : []);
   const assignmentsByJobId = new Map<string, ReadyPrinterAssignment>();
 
   for (const pJob of printingJobs) {
@@ -478,7 +480,9 @@ export function computeMultiPrinterQueue(
     };
   }
 
-  const idlePrinters = allConfiguredPrinters.filter((name) => !busyPrinterNames.has(name));
+  const idlePrinters = allConfiguredPrinters.filter(
+    (name) => !busyPrinterNames.has(name) && !erroredPrinterNames?.has(name)
+  );
   const assignedPendingIds = new Set<string>();
   const readyJobs: PrintJob[] = [];
 
@@ -601,9 +605,14 @@ export function resolveBestPrinterForJob(
   profiles: Record<string, PrinterColorProfile>,
   systemPrinters: Printer[],
   busyPrinterNames: Set<string>,
-  plannedAssignment?: ReadyPrinterAssignment
+  plannedAssignment?: ReadyPrinterAssignment,
+  erroredPrinterNames?: Set<string>
 ): string | null {
-  if (plannedAssignment && !busyPrinterNames.has(plannedAssignment.printerName)) {
+  if (
+    plannedAssignment &&
+    !busyPrinterNames.has(plannedAssignment.printerName) &&
+    !erroredPrinterNames?.has(plannedAssignment.printerName)
+  ) {
     return plannedAssignment.printerName;
   }
 
@@ -621,9 +630,11 @@ export function resolveBestPrinterForJob(
       const profile = getEffectivePrinterProfile(printerName, profiles, systemPrinters);
       const role = getEffectiveRoutingRole(profile);
       const isBusy = busyPrinterNames.has(printerName);
+      const hasError = Boolean(erroredPrinterNames?.has(printerName));
       let score = 0;
 
       if (!isBusy) score += 100;
+      if (hasError) score -= 250;
 
       if (colorMode === 'Color') {
         if (role === 'color') score += 50;

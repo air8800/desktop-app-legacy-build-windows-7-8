@@ -87,8 +87,7 @@ console.log('✅ [PROTOCOL] local-pdf scheme registered as privileged');
 
 console.log('📦 Loading print modules...');
 
-let paperSizeConfig, directPrint, advancedPaperSizeControl, pdfPrintManager;
-let silentPdfPrinting, mupdfPrinting, cpdftPrinting, nativePrintEngine;
+let paperSizeConfig, directPrint, nativePrintEngine;
 let isSupportedPaperSize, getAvailablePaperSizes;
 
 try {
@@ -100,23 +99,6 @@ try {
 
 try { directPrint = require('./directPrint'); console.log('✅ directPrint loaded'); }
 catch (e) { console.error('❌ directPrint failed:', e.message); }
-
-try { advancedPaperSizeControl = require('./advancedPaperSizeControl'); console.log('✅ advancedPaperSizeControl loaded'); }
-catch (e) { console.error('❌ advancedPaperSizeControl failed:', e.message); }
-
-try { pdfPrintManager = require('./pdfPrintManager'); console.log('✅ pdfPrintManager loaded'); }
-catch (e) { console.error('❌ pdfPrintManager failed:', e.message); }
-
-try { silentPdfPrinting = require('./silentPdfPrinting'); console.log('✅ silentPdfPrinting loaded'); }
-catch (e) { console.error('❌ silentPdfPrinting failed:', e.message); }
-
-try { mupdfPrinting = require('./mupdfPrinting'); console.log('✅ mupdfPrinting loaded'); }
-catch (e) { console.error('❌ mupdfPrinting failed:', e.message); }
-
-
-
-try { cpdftPrinting = require('./cpdftPrinting'); console.log('✅ cpdftPrinting loaded'); }
-catch (e) { console.error('❌ cpdftPrinting failed:', e.message); }
 
 try { nativePrintEngine = require('./nativePrintEngine'); console.log('✅ nativePrintEngine loaded'); }
 catch (e) { console.error('❌ nativePrintEngine failed:', e.message); }
@@ -1215,16 +1197,20 @@ ipcMain.handle('get-printers', async () => {
           return VIRTUAL_NAME_KEYWORDS.some(kw => lower.includes(kw));
         };
 
-        // Fetch Name, PrinterStatus, IsDefault, PortName AND SupportedSizes using PrintCapabilitiesXML.
-        // Windows 7 lacks Get-Printer / Get-PrintConfiguration (introduced in Win 8), so fall back to WMI Win32_Printer.
+        // Fetch Name, PrinterStatus, IsDefault, PortName, SupportedSizes & SupportsColor.
+        // Uses PowerShell 2.0-safe Base64 tab-delimited output (no ConvertTo-Json so Windows 7 SP1 works cleanly!).
         const psScript = `
-$results = @()
+$tab = [char]9
+function ToB64([string]$s) {
+    if ([string]::IsNullOrEmpty($s)) { return "" }
+    return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))
+}
 if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
     $printers = Get-Printer
     $wmiCaps = @{}
     try {
-        Get-CimInstance -ClassName Win32_Printer -ErrorAction SilentlyContinue | ForEach-Object {
-            $wmiCaps[$_.Name] = ($_.Capabilities -contains 2)
+        Get-WmiObject -Class Win32_Printer -ErrorAction SilentlyContinue | ForEach-Object {
+            $wmiCaps[$_.Name] = ($_.Capabilities -and ($_.Capabilities -contains 2))
         }
     } catch {}
     foreach ($p in $printers) {
@@ -1254,14 +1240,11 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
                 }
             }
         } catch {}
-        $results += @{
-            Name = $p.Name
-            PrinterStatus = $p.PrinterStatus
-            IsDefault = $p.IsDefault
-            PortName = $p.PortName
-            SupportedSizes = $sizes
-            SupportsColor = [bool]$supportsColor
-        }
+        $statusVal = if ($p.PrinterStatus -eq 1 -or $p.PrinterStatus -eq 0 -or [string]$p.PrinterStatus -eq 'Normal') { 1 } else { 0 }
+        $defVal = if ($p.IsDefault) { '1' } else { '0' }
+        $colVal = if ($supportsColor) { '1' } else { '0' }
+        $sizesJoined = ($sizes -join ',')
+        Write-Output ("PRINTER" + $tab + (ToB64 $p.Name) + $tab + $statusVal + $tab + $defVal + $tab + (ToB64 $p.PortName) + $tab + (ToB64 $sizesJoined) + $tab + $colVal)
     }
 } else {
     $wmiPrinters = Get-WmiObject -Class Win32_Printer -ErrorAction SilentlyContinue
@@ -1273,31 +1256,35 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
                 $supportsColor = $true
             }
         } catch {}
-        $results += @{
-            Name = $p.Name
-            PrinterStatus = if ($isReady) { 1 } else { 0 }
-            IsDefault = [bool]$p.Default
-            PortName = $p.PortName
-            SupportedSizes = @()
-            SupportsColor = [bool]$supportsColor
-        }
+        $statusVal = if ($isReady) { 1 } else { 0 }
+        $defVal = if ($p.Default) { '1' } else { '0' }
+        $colVal = if ($supportsColor) { '1' } else { '0' }
+        Write-Output ("PRINTER" + $tab + (ToB64 $p.Name) + $tab + $statusVal + $tab + $defVal + $tab + (ToB64 $p.PortName) + $tab + "" + $tab + $colVal)
     }
 }
-$results | ConvertTo-Json -Depth 3
 `;
         const encodedCommand = Buffer.from(psScript, 'utf16le').toString('base64');
-        const { stdout } = await execPromise(`powershell.exe -EncodedCommand ${encodedCommand}`);
+        const { stdout } = await execPromise(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedCommand}`, { timeout: 15000 });
         if (stdout) {
-          const systemPrinters = JSON.parse(stdout);
-          const printersArray = Array.isArray(systemPrinters) ? systemPrinters : [systemPrinters];
-          printers = printersArray.map(printer => ({
-            name: printer.Name,
-            status: printer.PrinterStatus === 1 ? 'Ready' : 'Not Ready',
-            isVirtual: isVirtualByPort(printer.PortName) || isVirtualByName(printer.Name),
-            default: printer.IsDefault || false,
-            supportedPaperSizes: printer.SupportedSizes || [],
-            supportsColor: Boolean(printer.SupportsColor)
-          }));
+          const fromB64 = (s) => (s ? Buffer.from(s, 'base64').toString('utf8') : '');
+          const lines = stdout.split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith('PRINTER\t'));
+          printers = lines.map(line => {
+            const parts = line.split('\t');
+            const name = fromB64(parts[1]);
+            const statusNum = Number(parts[2] || 0);
+            const isDefault = parts[3] === '1';
+            const portName = fromB64(parts[4]);
+            const rawSizes = fromB64(parts[5]);
+            const supportsColor = parts[6] === '1';
+            return {
+              name,
+              status: statusNum === 1 ? 'Ready' : 'Not Ready',
+              isVirtual: isVirtualByPort(portName) || isVirtualByName(name),
+              default: isDefault,
+              supportedPaperSizes: rawSizes ? rawSizes.split(',').filter(Boolean) : [],
+              supportsColor
+            };
+          }).filter(p => p.name);
         }
       } catch (error) {
         console.error('Error getting system printers:', error);
@@ -1359,6 +1346,87 @@ $results | ConvertTo-Json -Depth 3
   } catch (error) {
     console.error('Error getting printers:', error);
     return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('get-printer-queues', async () => {
+  try {
+    if (process.platform !== 'win32') {
+      return { success: true, queues: {} };
+    }
+
+    const psScript = `
+$tab = [char]9
+function ToB64([string]$s) {
+    if ([string]::IsNullOrEmpty($s)) { return "" }
+    return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))
+}
+$counts = @{}
+$jobErrors = @{}
+$jobs = Get-WmiObject -Class Win32_PrintJob -ErrorAction SilentlyContinue
+foreach ($j in $jobs) {
+    $rawName = [string]$j.Name
+    $idx = $rawName.LastIndexOf(',')
+    $prn = if ($idx -gt 0) { $rawName.Substring(0, $idx).Trim() } else { $rawName.Trim() }
+    if (-not $prn) { continue }
+    $st = [string]$j.JobStatus
+    $sm = [int]($j.StatusMask)
+    $isDeleting = ($st -match 'Deleting') -or (($sm -band 4) -ne 0) -or (($sm -band 256) -ne 0) -or (($sm -band 4096) -ne 0)
+    if (-not $isDeleting) {
+        if (-not $counts.ContainsKey($prn)) { $counts[$prn] = 0 }
+        $counts[$prn] = $counts[$prn] + 1
+    }
+    if (($st -match 'Error|PaperOut|Offline|Blocked|User Intervention') -or (($sm -band 2) -ne 0) -or (($sm -band 32) -ne 0) -or (($sm -band 64) -ne 0) -or (($sm -band 1024) -ne 0)) {
+        $jobErrors[$prn] = if ($st) { $st } else { [string]$j.Status }
+    }
+}
+$printers = Get-WmiObject -Class Win32_Printer -ErrorAction SilentlyContinue
+foreach ($p in $printers) {
+    $pname = [string]$p.Name
+    $cnt = if ($counts.ContainsKey($pname)) { $counts[$pname] } else { 0 }
+    $hasErr = $false
+    $errTxt = ""
+    if ($jobErrors.ContainsKey($pname)) {
+        $hasErr = $true
+        $errTxt = $jobErrors[$pname]
+    } elseif ($p.WorkOffline -eq $true -or $p.PrinterStatus -eq 7) {
+        $hasErr = $true
+        $errTxt = "Offline"
+    } elseif ($p.DetectedErrorState -in 4,5,6,8,9,10) {
+        $hasErr = $true
+        $errTxt = switch ([int]$p.DetectedErrorState) {
+            4 { "Out of Paper" }
+            5 { "Paper Jam" }
+            6 { "Cover Open" }
+            8 { "Offline" }
+            default { "Printer Error" }
+        }
+    }
+    $errFlag = if ($hasErr) { '1' } else { '0' }
+    Write-Output ("QUEUE" + $tab + (ToB64 $pname) + $tab + $cnt + $tab + $errFlag + $tab + (ToB64 $errTxt))
+}
+`;
+    const encodedCommand = Buffer.from(psScript, 'utf16le').toString('base64');
+    const { stdout } = await execPromise(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedCommand}`, { timeout: 10000 });
+    const queues = {};
+    if (stdout) {
+      const fromB64 = (s) => (s ? Buffer.from(s, 'base64').toString('utf8') : '');
+      for (const line of stdout.split(/\r?\n/)) {
+        if (!line.startsWith('QUEUE\t')) continue;
+        const parts = line.split('\t');
+        const name = fromB64(parts[1]);
+        if (!name) continue;
+        queues[name] = {
+          activeJobs: Number(parts[2] || 0),
+          hasError: parts[3] === '1',
+          errorText: fromB64(parts[4]) || null
+        };
+      }
+    }
+    return { success: true, queues };
+  } catch (error) {
+    console.warn('⚠️ get-printer-queues failed:', error.message);
+    return { success: false, queues: {}, error: error.message };
   }
 });
 
@@ -1436,8 +1504,8 @@ async function downloadFile(fileUrl, filename) {
   }
 }
 
-// Main print function with paper size support
-ipcMain.handle('download-and-print-file', async (event, fileUrl, filename, printerName, copies = 1, paperSize = 'A4', colorMode = 'BW', printType = 'Single', nupPages = 1, nupOrientation = 'portrait', orderMark = null) => {
+// Main print function with paper size & margin support
+ipcMain.handle('download-and-print-file', async (event, fileUrl, filename, printerName, copies = 1, paperSize = 'A4', colorMode = 'BW', printType = 'Single', nupPages = 1, nupOrientation = 'portrait', orderMark = null, printPrefs = null) => {
   try {
     console.log('🖨️ Starting print job with ALL parameters:', {
       fileUrl: fileUrl ? (fileUrl.length > 50 ? fileUrl.substring(0, 50) + '...' : fileUrl) : 'undefined',
@@ -1448,13 +1516,18 @@ ipcMain.handle('download-and-print-file', async (event, fileUrl, filename, print
       colorMode,
       printType,
       nupPages,
-      nupOrientation
+      nupOrientation,
+      printPrefs
     });
 
-    // Validate paper size
-    if (!isSupportedPaperSize(paperSize)) {
+    const normalizedPaper = paperSizeConfig?.normalizePaperSizeKey
+      ? paperSizeConfig.normalizePaperSizeKey(paperSize)
+      : paperSize;
+    if (!isSupportedPaperSize(normalizedPaper)) {
       console.warn(`Unsupported paper size: ${paperSize}, defaulting to A4`);
       paperSize = 'A4';
+    } else {
+      paperSize = normalizedPaper;
     }
 
     let filePath;
@@ -1489,71 +1562,27 @@ ipcMain.handle('download-and-print-file', async (event, fileUrl, filename, print
     const isPdf = path.extname(filePath).toLowerCase() === '.pdf';
 
     if (isPdf) {
-      // PREFERRED: Native Print Engine (pdf-lib + PDFtoPrinter and/or SumatraPDF).
-      // Order ID stamping runs inside nativePrintEngine.processPdf — only when this path is used.
-      // Previously we gated on Sumatra only; shops with PDFtoPrinter but no Sumatra fell through to
-      // legacy printers and never received orderMark.
-      const canUseNativePrint =
-        nativePrintEngine.isPDFtoPrinterAvailable(isDev) || nativePrintEngine.isSumatraAvailable(isDev);
-
-      if (canUseNativePrint) {
-        console.log('✅ Using Native Print Engine (pdf-lib + silent PDF printing)', {
-          pdfToPrinter: nativePrintEngine.isPDFtoPrinterAvailable(isDev),
-          sumatra: nativePrintEngine.isSumatraAvailable(isDev),
-          hasOrderMark: !!orderMark
-        });
-        return await nativePrintEngine.printPdfNatively(filePath, printerName, {
-          paperSize,
-          copies,
-          colorMode,
-          printType,
-          nupPages: nupPages || 1,
-          nupOrientation: nupOrientation || 'portrait',
-          orderMark: orderMark || null
-        }, isDev);
-      }
-
-      console.log('⚠️ Native print engine unavailable (need PDFtoPrinter.exe and/or SumatraPDF.exe in extraResources). Trying legacy methods — order ID on PDF will not be applied.');
-
-      // LEGACY FALLBACK: Try cpdf if installed
-      const isCpdftAvailable = await cpdftPrinting.isCpdftInstalled();
-
-      if (isCpdftAvailable) {
-        const cpdftResult = await cpdftPrinting.processPdfWithCpdf(filePath, printerName, paperSize, copies, colorMode, printType, nupPages || 1, nupOrientation);
-
-        if (cpdftResult.success) {
-          return await silentPdfPrinting.printPdfSilently(cpdftResult.processedFilePath, printerName, paperSize, copies, colorMode, printType, 1, nupOrientation);
-        } else {
-          console.log('⚠️ cpdf processing failed, falling back to other methods');
-        }
-      }
-
-
-
-      // LEGACY FALLBACK: Try MuPDF
-      const isMuPDFAvailable = await mupdfPrinting.isMuPDFInstalled();
-
-      if (isMuPDFAvailable) {
-        return await mupdfPrinting.printPdfSilently(filePath, printerName, paperSize, copies, colorMode, printType, nupPages || 1, nupOrientation);
-      }
-
-      // LAST RESORT: Try silentPdfPrinting (needs external SumatraPDF)
-      return await silentPdfPrinting.printPdfSilently(filePath, printerName, paperSize, copies, colorMode, printType, nupPages || 1, nupOrientation);
+      return await nativePrintEngine.printPdfNatively(filePath, printerName, {
+        paperSize,
+        copies,
+        colorMode,
+        printType,
+        nupPages: nupPages || 1,
+        nupOrientation: nupOrientation || (nupPages > 1 ? 'landscape' : 'portrait'),
+        orderMark: orderMark || null,
+        margin: printPrefs?.margin,
+        selectedPages: printPrefs?.selectedPages || null,
+        preferEngine: printPrefs?.preferEngine || null
+      }, isDev);
     } else {
-      // Force paper size setting using advanced methods
-      await advancedPaperSizeControl.forcePaperSize(printerName, paperSize);
-
-      // Use direct printing for Windows
+      // Use direct printing for non-PDF files
       if (process.platform === 'win32') {
         return await directPrint.printFileDirectly(filePath, printerName, paperSize, copies, colorMode, printType, nupPages || 1, nupOrientation);
       } else {
         // For other platforms, use a simpler approach with duplex support
         const duplexOption = printType === 'Double' ? '-o sides=two-sided-long-edge' : '-o sides=one-sided';
         const colorOption = colorMode === 'Color' ? '' : '-o ColorModel=Gray';
-
-        const printCommand = process.platform === 'darwin'
-          ? `lp -d "${printerName}" -n ${copies} -o media=${paperSize} ${duplexOption} ${colorOption} "${filePath}"`
-          : `lp -d "${printerName}" -n ${copies} -o media=${paperSize} ${duplexOption} ${colorOption} "${filePath}"`;
+        const printCommand = `lp -d "${printerName}" -n ${copies} -o media=${paperSize} ${duplexOption} ${colorOption} "${filePath}"`;
 
         console.log('🖨️ Executing print command:', printCommand);
         await execPromise(printCommand);
@@ -1575,53 +1604,48 @@ ipcMain.handle('download-and-print-file', async (event, fileUrl, filename, print
   }
 });
 
-// Test printing function with paper size
+// Test printing function using a real PDF calibration sheet via the active PDF print engine
 ipcMain.handle('test-print', async (event, printerName, paperSize = 'A4') => {
   try {
-    console.log('🧪 Testing printer with paper size:', { printerName, paperSize });
+    console.log('🧪 Testing printer with real PDF sheet:', { printerName, paperSize });
 
-    // Validate paper size
-    if (!isSupportedPaperSize(paperSize)) {
-      console.warn(`Unsupported paper size: ${paperSize}, defaulting to A4`);
-      paperSize = 'A4';
+    const normalized = paperSizeConfig?.normalizePaperSizeKey
+      ? paperSizeConfig.normalizePaperSizeKey(paperSize)
+      : paperSize;
+    paperSize = isSupportedPaperSize(normalized) ? normalized : 'A4';
+
+    const pdfRes = await directPrint.createTestPdfFile(paperSize, printerName);
+    if (!pdfRes.success || !pdfRes.filePath) {
+      throw new Error(pdfRes.error || 'Failed to generate test PDF');
     }
 
-    // Force paper size setting using advanced methods
-    await advancedPaperSizeControl.forcePaperSize(printerName, paperSize);
-
-    // Use direct print for Windows
     if (process.platform === 'win32') {
-      return await directPrint.createAndPrintTestFile(printerName, paperSize);
+      const printRes = await nativePrintEngine.printPdfNatively(pdfRes.filePath, printerName, {
+        paperSize,
+        copies: 1,
+        colorMode: 'BW',
+        printType: 'Single',
+        nupPages: 1,
+        margin: 'off'
+      }, isDev);
+
+      setTimeout(() => {
+        try {
+          if (fs.existsSync(pdfRes.filePath)) fs.unlinkSync(pdfRes.filePath);
+        } catch {}
+      }, 15000);
+
+      return printRes;
     } else {
-      // For other platforms, create a simple test file
-      const tempDir = path.join(os.tmpdir(), 'xerox-print-jobs');
-      if (!fs.existsSync(tempDir)) {
-        fs.mkdirSync(tempDir, { recursive: true });
-      }
-
-      const testFilePath = path.join(tempDir, `test-print-${Date.now()}.txt`);
-      const testContent = `Test Print Job\nPrinter: ${printerName}\nPaper Size: ${paperSize}\nTime: ${new Date().toLocaleString()}\nThis is a test print to verify printer connectivity.\n\nIf you can read this, your printer is working correctly!`;
-
-      fs.writeFileSync(testFilePath, testContent);
-
-      // Print the test file
-      const printCommand = process.platform === 'darwin'
-        ? `lp -d "${printerName}" -o media=${paperSize} "${testFilePath}"`
-        : `lp -d "${printerName}" -o media=${paperSize} "${testFilePath}"`;
-
-      console.log('🧪 Executing test print command:', printCommand);
+      const printCommand = `lp -d "${printerName}" -o media=${paperSize} "${pdfRes.filePath}"`;
       await execPromise(printCommand);
-
-      // Clean up test file
       try {
-        fs.unlinkSync(testFilePath);
-      } catch (cleanupError) {
-        console.log('⚠️ Could not clean up test file:', cleanupError.message);
-      }
+        fs.unlinkSync(pdfRes.filePath);
+      } catch {}
 
       return {
         success: true,
-        message: `Test print sent to ${printerName} with ${paperSize} paper size`,
+        message: `Test print PDF sent to ${printerName} with ${paperSize} paper size`,
         command: process.platform === 'darwin' ? 'macOS lp' : 'Linux lp'
       };
     }
@@ -1875,8 +1899,8 @@ ipcMain.handle('get-available-paper-sizes', async () => {
 // DIRECT PRINTING FUNCTION FOR WINDOWS
 // ============================================================================
 
-// Direct printing for Windows using batch file
-ipcMain.handle('direct-print-windows', async (event, filePath, printerName, paperSize = 'A4', copies = 1, colorMode = 'BW', printType = 'Single', nupPages = 1, nupOrientation = 'portrait', orderMark = null) => {
+// Direct printing for Windows (PDFs route cleanly through Native Print Engine)
+ipcMain.handle('direct-print-windows', async (event, filePath, printerName, paperSize = 'A4', copies = 1, colorMode = 'BW', printType = 'Single', nupPages = 1, nupOrientation = 'portrait', orderMark = null, printPrefs = null) => {
   try {
     console.log('🖨️ Direct Windows printing:', { filePath, printerName, paperSize, copies, colorMode, printType, nupPages, nupOrientation });
 
@@ -1884,61 +1908,25 @@ ipcMain.handle('direct-print-windows', async (event, filePath, printerName, pape
       throw new Error('Direct Windows printing is only available on Windows');
     }
 
-    // Check if it's a PDF file
     const isPdf = path.extname(filePath).toLowerCase() === '.pdf';
 
     if (isPdf) {
-      const canUseNativePrint =
-        nativePrintEngine.isPDFtoPrinterAvailable(isDev) || nativePrintEngine.isSumatraAvailable(isDev);
-
-      if (canUseNativePrint) {
-        console.log('✅ Using Native Print Engine (direct-print path)', {
-          pdfToPrinter: nativePrintEngine.isPDFtoPrinterAvailable(isDev),
-          sumatra: nativePrintEngine.isSumatraAvailable(isDev),
-          hasOrderMark: !!orderMark
-        });
-        return await nativePrintEngine.printPdfNatively(filePath, printerName, {
-          paperSize,
-          copies,
-          colorMode,
-          printType,
-          nupPages: nupPages || 1,
-          nupOrientation: nupOrientation || 'portrait',
-          orderMark: orderMark || null
-        }, isDev);
-      }
-
-      console.log('⚠️ Native print engine unavailable. Trying legacy methods — order ID on PDF will not be applied.');
-
-      // LEGACY FALLBACK: Try cpdf if installed
-      const isCpdftAvailable = await cpdftPrinting.isCpdftInstalled();
-
-      if (isCpdftAvailable) {
-        const cpdftResult = await cpdftPrinting.processPdfWithCpdf(filePath, printerName, paperSize, copies, colorMode, printType, nupPages || 1, nupOrientation);
-
-        if (cpdftResult.success) {
-          return await silentPdfPrinting.printPdfSilently(cpdftResult.processedFilePath, printerName, paperSize, copies, colorMode, printType, 1, nupOrientation);
-        } else {
-          console.log('⚠️ cpdf processing failed, falling back to other methods');
-        }
-      }
-
-
-
-      // LEGACY FALLBACK: Try MuPDF
-      const isMuPDFAvailable = await mupdfPrinting.isMuPDFInstalled();
-
-      if (isMuPDFAvailable) {
-        return await mupdfPrinting.printPdfSilently(filePath, printerName, paperSize, copies, colorMode, printType, nupPages, nupOrientation);
-      }
-
-      // LAST RESORT: Try silentPdfPrinting
-      return await silentPdfPrinting.printPdfSilently(filePath, printerName, paperSize, copies, colorMode, printType, nupPages, nupOrientation);
+      return await nativePrintEngine.printPdfNatively(filePath, printerName, {
+        paperSize,
+        copies,
+        colorMode,
+        printType,
+        nupPages: nupPages || 1,
+        nupOrientation: nupOrientation || (nupPages > 1 ? 'landscape' : 'portrait'),
+        orderMark: orderMark || null,
+        margin: printPrefs?.margin,
+        selectedPages: printPrefs?.selectedPages || null,
+        preferEngine: printPrefs?.preferEngine || null
+      }, isDev);
     }
 
-    // For non-PDF files, force paper size and use direct print
-    await advancedPaperSizeControl.forcePaperSize(printerName, paperSize);
-    const result = await directPrint.printFileDirectly(filePath, printerName, paperSize, copies, colorMode, printType);
+    // For non-PDF files, use direct print helper
+    const result = await directPrint.printFileDirectly(filePath, printerName, paperSize, copies, colorMode, printType, nupPages, nupOrientation);
     return result;
   } catch (error) {
     console.error('❌ Direct Windows printing failed:', error);
@@ -1952,50 +1940,31 @@ ipcMain.handle('direct-print-windows', async (event, filePath, printerName, pape
 });
 
 // ============================================================================
-// ADVANCED PAPER SIZE CONTROL FUNCTIONS
+// PAPER SIZE & TEST PRINT HELPERS
 // ============================================================================
 
-// Force paper size for a printer
-ipcMain.handle('force-paper-size', async (event, printerName, paperSize) => {
-  try {
-    console.log('🔧 Forcing paper size:', { printerName, paperSize });
-
-    if (process.platform !== 'win32') {
-      throw new Error('Advanced paper size control is only available on Windows');
-    }
-
-    const result = await advancedPaperSizeControl.forcePaperSize(printerName, paperSize);
-    return result;
-  } catch (error) {
-    console.error('❌ Force paper size failed:', error);
-    return {
-      success: false,
-      error: error.message,
-      printerName,
-      paperSize
-    };
-  }
+ipcMain.handle('force-paper-size', async (_event, printerName, paperSize) => {
+  return {
+    success: true,
+    printerName,
+    paperSize,
+    message: 'Paper size is enforced per job by Native Print Engine'
+  };
 });
 
-// Create test print with specific paper size
-ipcMain.handle('create-test-print-with-paper-size', async (event, printerName, paperSize) => {
+ipcMain.handle('create-test-print-with-paper-size', async (_event, printerName, paperSize = 'A4') => {
   try {
-    console.log('🧪 Creating test print with paper size:', { printerName, paperSize });
-
-    if (process.platform !== 'win32') {
-      throw new Error('Advanced paper size control is only available on Windows');
-    }
-
-    const result = await advancedPaperSizeControl.createTestPrintWithPaperSize(printerName, paperSize);
-    return result;
+    const pdfRes = await directPrint.createTestPdfFile(paperSize, printerName);
+    if (!pdfRes.success) return pdfRes;
+    return await nativePrintEngine.printPdfNatively(pdfRes.filePath, printerName, {
+      paperSize,
+      copies: 1,
+      colorMode: 'BW',
+      printType: 'Single',
+      margin: 'off'
+    }, isDev);
   } catch (error) {
-    console.error('❌ Test print creation failed:', error);
-    return {
-      success: false,
-      error: error.message,
-      printerName,
-      paperSize
-    };
+    return { success: false, error: error.message, printerName, paperSize };
   }
 });
 
@@ -2080,45 +2049,17 @@ ipcMain.handle('get-pdf-info', async (event, filePath) => {
   }
 });
 
-// Print PDF with specific paper size
-ipcMain.handle('print-pdf', async (event, filePath, printerName, paperSize, copies = 1, colorMode = 'BW', printType = 'Single', nupPages = 1, nupOrientation = 'portrait') => {
+// Print PDF cleanly through Native Print Engine
+ipcMain.handle('print-pdf', async (event, filePath, printerName, paperSize = 'A4', copies = 1, colorMode = 'BW', printType = 'Single', nupPages = 1, nupOrientation = 'portrait') => {
   try {
-    console.log('🖨️ Printing PDF with paper size:', {
-      filePath,
-      printerName,
+    return await nativePrintEngine.printPdfNatively(filePath, printerName, {
       paperSize,
       copies,
       colorMode,
       printType,
       nupPages,
       nupOrientation
-    });
-
-    // Check if cpdf is installed (best option)
-    const isCpdftAvailable = await cpdftPrinting.isCpdftInstalled();
-
-    if (isCpdftAvailable) {
-      // Use cpdf for PDF processing (best quality)
-      const cpdftResult = await cpdftPrinting.processPdfWithCpdf(filePath, printerName, paperSize, copies, colorMode, printType, nupPages, nupOrientation);
-
-      if (cpdftResult.success) {
-        // Now print the processed file with SumatraPDF
-        return await silentPdfPrinting.printPdfSilently(cpdftResult.processedFilePath, printerName, paperSize, copies, colorMode, printType, 1, nupOrientation);
-      } else {
-        console.log('⚠️ cpdf processing failed, falling back to other methods');
-      }
-    }
-
-    // Check if MuPDF is installed as fallback
-    const isMuPDFAvailable = await mupdfPrinting.isMuPDFInstalled();
-
-    if (isMuPDFAvailable) {
-      // Use MuPDF for PDF printing
-      return await mupdfPrinting.printPdfSilently(filePath, printerName, paperSize, copies, colorMode, printType, nupPages);
-    } else {
-      // Fallback to SumatraPDF or other methods
-      return await silentPdfPrinting.printPdfSilently(filePath, printerName, paperSize, copies, colorMode, printType, nupPages);
-    }
+    }, isDev);
   } catch (error) {
     console.error('❌ PDF printing failed:', error);
     return {
@@ -2128,123 +2069,66 @@ ipcMain.handle('print-pdf', async (event, filePath, printerName, paperSize, copi
   }
 });
 
-// Find installed PDF readers
+// Find bundled PDF engines
 ipcMain.handle('find-pdf-readers', async () => {
-  try {
-    console.log('🔍 Finding installed PDF readers');
-
-    const readers = [];
-
-
-
-    // Check for MuPDF
-    const muPdfPath = await mupdfPrinting.findMuPDF();
-    if (muPdfPath) {
-      readers.push({
-        name: 'MuPDF',
-        path: muPdfPath,
-        supportsCustomPaperSize: true,
-        supportsSilentPrinting: true
-      });
-    }
-
-    // Check for SumatraPDF
-    const sumatraPath = await silentPdfPrinting.findSumatraPDF();
-    if (sumatraPath) {
-      readers.push({
-        name: 'SumatraPDF',
-        path: sumatraPath,
-        supportsCustomPaperSize: true,
-        supportsSilentPrinting: true
-      });
-    }
-
-    // Add other readers from pdfPrintManager
-    const otherReaders = await pdfPrintManager.findPdfReaders();
-    if (otherReaders && otherReaders.length > 0) {
-      readers.push(...otherReaders);
-    }
-
-    return {
-      success: true,
-      readers
-    };
-  } catch (error) {
-    console.error('❌ Failed to find PDF readers:', error);
-    return {
-      success: false,
-      error: error.message
-    };
+  const readers = [];
+  if (nativePrintEngine.isPDFtoPrinterAvailable(isDev)) {
+    readers.push({
+      name: 'PDFtoPrinter',
+      path: nativePrintEngine.getPDFtoPrinterPath(isDev),
+      supportsCustomPaperSize: false,
+      supportsSilentPrinting: true
+    });
   }
+  if (nativePrintEngine.isSumatraAvailable(isDev)) {
+    readers.push({
+      name: 'SumatraPDF',
+      path: nativePrintEngine.getSumatraPath(isDev),
+      supportsCustomPaperSize: true,
+      supportsSilentPrinting: true
+    });
+  }
+  return { success: true, readers };
 });
 
-// Check if MuPDF is installed
 ipcMain.handle('check-mupdf-installed', async () => {
-  try {
-    const isInstalled = await mupdfPrinting.isMuPDFInstalled();
-    const version = isInstalled ? await mupdfPrinting.getMuPDFVersion() : null;
-
-    return {
-      success: true,
-      installed: isInstalled,
-      version
-    };
-  } catch (error) {
-    console.error('Error checking MuPDF installation:', error);
-    return {
-      success: false,
-      error: error.message
-    };
-  }
+  return { success: true, installed: false, version: null };
 });
 
-// Check if cpdf is installed
 ipcMain.handle('check-cpdf-installed', async () => {
-  try {
-    const isInstalled = await cpdftPrinting.isCpdftInstalled();
-    const version = isInstalled ? await cpdftPrinting.getCpdftVersion() : null;
-
-    return {
-      success: true,
-      installed: isInstalled,
-      version
-    };
-  } catch (error) {
-    console.error('Error checking cpdf installation:', error);
-    return {
-      success: false,
-      error: error.message
-    };
-  }
+  return { success: true, installed: false, version: null };
 });
-
-
 
 // ============================================================================
 // NATIVE PRINT ENGINE STATUS
 // ============================================================================
 
-// Check Native Print Engine status (pdf-lib + bundled SumatraPDF)
 ipcMain.handle('check-native-print-engine', async () => {
   try {
+    const isPdfToPrinterAvailable = nativePrintEngine.isPDFtoPrinterAvailable(isDev);
     const isSumatraAvailable = nativePrintEngine.isSumatraAvailable(isDev);
+    const pdfToPrinterPath = nativePrintEngine.getPDFtoPrinterPath(isDev);
     const sumatraPath = nativePrintEngine.getSumatraPath(isDev);
+    const available = isPdfToPrinterAvailable || isSumatraAvailable;
 
     return {
       success: true,
-      available: isSumatraAvailable,
+      available,
+      pdfToPrinterAvailable: isPdfToPrinterAvailable,
+      sumatraAvailable: isSumatraAvailable,
+      pdfToPrinterPath,
       sumatraPath,
-      engine: 'Native Print Engine (pdf-lib + bundled SumatraPDF)',
+      engine: 'Hybrid Vector Engine (pdf-lib + PDFtoPrinter + SumatraPDF)',
       features: {
         nupLayouts: true,
         paperSizeControl: true,
-        silentPrinting: isSumatraAvailable,
+        silentPrinting: available,
         colorModeControl: true,
-        duplexPrinting: true
+        duplexPrinting: isSumatraAvailable
       },
-      message: isSumatraAvailable
-        ? 'Native Print Engine ready - no external dependencies needed!'
-        : 'SumatraPDF.exe not found in extraResources folder. Please add it to enable silent printing.'
+      message: available
+        ? 'Hybrid Native Print Engine ready (PDFtoPrinter primary vector + SumatraPDF duplex/parallel helper)'
+        : 'No bundled print binaries found in extraResources folder.'
     };
   } catch (error) {
     console.error('Error checking Native Print Engine:', error);

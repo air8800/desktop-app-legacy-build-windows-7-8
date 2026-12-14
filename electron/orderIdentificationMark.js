@@ -1,6 +1,8 @@
 const fs = require('fs');
+const fetch = require('node-fetch');
 const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
 const QRCode = require('qrcode');
+const { getPaperDimensionsInPoints } = require('./paperSizeConfig');
 
 function getDisplayId(mark = {}) {
   if (mark.shopOrderNumber != null && mark.shopOrderNumber > 0) {
@@ -282,13 +284,8 @@ async function applyOrderIdentificationToPdfBytes(pdfBytes, mark, paperSize) {
   const font   = await pdfDoc.embedFont(StandardFonts.Helvetica);
 
   if (mode === 'SEPARATE_SLIP') {
-    const sizes = {
-      A3:     [841.89, 1190.55],
-      A4:     [595.28, 841.89],
-      Letter: [612, 792],
-      Legal:  [612, 1008],
-    };
-    const [w, h] = sizes[paperSize] || sizes.A4;
+    const dim = getPaperDimensionsInPoints(paperSize);
+    const [w, h] = [dim.width, dim.height];
     const slip = pdfDoc.insertPage(0, [w, h]);
     await drawBrandedSlipPage(pdfDoc, slip, w, h, label, mark.slipBranding || {});
   } else {

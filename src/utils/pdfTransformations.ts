@@ -3,16 +3,48 @@ import { getCachedPdfDocument } from './pdfUtils';
 import { PageSetting } from '../types';
 
 // Paper size dimensions in points (1 point = 1/72 inch)
-export const PAPER_SIZES = {
-  A3: { width: 842, height: 1191, label: 'A3 (297 Ã— 420 mm)' },
-  A4: { width: 595, height: 842, label: 'A4 (210 Ã— 297 mm)' },
-  A5: { width: 420, height: 595, label: 'A5 (148 Ã— 210 mm)' },
-  Letter: { width: 612, height: 792, label: 'Letter (8.5 Ã— 11 inches)' },
-  Legal: { width: 612, height: 1008, label: 'Legal (8.5 Ã— 14 inches)' },
-  Executive: { width: 522, height: 756, label: 'Executive (7.25 Ã— 10.5 inches)' }
-} as const;
+export const PAPER_SIZES: Record<string, { width: number; height: number; label: string }> = {
+  A2: { width: 1191, height: 1684, label: 'A2 (420 × 594 mm)' },
+  A3: { width: 842, height: 1191, label: 'A3 (297 × 420 mm)' },
+  A4: { width: 595, height: 842, label: 'A4 (210 × 297 mm)' },
+  A5: { width: 420, height: 595, label: 'A5 (148 × 210 mm)' },
+  A6: { width: 298, height: 420, label: 'A6 (105 × 148 mm)' },
+  B4: { width: 729, height: 1032, label: 'B4 (257 × 364 mm)' },
+  B5: { width: 516, height: 729, label: 'B5 (182 × 257 mm)' },
+  Letter: { width: 612, height: 792, label: 'Letter (8.5 × 11 inches)' },
+  Legal: { width: 612, height: 1008, label: 'Legal (8.5 × 14 inches)' },
+  Executive: { width: 522, height: 756, label: 'Executive (7.25 × 10.5 inches)' },
+  Statement: { width: 396, height: 612, label: 'Statement (5.5 × 8.5 inches)' },
+  Tabloid: { width: 792, height: 1224, label: 'Tabloid (11 × 17 inches)' }
+};
 
 export type PaperSizeKey = keyof typeof PAPER_SIZES;
+
+export const getPreviewPaperDimensions = (paperSize: string): { width: number; height: number; label: string } => {
+  if (PAPER_SIZES[paperSize]) return PAPER_SIZES[paperSize];
+  const ci = Object.keys(PAPER_SIZES).find((k) => k.toLowerCase() === String(paperSize || '').toLowerCase());
+  if (ci) return PAPER_SIZES[ci];
+  try {
+    const customRaw = localStorage.getItem('custom-paper-sizes');
+    if (customRaw) {
+      const list = JSON.parse(customRaw);
+      if (Array.isArray(list)) {
+        const match = list.find((s: any) => s && (s.key === paperSize || s.name === paperSize));
+        if (match && Number(match.width) > 0 && Number(match.height) > 0) {
+          const factor = match.unit === 'in' ? 72 : 72 / 25.4;
+          return {
+            width: Math.round(Number(match.width) * factor),
+            height: Math.round(Number(match.height) * factor),
+            label: `${match.name || match.key} (${match.width} × ${match.height} ${match.unit || 'mm'})`,
+          };
+        }
+      }
+    }
+  } catch {
+    // ignore storage parse issues
+  }
+  return PAPER_SIZES.A4;
+};
 
 /**
  * Get the list of pages that are actually active (not excluded)
@@ -526,7 +558,7 @@ export const calculateNupLayout = (
   margin: number;
   gap: number;
 } => {
-  const paper = PAPER_SIZES[paperSize];
+  const paper = getPreviewPaperDimensions(String(paperSize));
   let paperWidth = paper.width;
   let paperHeight = paper.height;
 
@@ -535,9 +567,10 @@ export const calculateNupLayout = (
     [paperWidth, paperHeight] = [paperHeight, paperWidth];
   }
 
-  // Define margin and gap
-  const margin = 36; // 0.5 inch margin
-  const gap = 18; // 0.25 inch gap between pages
+  // Define margin and gap (match nativePrintEngine createNupLayout proportionally)
+  const shortSide = Math.min(paperWidth, paperHeight);
+  const margin = shortSide < 300 ? Math.round(shortSide * 0.06) : 36;
+  const gap = shortSide < 300 ? Math.round(shortSide * 0.03) : 18;
 
   let columns = 1;
   let rows = 1;
@@ -885,7 +918,7 @@ export const drawPaperBoundary = (
   const context = canvas.getContext('2d');
   if (!context) return;
 
-  const paper = PAPER_SIZES[paperSize];
+  const paper = getPreviewPaperDimensions(String(paperSize));
   const devicePixelRatio = window.devicePixelRatio || 1;
   const displayScale = scale * devicePixelRatio;
 
@@ -901,7 +934,7 @@ export const drawPaperBoundary = (
   // Add paper size label
   context.fillStyle = '#2563eb';
   context.font = `bold ${12 * displayScale}px Arial`;
-  const label = PAPER_SIZES[paperSize].label;
+  const label = paper.label;
   context.fillText(label, 10 * displayScale, 20 * displayScale);
 
   // Restore context state
@@ -936,8 +969,7 @@ export const calculatePaperOptimalScale = (
   containerWidth: number,
   containerHeight: number
 ): number => {
-  const paper = PAPER_SIZES[paperSize];
-  if (!paper) return 1.0;
+  const paper = getPreviewPaperDimensions(String(paperSize));
 
   const scaleX = (containerWidth * 0.85) / paper.width;
   const scaleY = (containerHeight * 0.85) / paper.height;
@@ -972,8 +1004,7 @@ export const renderSinglePageOnPaper = async (
   keepColor: boolean = true
 ): Promise<void> => {
   try {
-    const paper = PAPER_SIZES[paperSize];
-    if (!paper) throw new Error(`Unknown paper size: ${paperSize}`);
+    const paper = getPreviewPaperDimensions(String(paperSize));
 
     const pdfDocument = await getCachedPdfDocument(fileUrl);
     if (pageNumber < 1 || pageNumber > pdfDocument.numPages) {

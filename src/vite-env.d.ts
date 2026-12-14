@@ -5,9 +5,10 @@ interface Window {
     saveQRImage: (imageData: string) => Promise<{ success: boolean, error?: string }>;
     getQRImage: () => Promise<{ success: boolean, data: string | null, error?: string }>;
     uploadQRImage: () => Promise<{ success: boolean, path?: string, error?: string }>;
-    getPrinters: () => Promise<{ success: boolean, printers: Array<{ name: string, status: string, default: boolean, supportedPaperSizes?: string[] }>, error?: string }>;
+    getPrinters: () => Promise<{ success: boolean, printers: Array<{ name: string, status: string, isVirtual?: boolean, default: boolean, supportedPaperSizes?: string[], supportsColor?: boolean }>, error?: string }>;
+    getPrinterQueues?: () => Promise<{ success: boolean, queues: Record<string, { activeJobs: number, hasError: boolean, errorText: string | null }>, error?: string }>;
 
-    // 🔥 FIXED: Print job functions with paper size support
+    // Print job functions with paper size & margin support
     downloadAndPrintFile: (
       fileUrl: string,
       filename: string,
@@ -27,8 +28,13 @@ interface Window {
           shopWebUrl?: string;
           qrImageUrl?: string | null;
         } | null;
+      } | null,
+      printPrefs?: {
+        margin?: 'off' | 'low' | 'normal' | number;
+        selectedPages?: number[] | null;
+        preferEngine?: 'sumatra' | 'pdftoprinter' | null;
       } | null
-    ) => Promise<{ success: boolean, message?: string, filePath?: string, printCommand?: string, paperSize?: string, error?: string }>;
+    ) => Promise<{ success: boolean, engine?: string, message?: string, filePath?: string, printCommand?: string, paperSize?: string, error?: string }>;
 
     // 🔥 ENHANCED: Test printer function with paper size
     testPrint: (printerName: string, paperSize?: string) =>
@@ -51,15 +57,25 @@ interface Window {
     getAvailablePaperSizes: () => Promise<{ success: boolean, paperSizes?: Array<{ key: string, name: string, description: string, width: number, height: number, unit: string }>, error?: string }>;
     registerCustomPaperSizes: (sizes: any[]) => Promise<{ success: boolean, error?: string }>;
 
-    // 🔥 NEW: Direct Windows printing
-    directPrintWindows: (filePath: string, printerName: string, paperSize: string, copies: number, colorMode?: string, printType?: string, nupPages?: number, nupOrientation?: string) =>
-      Promise<{ success: boolean, message?: string, error?: string }>;
+    // Direct Windows printing
+    directPrintWindows: (filePath: string, printerName: string, paperSize: string, copies: number, colorMode?: string, printType?: string, nupPages?: number, nupOrientation?: string, orderMark?: any, printPrefs?: any) =>
+      Promise<{ success: boolean, engine?: string, message?: string, error?: string }>;
 
     // 🔥 NEW: PDF functions
     getPdfInfo: (filePath: string) => Promise<{ success: boolean, info?: any, error?: string }>;
     printPdf: (filePath: string, printerName: string, paperSize: string, copies: number, colorMode?: string, printType?: string, nupPages?: number, nupOrientation?: string) =>
       Promise<{ success: boolean, message?: string, error?: string }>;
     findPdfReaders: () => Promise<{ success: boolean, readers?: any, error?: string }>;
+
+    checkNativePrintEngine?: () => Promise<{
+      success: boolean;
+      available?: boolean;
+      pdfToPrinterAvailable?: boolean;
+      sumatraAvailable?: boolean;
+      engine?: string;
+      message?: string;
+      error?: string;
+    }>;
 
     // 🔥 NEW: MuPDF functions
     checkMuPDFInstalled: () => Promise<{ success: boolean, installed: boolean, version?: string, error?: string }>;

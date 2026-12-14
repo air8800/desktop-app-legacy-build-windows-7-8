@@ -10,10 +10,11 @@ contextBridge.exposeInMainWorld(
 
     // Printer functions
     getPrinters: () => ipcRenderer.invoke("get-printers"),
+    getPrinterQueues: () => ipcRenderer.invoke("get-printer-queues"),
 
-    // Print job functions with paper size support
-    downloadAndPrintFile: (fileUrl, filename, printerName, copies, paperSize, colorMode, printType, nupPages, nupOrientation, orderMark) =>
-      ipcRenderer.invoke("download-and-print-file", fileUrl, filename, printerName, copies, paperSize, colorMode, printType, nupPages, nupOrientation, orderMark),
+    // Print job functions with paper size & margin support
+    downloadAndPrintFile: (fileUrl, filename, printerName, copies, paperSize, colorMode, printType, nupPages, nupOrientation, orderMark, printPrefs) =>
+      ipcRenderer.invoke("download-and-print-file", fileUrl, filename, printerName, copies, paperSize, colorMode, printType, nupPages, nupOrientation, orderMark, printPrefs),
 
     // Test printer function with paper size
     testPrint: (printerName, paperSize) =>
@@ -35,8 +36,8 @@ contextBridge.exposeInMainWorld(
     registerCustomPaperSizes: (sizes) => ipcRenderer.invoke("register-custom-paper-sizes", sizes),
 
     // Direct Windows printing function
-    directPrintWindows: (filePath, printerName, paperSize, copies, colorMode, printType, nupPages, nupOrientation) =>
-      ipcRenderer.invoke("direct-print-windows", filePath, printerName, paperSize, copies, colorMode, printType, nupPages, nupOrientation),
+    directPrintWindows: (filePath, printerName, paperSize, copies, colorMode, printType, nupPages, nupOrientation, orderMark, printPrefs) =>
+      ipcRenderer.invoke("direct-print-windows", filePath, printerName, paperSize, copies, colorMode, printType, nupPages, nupOrientation, orderMark, printPrefs),
 
     // Test print functions for different paper sizes
     createTestImage: (paperSize) => ipcRenderer.invoke("create-test-image", paperSize),
@@ -53,7 +54,10 @@ contextBridge.exposeInMainWorld(
     getPdfInfo: (filePath) => ipcRenderer.invoke("get-pdf-info", filePath),
     findPdfReaders: () => ipcRenderer.invoke("find-pdf-readers"),
 
-    // MuPDF functions
+    // Hybrid Print Engine status
+    checkNativePrintEngine: () => ipcRenderer.invoke("check-native-print-engine"),
+
+    // MuPDF functions (legacy compatibility)
     checkMuPDFInstalled: () => ipcRenderer.invoke("check-mupdf-installed"),
 
     // cpdf functions
