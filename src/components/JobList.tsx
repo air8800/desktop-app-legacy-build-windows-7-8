@@ -2788,11 +2788,20 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                 Copies
               </label>
               <input
-                type="number"
-                min="1"
-                max="100"
-                value={selectedCopies}
-                onChange={(e) => setSelectedCopies(parseInt(e.target.value) || 1)}
+                type="text"
+                inputMode="numeric"
+                value={selectedCopies === 0 ? '' : selectedCopies}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/[^0-9]/g, '');
+                  if (digits === '') {
+                    setSelectedCopies(0);
+                  } else {
+                    setSelectedCopies(Math.min(999, Math.max(1, parseInt(digits, 10))));
+                  }
+                }}
+                onBlur={() => {
+                  if (!selectedCopies || selectedCopies < 1) setSelectedCopies(1);
+                }}
                 className="w-full px-3 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg"
               />
             </div>

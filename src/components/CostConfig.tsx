@@ -811,10 +811,21 @@ const CostConfig: React.FC<CostConfigProps> = ({
                           <div className="form-group">
                             <label className="form-label">Min Quantity</label>
                             <input
-                              type="number"
-                              min="1"
-                              value={editingTierData?.minQuantity || 1}
-                              onChange={(e) => setEditingTierData(prev => ({ ...prev, minQuantity: parseInt(e.target.value) || 1 }))}
+                              type="text"
+                              inputMode="numeric"
+                              value={editingTierData?.minQuantity === '' ? '' : (editingTierData?.minQuantity ?? '')}
+                              onChange={(e) => {
+                                const digits = e.target.value.replace(/[^0-9]/g, '');
+                                setEditingTierData(prev => ({
+                                  ...prev,
+                                  minQuantity: digits === '' ? '' : parseInt(digits, 10)
+                                }));
+                              }}
+                              onBlur={() => {
+                                if (!editingTierData?.minQuantity || Number(editingTierData.minQuantity) < 1) {
+                                  setEditingTierData(prev => ({ ...prev, minQuantity: 1 }));
+                                }
+                              }}
                               className="input cursor-visible"
                               onClick={(e) => e.stopPropagation()}
                             />
@@ -983,11 +994,22 @@ const CostConfig: React.FC<CostConfigProps> = ({
                   <div className="form-group">
                     <label className="form-label">Min Quantity</label>
                     <input
-                      type="number"
-                      min="1"
+                      type="text"
+                      inputMode="numeric"
                       placeholder="1"
-                      value={newTier.minQuantity}
-                      onChange={(e) => setNewTier({ ...newTier, minQuantity: parseInt(e.target.value) || 1 })}
+                      value={(newTier.minQuantity as any) === '' || newTier.minQuantity === 0 ? '' : newTier.minQuantity}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/[^0-9]/g, '');
+                        setNewTier({
+                          ...newTier,
+                          minQuantity: (digits === '' ? '' : parseInt(digits, 10)) as any
+                        });
+                      }}
+                      onBlur={() => {
+                        if (!newTier.minQuantity || Number(newTier.minQuantity) < 1) {
+                          setNewTier({ ...newTier, minQuantity: 1 });
+                        }
+                      }}
                       className="input cursor-visible"
                     />
                   </div>

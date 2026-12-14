@@ -227,11 +227,11 @@ export const applyScanCleanFilter = (
   }
 
   const sNorm = clampedStrength / 100;
-  // White point: lifts shadowed paper & dark corner gradients to clean white without crushing fold/edge digits
-  const whiteCutoff = 0.87 - 0.17 * sNorm;
-  const blackFloor = 0.14 + 0.14 * sNorm;
+  // Progressive curve starting near neutral at 0% so 5% / 9% / 14% / 20% clean gently without over-bleaching
+  const whiteCutoff = 0.96 - 0.28 * sNorm;
+  const blackFloor = 0.03 + 0.22 * sNorm;
   const invSpan = 1 / Math.max(0.10, whiteCutoff - blackFloor);
-  const contrastGamma = 1.04 + 0.36 * sNorm;
+  const contrastGamma = 1.00 + 0.40 * sNorm;
 
   for (let y = 0; y < h; y++) {
     const fy = (y + 0.5) / cellH - 0.5;
@@ -416,9 +416,10 @@ export const analyzeCanvasForDarkScan = (canvas: HTMLCanvasElement): number => {
     return 0;
   }
 
-  if (medianPaper >= 198 && edgeMean >= 165) return 48; // Light
-  if (medianPaper >= 152 && edgeMean >= 120) return 68; // Med
-  return 86; // Strong
+  // Keep Auto dark cleanup gentle and strictly capped at 20% max (user can manually increase beyond 20%)
+  if (medianPaper >= 198 && edgeMean >= 165) return 7;
+  if (medianPaper >= 152 && edgeMean >= 120) return 12;
+  return 20;
 };
 
 /**
@@ -679,6 +680,115 @@ export const renderHighQualityPdfPage = async (
     console.error('Error rendering high-quality PDF page:', error);
     throw error;
   }
+};
+
+/**
+ * Renders an unclipped single-page PDF bitmap (crop + rotation + scan-clean ready)
+ * for smooth GPU drag/scale previews inside a clipped paper frame in PdfPreview.
+ */
+export const renderSinglePageContentBitmap = async (
+  fileUrl: string,
+  pageNumber: number,
+  targetCanvas: HTMLCanvasElement,
+  paperSize: PaperSizeKey,
+  scale: number = 1.0,
+  devicePixelRatio: number = 1.0,
+  marginFactor: number = 0.92,
+  contentScale?: PageSetting<number>,
+  contentRotation?: PageSetting<number>,
+  contentCrop?: PageSetting<CropRect | null>,
+  scanClean?: PageSetting<number>,
+  keepColor: boolean = true
+): Promise<{ baseDrawW: number; baseDrawH: number; paperWidth: number; paperHeight: number }> => {
+  const pdfDocument = await getCachedPdfDocument(fileUrl);
+  const paper = getPaperDimensions(paperSize);
+  const pScale = Math.max(0.5, contentScale?.overrides?.[pageNumber] ?? contentScale?.global ?? 1.0);
+  const pRotation = contentRotation?.overrides?.[pageNumber] ?? contentRotation?.global ?? 0;
+  const pCrop = contentCrop?.overrides?.[pageNumber] ?? contentCrop?.global ?? null;
+
+  const page = await pdfDocument.getPage(pageNumber);
+  const absoluteRotation = (page.rotate + pRotation) % 360;
+  const baseViewport = page.getViewport({ scale: 1.0, rotation: absoluteRotation });
+
+  const contentW = baseViewport.width;
+  const contentH = baseViewport.height;
+  let effectiveW = contentW;
+  let effectiveH = contentH;
+  let pdfCrop: { x: number; y: number; w: number; h: number } | null = null;
+
+  if (pCrop) {
+    let cx = pCrop.x, cy = pCrop.y, cw = pCrop.width, ch = pCrop.height;
+    if (absoluteRotation === 90) {
+      cx = 1 - pCrop.y - pCrop.height;
+      cy = pCrop.x;
+      cw = pCrop.height;
+      ch = pCrop.width;
+    } else if (absoluteRotation === 180) {
+      cx = 1 - pCrop.x - pCrop.width;
+      cy = 1 - pCrop.y - pCrop.height;
+    } else if (absoluteRotation === 270) {
+      cx = pCrop.y;
+      cy = 1 - pCrop.x - pCrop.width;
+      cw = pCrop.height;
+      ch = pCrop.width;
+    }
+    pdfCrop = { x: cx, y: cy, w: cw, h: ch };
+    effectiveW = cw * contentW;
+    effectiveH = ch * contentH;
+  }
+
+  const baseFitScale = Math.min((paper.width * marginFactor) / effectiveW, (paper.height * marginFactor) / effectiveH);
+  const baseDrawW = effectiveW * baseFitScale;
+  const baseDrawH = effectiveH * baseFitScale;
+
+  // Render full unclipped page bitmap scaled cleanly for current zoom & content scale (capped to keep GPU sharp without freezing)
+  const qualityMultiplier = Math.min(1.5, devicePixelRatio);
+  const renderScaleFactor = Math.min(baseFitScale * Math.max(1.0, pScale) * scale * qualityMultiplier, baseFitScale * 4.5);
+  const fullViewport = page.getViewport({ scale: renderScaleFactor, rotation: absoluteRotation });
+
+  const fullTempCanvas = document.createElement('canvas');
+  fullTempCanvas.width = Math.max(1, Math.round(fullViewport.width));
+  fullTempCanvas.height = Math.max(1, Math.round(fullViewport.height));
+  const tempCtx = fullTempCanvas.getContext('2d');
+  if (!tempCtx) throw new Error('Could not get temp canvas context');
+
+  tempCtx.imageSmoothingEnabled = true;
+  tempCtx.imageSmoothingQuality = 'high';
+  await page.render({
+    canvasContext: tempCtx,
+    viewport: fullViewport,
+    intent: 'display',
+    annotationMode: 0
+  }).promise;
+
+  const pScanClean = scanClean?.overrides?.[pageNumber] ?? scanClean?.global ?? 0;
+  if (pScanClean > 0) {
+    applyScanCleanFilter(fullTempCanvas, pScanClean, keepColor);
+  }
+
+  let sx = 0, sy = 0, sw = fullTempCanvas.width, sh = fullTempCanvas.height;
+  if (pdfCrop) {
+    sx = Math.max(0, Math.round(pdfCrop.x * fullTempCanvas.width));
+    sy = Math.max(0, Math.round(pdfCrop.y * fullTempCanvas.height));
+    sw = Math.max(1, Math.round(pdfCrop.w * fullTempCanvas.width));
+    sh = Math.max(1, Math.round(pdfCrop.h * fullTempCanvas.height));
+  }
+
+  targetCanvas.width = sw;
+  targetCanvas.height = sh;
+  const outCtx = targetCanvas.getContext('2d');
+  if (!outCtx) throw new Error('Could not get content canvas context');
+  outCtx.clearRect(0, 0, sw, sh);
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.imageSmoothingQuality = 'high';
+  outCtx.drawImage(fullTempCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  return {
+    baseDrawW,
+    baseDrawH,
+    paperWidth: paper.width,
+    paperHeight: paper.height
+  };
 };
 
 /**

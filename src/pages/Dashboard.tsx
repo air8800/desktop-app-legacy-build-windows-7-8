@@ -416,7 +416,7 @@ const Dashboard: React.FC = () => {
     const handleOnline = () => {
       if (!mountedRef.current) return;
       lastAutoRefreshAt = Date.now();
-      loadJobs();
+      void loadJobs(true);
       if (!pollingIntervalRef.current) {
         setupRealTimeAndPolling();
       }
@@ -425,7 +425,7 @@ const Dashboard: React.FC = () => {
       if (!mountedRef.current) return;
       if (Date.now() - lastAutoRefreshAt > 15000) {
         lastAutoRefreshAt = Date.now();
-        loadJobs();
+        void loadJobs(true);
       }
     };
     window.addEventListener('online', handleOnline);
@@ -922,16 +922,23 @@ const Dashboard: React.FC = () => {
 
   }, [jobs, downloadedFilePaths, downloadingFiles]);
 
-  const loadJobs = async () => {
-    if (!isRefreshing) {
+  const hasLoadedOnceRef = useRef(false);
+
+  const loadJobs = async (background = false) => {
+    const showBlockingLoader = !background && !hasLoadedOnceRef.current && !isRefreshing && jobsRef.current.length === 0;
+    if (showBlockingLoader) {
       setIsLoading(true);
     }
-    setError(null);
+    if (!background) {
+      setError(null);
+    }
 
     try {
       const sessionSync = await ensureValidSupabaseSession();
       if (!sessionSync.ok && sessionSync.authExpired) {
-        setError('Your login session expired. Please sign in again.');
+        if (!hasLoadedOnceRef.current && jobsRef.current.length === 0) {
+          setError('Your login session expired. Please sign in again.');
+        }
         setConnectionStatus('disconnected');
         return;
       }
@@ -1045,6 +1052,7 @@ const Dashboard: React.FC = () => {
         });
         setLastJobCount(rawData.length);
         setConnectionStatus('connected');
+        hasLoadedOnceRef.current = true;
 
         // NOTE: Auto-download is now handled by the reactive useEffect below
 
@@ -1054,10 +1062,11 @@ const Dashboard: React.FC = () => {
         console.log('📭 No jobs found for this shop');
         setJobs([]);
         setLastJobCount(0);
+        hasLoadedOnceRef.current = true;
       }
     } catch (error) {
       console.error('❌ Error loading jobs:', error);
-      if (jobsRef.current.length === 0) {
+      if (!hasLoadedOnceRef.current && jobsRef.current.length === 0) {
         setError('An unexpected error occurred while loading orders.');
       }
       setConnectionStatus('disconnected');
@@ -1068,7 +1077,7 @@ const Dashboard: React.FC = () => {
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
-    await loadJobs();
+    await loadJobs(true);
     // Also clean up old files during refresh
     await cleanupOldFiles();
     setIsRefreshing(false);

@@ -3,6 +3,7 @@ import { getPdfPageCount, getScaledPageDimensions } from '../utils/pdfUtils';
 import {
   renderNupPreview,
   renderSinglePageOnPaper,
+  renderSinglePageContentBitmap,
   applyGrayscaleFilter,
   applyScanCleanToPdfBytes,
   detectPdfDarkScanStrength,
@@ -115,6 +116,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const [printerName, setPrinterName] = useState('');
   const [paperSize, setPaperSize] = useState(jobData?.paper_size || 'A4');
   const [copies, setCopies] = useState(jobData?.copies || 1);
+  const [copiesInput, setCopiesInput] = useState(String(jobData?.copies || 1));
   const [colorMode, setColorMode] = useState<'BW' | 'Color'>(jobData?.color_mode || 'BW');
   const [printType, setPrintType] = useState<'Single' | 'Double'>(jobData?.print_type || 'Single');
   const [nupPages, setNupPages] = useState<number>(jobData?.pages_per_sheet || 1); // 1, 2, 4, 6, 9
@@ -144,7 +146,13 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const cropOverlayCurrentCropRef = useRef<CropRect | null>(null);
   const [marginSetting, setMarginSetting] = useState<'off' | 'low' | 'normal'>(jobData?.margin || 'normal');
 
-  // Drag state (GPU transform during drag -> commit to React/PDF render once on release)
+  // Live GPU preview state for smooth 60fps content scaling & zero-clipping single-page bitmap bounds
+  const [draftContentScale, setDraftContentScale] = useState<number | null>(null);
+  const scaleCommitTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const [singleContentDims, setSingleContentDims] = useState<{ baseDrawW: number; baseDrawH: number } | null>(null);
+  const isManualZoomRef = useRef(false);
+
+  // Drag state (GPU transform during drag -> commit once on release)
   const [isDragging, setIsDragging] = useState(false);
   const dragStartRef = useRef({
     x: 0,
@@ -155,6 +163,10 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
     pendingOffsetY: 0,
     rafId: 0
   });
+
+  useEffect(() => {
+    setCopiesInput(String(copies));
+  }, [copies]);
 
   // Helper to update a PageSetting based on editMode
   const updateSetting = <T,>(
@@ -391,7 +403,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       // OPTIMIZATION: Progressive rendering for instant feedback
       // First render at low quality (fast), then enhance to high quality
       const isFirstPage = currentSheet === 1 && scale === optimalScale;
-      const delay = isFirstPage ? 0 : 5;
+    const delay = isFirstPage ? 0 : (nupPages === 1 ? 30 : 20);
 
       renderTimeoutRef.current = setTimeout(() => {
         // Start with low quality render for instant preview
@@ -415,7 +427,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
         setIsEnhancing(false);
       }
     };
-  }, [currentSheet, scale, isLoading, error, fileUrl, totalPages, colorMode, printType, nupPages, nupOrientation, paperSize, optimalScale, isProcessing, marginSetting, contentScale, contentRotation, contentOffsetX, contentOffsetY, scanClean, isCropMode ? null : contentCrop, isCropMode, excludedPages]);
+  }, [currentSheet, scale, isLoading, error, fileUrl, totalPages, colorMode, printType, nupPages, nupOrientation, paperSize, optimalScale, isProcessing, marginSetting, contentScale, contentRotation, nupPages > 1 ? contentOffsetX : null, nupPages > 1 ? contentOffsetY : null, scanClean, isCropMode ? null : contentCrop, isCropMode, excludedPages]);
   // Handle N-up mode change
   const handleNupChange = (newNupPages: number) => {
     setNupPages(newNupPages);
@@ -474,19 +486,15 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
     setError(null);
 
     try {
-      // 1. Calculate and set CSS dimensions explicitly (Fixes "Small -> Big" jump)
-      // We always set layout to the TARGET scale, not the render scale
-      // This ensures the box size is stable even if we render a low-res bitmap
+      // 1. Calculate paper box dimensions in CSS pixels
       let cssWidth = 0;
       let cssHeight = 0;
 
       if (nupPages > 1) {
         const layout = calculateNupLayout(paperSize as PaperSizeKey, nupPages, nupOrientation);
-        cssWidth = layout.paperWidth * scale; // Use state 'scale', not 'renderScale'
+        cssWidth = layout.paperWidth * scale;
         cssHeight = layout.paperHeight * scale;
       } else {
-        // For single page, use PAPER dimensions (not PDF page dimensions)
-        // This shows how content will fit on the selected paper
         const paper = getPreviewPaperDimensions(String(paperSize));
         cssWidth = paper.width * scale;
         cssHeight = paper.height * scale;
@@ -495,28 +503,18 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       // Check version before DOM update
       if (myVersion !== renderVersionRef.current) { renderLockRef.current = false; return; }
 
-      // Apply consistent CSS sizing BEFORE rendering
-      if (canvasRef.current) {
-        canvasRef.current.style.width = `${cssWidth}px`;
-        canvasRef.current.style.height = `${cssHeight}px`;
-      }
-
       // 2. Double Buffering: Render to Offscreen Canvas (Fixes "White Flash")
       const offscreenCanvas = document.createElement('canvas');
-      // For high quality single page, viewport handles sizing
-      // For N-up, renderNupPreview handles sizing based on logic
+      const renderScale = lowQuality ? Math.max(0.35, scale * 0.45) : scale;
+      const renderQuality = lowQuality ? 0.65 : (window.devicePixelRatio || 1);
 
-      const renderScale = lowQuality ? scale * 0.4 : scale; // Low quality bitmap scale
-      const renderQuality = lowQuality ? 0.5 : (window.devicePixelRatio || 1);
-
-      console.log('🎨 Rendering to offscreen buffer:', {
-        sheet: currentSheet,
-        scale: renderScale.toFixed(2),
-        quality: lowQuality ? 'low' : 'high',
-        cssSize: `${Math.round(cssWidth)}x${Math.round(cssHeight)}`
-      });
+      let singleDims: { baseDrawW: number; baseDrawH: number; paperWidth: number; paperHeight: number } | null = null;
 
       if (nupPages > 1) {
+        if (canvasRef.current) {
+          canvasRef.current.style.width = `${cssWidth}px`;
+          canvasRef.current.style.height = `${cssHeight}px`;
+        }
         const marginFactor = marginSetting === 'off' ? 1.0 : marginSetting === 'low' ? 0.97 : 0.92;
         await renderNupPreview(
           fileUrl,
@@ -539,21 +537,18 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           colorMode !== 'BW'
         );
       } else {
-        // Render single page fitted onto paper-sized canvas
+        // Render full unclipped single-page bitmap so drag/scale never clips content off-edge
         const marginFactor = marginSetting === 'off' ? 1.0 : marginSetting === 'low' ? 0.97 : 0.92;
-        await renderSinglePageOnPaper(
+        singleDims = await renderSinglePageContentBitmap(
           fileUrl,
           currentSheet,
           offscreenCanvas,
           paperSize as PaperSizeKey,
           renderScale,
           renderQuality,
-          true, // preventStyleResize: TRUE
           marginFactor,
           contentScale,
           contentRotation,
-          contentOffsetX,
-          contentOffsetY,
           isCropMode ? undefined : contentCrop,
           scanClean,
           colorMode !== 'BW'
@@ -569,14 +564,18 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
         return;
       }
 
-      const ctx = canvasRef.current.getContext('2d', { alpha: false });
+      if (singleDims) {
+        setSingleContentDims({ baseDrawW: singleDims.baseDrawW, baseDrawH: singleDims.baseDrawH });
+        if (canvasRef.current) {
+          canvasRef.current.style.width = `${singleDims.baseDrawW * scale}px`;
+          canvasRef.current.style.height = `${singleDims.baseDrawH * scale}px`;
+        }
+      }
+
+      const ctx = canvasRef.current.getContext('2d', { alpha: nupPages === 1 });
       if (ctx) {
-        // Resize main canvas to match offscreen buffer (bitmap size)
-        // Note: CSS size is already set and stable
         canvasRef.current.width = offscreenCanvas.width;
         canvasRef.current.height = offscreenCanvas.height;
-
-        // Draw content instantly
         ctx.drawImage(offscreenCanvas, 0, 0);
       }
 
@@ -585,8 +584,8 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
         applyGrayscaleFilter(canvasRef.current);
       }
 
-      // Reset temporary GPU drag translation now that the freshly positioned bitmap is painted
-      if (canvasRef.current) {
+      // Only clear temporary GPU drag translation in N-up mode (single-page transform holds position/scale)
+      if (canvasRef.current && nupPages > 1) {
         canvasRef.current.style.transform = '';
       }
 
@@ -641,11 +640,10 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
 
             // Calculate scale based on N-up setting
             if (nupPages > 1) {
-              // Always use landscape for N-up to show pages side-by-side
               newOptimalScale = calculateNupOptimalScale(
                 paperSize as PaperSizeKey,
                 nupPages,
-                'landscape',
+                nupOrientation,
                 containerWidth,
                 containerHeight
               );
@@ -659,7 +657,9 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             }
 
             setOptimalScale(newOptimalScale);
-            setScale(newOptimalScale);
+            if (!isManualZoomRef.current) {
+              setScale(newOptimalScale);
+            }
 
             console.log('📐 Optimal scale calculated:', {
               page: currentPage,
@@ -685,7 +685,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
     return () => window.removeEventListener('resize', handleResize);
   }, [currentPage, isLoading, error, fileUrl, totalPages, nupPages, nupOrientation, paperSize]);
 
-  // Handle fullscreen toggle
+  // Handle fullscreen toggle & clean unmount
   const [containerDims, setContainerDims] = useState<{ width: number; height: number } | null>(null);
   const [isLayoutReady, setIsLayoutReady] = useState(false);
 
@@ -699,30 +699,24 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
-      setIsLayoutReady(false); // Reset on unmount
     };
   }, [isFullscreen]);
 
   // NEW: Robust ResizeObserver for container
-  // This replaces window.resize listeners and manual bounding client rect checks
-  // It ensures we only calculate scale when the container is TRULY ready and sized
+  // It ensures we only recalculate fit scale without wiping manual zoom when scrollbars appear
   useEffect(() => {
     if (!viewerRef.current) return;
 
-    // Disconnect any previous observer if it exists (cleanup handled by return)
     const observer = new ResizeObserver((entries) => {
-      // Use requestAnimationFrame to throttle and avoid "ResizeObserver loop limit exceeded"
       window.requestAnimationFrame(() => {
         if (!entries.length) return;
 
         const entry = entries[0];
         const { width, height } = entry.contentRect;
 
-        // Only update if dimensions are valid and changed meaningfully (>1px)
         if (width > 0 && height > 0) {
           setContainerDims(prev => {
-            if (!prev || Math.abs(prev.width - width) > 1 || Math.abs(prev.height - height) > 1) {
-              console.log('📏 Container resized:', Math.round(width), 'x', Math.round(height));
+            if (!prev || Math.abs(prev.width - width) > 2 || Math.abs(prev.height - height) > 2) {
               return { width, height };
             }
             return prev;
@@ -733,19 +727,18 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
 
     observer.observe(viewerRef.current);
     return () => observer.disconnect();
-  }, []); // Empty dependency array = setup once on mount
+  }, []);
 
-  // Recalculate scale whenever container dimensions change
+  // Reset manual zoom lock when paper size, N-up layout, or file changes
+  useEffect(() => {
+    isManualZoomRef.current = false;
+  }, [fileUrl, paperSize, nupPages, nupOrientation]);
+
+  // Recalculate fit scale when container dimensions change (never override active manual zoom!)
   useEffect(() => {
     if (!containerDims || !fileUrl) return;
 
     const calculateScale = async () => {
-      // Reset layout readiness to ensure smooth entry animation
-      setIsLayoutReady(false);
-
-      // Don't modify scale if user is manually zooming (optional check, but safer to respect "Fit" logic initially)
-      // For now, we enforce "Fit" on resize as per standard PDF viewers
-
       let newOptimalScale = 1.0;
       const { width: containerWidth, height: containerHeight } = containerDims;
 
@@ -756,7 +749,6 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
       if (effectiveWidth <= 0 || effectiveHeight <= 0) return;
 
       try {
-        // Same logic as before, but triggered by reliable observer
         if (nupPages > 1) {
           newOptimalScale = calculateNupOptimalScale(
             paperSize as PaperSizeKey,
@@ -766,7 +758,6 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             effectiveHeight
           );
         } else {
-          // Use paper dimensions for scale calculation
           newOptimalScale = calculatePaperOptimalScale(
             paperSize as PaperSizeKey,
             effectiveWidth,
@@ -774,27 +765,27 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           );
         }
 
-        console.log('📐 Updating scale to fit:', newOptimalScale.toFixed(3));
-        setScale(newOptimalScale);
+        setOptimalScale(newOptimalScale);
+        if (!isManualZoomRef.current) {
+          setScale(newOptimalScale);
+        }
 
-        // Mark layout as ready - this reveals the canvas
-        // Double RAF + Timeout guarantees the browser paints "opacity-0" state first
-        // and adds a slight delay so the animation is perceptible
-        requestAnimationFrame(() => {
+        if (!isLayoutReady) {
           requestAnimationFrame(() => {
-            setTimeout(() => {
-              setIsLayoutReady(true);
-            }, 100);
+            requestAnimationFrame(() => {
+              setTimeout(() => {
+                setIsLayoutReady(true);
+              }, 60);
+            });
           });
-        });
-
+        }
       } catch (e) {
         console.warn('Silent scale calc error:', e);
       }
     };
 
     calculateScale();
-  }, [containerDims, fileUrl, nupPages, paperSize]);
+  }, [containerDims, fileUrl, nupPages, nupOrientation, paperSize]);
 
 
   const loadPdf = async () => {
@@ -859,7 +850,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           .then((strength) => {
             if (mySeq !== autoCleanSeqRef.current || manualScanCleanTouchedRef.current) return;
             if (strength > 0) {
-              setScanClean({ global: strength, overrides: {} });
+              setScanClean({ global: Math.min(20, strength), overrides: {} });
               setAutoScanStatus('applied');
             } else {
               setAutoScanStatus('clean');
@@ -932,34 +923,39 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
     }
   };
 
+  const minZoomScale = Math.max(0.15, optimalScale * 0.25);
+  const maxZoomScale = Math.max(3.5, optimalScale * 4.0);
+
   // Enhanced zoom handlers with percentage-based steps
   const handleZoomIn = () => {
+    isManualZoomRef.current = true;
     setScale(prevScale => {
-      // Use larger steps for better zoom control
-      const newScale = Math.min(prevScale * 1.25, 5.0);
-      console.log('🔍 Zoom In - Scale changed to:', newScale.toFixed(3), `(${Math.round(newScale * 100)}%)`);
+      const newScale = Math.min(prevScale * 1.25, maxZoomScale);
+      console.log('🔍 Zoom In - Scale changed to:', newScale.toFixed(3), `(${Math.round((newScale / optimalScale) * 100)}%)`);
       return newScale;
     });
   };
 
   const handleZoomOut = () => {
+    isManualZoomRef.current = true;
     setScale(prevScale => {
-      // Use larger steps for better zoom control
-      const newScale = Math.max(prevScale * 0.8, 0.3);
-      console.log('🔍 Zoom Out - Scale changed to:', newScale.toFixed(3), `(${Math.round(newScale * 100)}%)`);
+      const newScale = Math.max(prevScale * 0.8, minZoomScale);
+      console.log('🔍 Zoom Out - Scale changed to:', newScale.toFixed(3), `(${Math.round((newScale / optimalScale) * 100)}%)`);
       return newScale;
     });
   };
 
-  // Reset to optimal scale (100% page view)
+  // Reset to optimal scale (100% fit view)
   const handleResetZoom = () => {
+    isManualZoomRef.current = false;
     setScale(optimalScale);
-    console.log('🔍 Reset Zoom - Scale reset to optimal:', optimalScale.toFixed(3), `(${Math.round(optimalScale * 100)}%)`);
+    console.log('🔍 Reset Zoom - Scale reset to optimal:', optimalScale.toFixed(3), '(100%)');
   };
 
   // Set specific zoom level
   const setZoomLevel = (level: number) => {
-    const newScale = optimalScale * (level / 100);
+    isManualZoomRef.current = level !== 100;
+    const newScale = Math.min(maxZoomScale, Math.max(minZoomScale, optimalScale * (level / 100)));
     setScale(newScale);
     console.log('🔍 Zoom Level Set:', `${level}%`, `(scale: ${newScale.toFixed(3)})`);
   };
@@ -1100,7 +1096,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
           {/* Zoom controls */}
           <button
             onClick={handleZoomOut}
-            disabled={scale <= 0.3}
+            disabled={scale <= minZoomScale + 0.005}
             className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             title="Zoom Out (Ctrl+-)"
           >
@@ -1136,7 +1132,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
 
           <button
             onClick={handleZoomIn}
-            disabled={scale >= 3.0}
+            disabled={scale >= maxZoomScale - 0.005}
             className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             title="Zoom In (Ctrl++)"
           >
@@ -1330,16 +1326,20 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
 
         {/* PDF Viewer - Takes most of the space */}
         <div
-          className={`flex-1 overflow-auto bg-gray-100 dark:bg-gray-700 flex items-center justify-center p-4 relative ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+          className={`flex-1 overflow-auto bg-gray-100 dark:bg-gray-700 p-4 relative ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
           ref={viewerRef}
+          onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey) {
+              e.preventDefault();
+              if (e.deltaY < 0) handleZoomIn();
+              else if (e.deltaY > 0) handleZoomOut();
+            }
+          }}
           onPointerDown={(e) => {
             if (isCropMode) return; // Disable drag when cropping
-            
-            // Allow middle click (button 1) to pan, OR if edit mode is active and we click on canvas
             if (e.button !== 0) return; // Only left click
-            // Don't start drag if clicking on interactive elements or if not loaded
             if (isLoading || error) return;
-            
+
             const startOffX = contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global;
             const startOffY = contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global;
             if (dragStartRef.current.rafId) {
@@ -1363,14 +1363,24 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             const dx = e.clientX - dragStartRef.current.x;
             const dy = e.clientY - dragStartRef.current.y;
 
-            dragStartRef.current.pendingOffsetX = dragStartRef.current.initialOffsetX + (dx / scale);
-            dragStartRef.current.pendingOffsetY = dragStartRef.current.initialOffsetY + (dy / scale);
+            const nextOffX = dragStartRef.current.initialOffsetX + (dx / scale);
+            const nextOffY = dragStartRef.current.initialOffsetY + (dy / scale);
+            dragStartRef.current.pendingOffsetX = nextOffX;
+            dragStartRef.current.pendingOffsetY = nextOffY;
+
+            const activeCScale = draftContentScale ?? (contentScale.overrides[currentSheet] ?? contentScale.global);
 
             if (!dragStartRef.current.rafId) {
               dragStartRef.current.rafId = requestAnimationFrame(() => {
                 dragStartRef.current.rafId = 0;
                 if (canvasRef.current) {
-                  canvasRef.current.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+                  if (nupPages === 1) {
+                    const tx = nextOffX * scale;
+                    const ty = nextOffY * scale;
+                    canvasRef.current.style.transform = `translate(calc(-50% + ${tx}px), calc(-50% + ${ty}px)) scale(${activeCScale})`;
+                  } else {
+                    canvasRef.current.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+                  }
                 }
               });
             }
@@ -1388,7 +1398,14 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
               updateSetting(setContentOffsetX, pendingOffsetX, currentSheet);
               updateSetting(setContentOffsetY, pendingOffsetY, currentSheet);
             } else if (canvasRef.current) {
-              canvasRef.current.style.transform = '';
+              if (nupPages === 1) {
+                const activeCScale = draftContentScale ?? (contentScale.overrides[currentSheet] ?? contentScale.global);
+                const tx = initialOffsetX * scale;
+                const ty = initialOffsetY * scale;
+                canvasRef.current.style.transform = `translate(calc(-50% + ${tx}px), calc(-50% + ${ty}px)) scale(${activeCScale})`;
+              } else {
+                canvasRef.current.style.transform = '';
+              }
             }
           }}
           onPointerCancel={(e) => {
@@ -1400,7 +1417,14 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             }
             try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
             if (canvasRef.current) {
-              canvasRef.current.style.transform = '';
+              if (nupPages === 1) {
+                const activeCScale = draftContentScale ?? (contentScale.overrides[currentSheet] ?? contentScale.global);
+                const tx = dragStartRef.current.initialOffsetX * scale;
+                const ty = dragStartRef.current.initialOffsetY * scale;
+                canvasRef.current.style.transform = `translate(calc(-50% + ${tx}px), calc(-50% + ${ty}px)) scale(${activeCScale})`;
+              } else {
+                canvasRef.current.style.transform = '';
+              }
             }
           }}
         >
@@ -1490,28 +1514,68 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
             </>
           )}
 
-          <div
-            className={`shadow-xl bg-white rounded-lg overflow-hidden relative transition-all duration-700 ease-[cubic-bezier(0.25,1,0.5,1)] transform ${isLayoutReady ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-8 scale-95'}`}
-          >
-            <canvas
-              ref={canvasRef}
-              className="block"
-              style={{
-                touchAction: 'none',
-                willChange: isDragging ? 'transform' : 'auto'
-              }}
-            />
-            {isCropMode && (
-              <CropOverlay
-                initialCrop={cropOverlayInitialCrop}
-                onCropChange={(crop) => {
-                  cropOverlayCurrentCropRef.current = crop;
-                }}
-                onApply={() => {}}
-                onClose={() => {}}
-              />
-            )}
-          </div>
+          {(() => {
+            const paperBoxDims = nupPages > 1
+              ? (() => {
+                  const layout = calculateNupLayout(paperSize as PaperSizeKey, nupPages, nupOrientation);
+                  return { width: layout.paperWidth * scale, height: layout.paperHeight * scale };
+                })()
+              : (() => {
+                  const p = getPreviewPaperDimensions(String(paperSize));
+                  return { width: p.width * scale, height: p.height * scale };
+                })();
+
+            const committedScaleVal = contentScale.overrides[currentSheet] ?? contentScale.global;
+            const activeContentScale = draftContentScale ?? committedScaleVal;
+            const activeOffsetX = contentOffsetX.overrides[currentSheet] ?? contentOffsetX.global;
+            const activeOffsetY = contentOffsetY.overrides[currentSheet] ?? contentOffsetY.global;
+
+            const singleStyle: React.CSSProperties = nupPages === 1 && singleContentDims
+              ? {
+                  position: 'absolute',
+                  left: '50%',
+                  top: '50%',
+                  width: `${singleContentDims.baseDrawW * scale}px`,
+                  height: `${singleContentDims.baseDrawH * scale}px`,
+                  transformOrigin: 'center center',
+                  transform: `translate(calc(-50% + ${activeOffsetX * scale}px), calc(-50% + ${activeOffsetY * scale}px)) scale(${activeContentScale})`,
+                  touchAction: 'none',
+                  willChange: isDragging || draftContentScale !== null ? 'transform' : 'auto'
+                }
+              : {
+                  touchAction: 'none',
+                  transformOrigin: 'center center',
+                  transform: nupPages > 1 && draftContentScale !== null && committedScaleVal > 0
+                    ? `scale(${draftContentScale / committedScaleVal})`
+                    : undefined,
+                  willChange: isDragging || draftContentScale !== null ? 'transform' : 'auto'
+                };
+
+            return (
+              <div className="min-w-full min-h-full flex">
+                <div
+                  style={{ width: `${paperBoxDims.width}px`, height: `${paperBoxDims.height}px` }}
+                  className={`m-auto shadow-xl bg-white rounded-lg overflow-hidden border border-gray-300 dark:border-gray-600 relative transition-opacity duration-300 flex-shrink-0 ${isLayoutReady ? 'opacity-100' : 'opacity-0'}`}
+                >
+                  <canvas
+                    ref={canvasRef}
+                    className="block"
+                    style={singleStyle}
+                  />
+                  {isCropMode && (
+                    <CropOverlay
+                      initialCrop={cropOverlayInitialCrop}
+                      onCropChange={(crop) => {
+                        cropOverlayCurrentCropRef.current = crop;
+                      }}
+                      onApply={() => {}}
+                      onClose={() => {}}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Organized Print Settings Panel - Right sidebar */}
@@ -1571,11 +1635,23 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     Copies
                   </label>
                   <input
-                    type="number"
-                    min="1"
-                    max="100"
-                    value={copies}
-                    onChange={(e) => setCopies(parseInt(e.target.value) || 1)}
+                    type="text"
+                    inputMode="numeric"
+                    value={copiesInput}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/[^0-9]/g, '');
+                      setCopiesInput(digits);
+                      if (digits !== '') {
+                        const parsed = Math.min(999, Math.max(1, parseInt(digits, 10)));
+                        setCopies(parsed);
+                      }
+                    }}
+                    onBlur={() => {
+                      const parsed = parseInt(copiesInput, 10);
+                      const valid = Number.isFinite(parsed) && parsed >= 1 ? Math.min(999, parsed) : (copies || 1);
+                      setCopies(valid);
+                      setCopiesInput(String(valid));
+                    }}
                     className="w-full px-2.5 py-2 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 tabular-nums"
                   />
                 </div>
@@ -1740,6 +1816,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    setDraftContentScale(null);
                     setContentScale({ global: 1.0, overrides: {} });
                     setContentRotation({ global: 0, overrides: {} });
                     setContentOffsetX({ global: 0, overrides: {} });
@@ -1783,13 +1860,22 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
               {/* Scale Slider */}
               {(() => {
                 const currentScaleVal = contentScale.overrides[editTargetPage] ?? contentScale.global;
-                const scalePct = Math.max(0, Math.min(100, ((currentScaleVal - 0.5) / 1.5) * 100));
+                const displayScaleVal = draftContentScale ?? currentScaleVal;
+                const scalePct = Math.max(0, Math.min(100, ((displayScaleVal - 0.5) / 1.5) * 100));
+                const commitScaleValue = (val: number) => {
+                  if (scaleCommitTimerRef.current) {
+                    clearTimeout(scaleCommitTimerRef.current);
+                    scaleCommitTimerRef.current = null;
+                  }
+                  setDraftContentScale(null);
+                  updateSetting(setContentScale, val, editTargetPage);
+                };
                 return (
                   <div className="space-y-1.5">
                     <div className="flex justify-between items-center">
                       <span className="text-xs font-medium text-gray-700 dark:text-gray-300">Content Scale</span>
                       <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
-                        {Math.round(currentScaleVal * 100)}%
+                        {Math.round(displayScaleVal * 100)}%
                       </span>
                     </div>
                     <input
@@ -1797,8 +1883,27 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                       min="0.5"
                       max="2.0"
                       step="0.05"
-                      value={currentScaleVal}
-                      onChange={(e) => updateSetting(setContentScale, parseFloat(e.target.value), editTargetPage)}
+                      value={displayScaleVal}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        setDraftContentScale(val);
+                        if (scaleCommitTimerRef.current) {
+                          clearTimeout(scaleCommitTimerRef.current);
+                        }
+                        scaleCommitTimerRef.current = setTimeout(() => {
+                          commitScaleValue(val);
+                        }, 240);
+                      }}
+                      onPointerUp={() => {
+                        if (draftContentScale !== null) {
+                          commitScaleValue(draftContentScale);
+                        }
+                      }}
+                      onKeyUp={() => {
+                        if (draftContentScale !== null) {
+                          commitScaleValue(draftContentScale);
+                        }
+                      }}
                       style={{ '--slider-pct': `${scalePct}%` } as React.CSSProperties}
                       className="pg-slider"
                     />
@@ -2034,8 +2139,9 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                           detectPdfDarkScanStrength(fileUrl, totalPages)
                             .then((strength) => {
                               if (mySeq !== autoCleanSeqRef.current) return;
-                              setScanClean({ global: strength, overrides: {} });
-                              setAutoScanStatus(strength > 0 ? 'applied' : 'clean');
+                              const cappedStrength = strength > 0 ? Math.min(20, strength) : 0;
+                              setScanClean({ global: cappedStrength, overrides: {} });
+                              setAutoScanStatus(cappedStrength > 0 ? 'applied' : 'clean');
                             })
                             .catch(() => {
                               if (mySeq === autoCleanSeqRef.current) setAutoScanStatus('idle');
@@ -2057,12 +2163,12 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
               <div className="grid grid-cols-4 gap-1">
                 {([
                   { label: 'Off', val: 0 },
-                  { label: 'Light', val: 45 },
-                  { label: 'Med', val: 68 },
-                  { label: 'Strong', val: 88 }
+                  { label: 'Light', val: 5 },
+                  { label: 'Med', val: 9 },
+                  { label: 'Strong', val: 14 }
                 ] as const).map((preset) => {
                   const currVal = scanClean.overrides[editTargetPage] ?? scanClean.global;
-                  const active = preset.val === 0 ? currVal === 0 : Math.abs(currVal - preset.val) <= 3;
+                  const active = preset.val === 0 ? currVal === 0 : Math.abs(currVal - preset.val) <= 1;
                   return (
                     <button
                       key={preset.label}
@@ -2092,7 +2198,7 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
                     type="range"
                     min="0"
                     max="100"
-                    step="5"
+                    step="1"
                     value={scanVal}
                     onChange={(e) => {
                       manualScanCleanTouchedRef.current = true;
