@@ -273,6 +273,10 @@ async function applyOrderIdentificationToPdfBytes(pdfBytes, mark, paperSize) {
   mark = mark || {};
   paperSize = paperSize || 'A4';
 
+  if (mark.enabled === false || mark.orderIdentification === 'NONE') {
+    return pdfBytes;
+  }
+
   const mode  = getMode(mark);
   const label = getDisplayId(mark);
 
@@ -302,7 +306,7 @@ async function applyOrderIdentificationToPdfBytes(pdfBytes, mark, paperSize) {
     }
   }
 
-  return pdfDoc.save({ useObjectStreams: true });
+  return pdfDoc.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
 }
 
 async function applyOrderIdentificationToFile(filePath, mark, paperSize) {

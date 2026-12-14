@@ -261,7 +261,7 @@ async function processPdfWithRecipe(pdfBytes, recipe) {
             }
         }
 
-        const resultBytes = await doc.save({ useObjectStreams: true });
+        const resultBytes = await doc.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
         console.log(`✅ Processed PDF size (compressed): ${(resultBytes.length / 1024).toFixed(1)}KB`);
         return resultBytes;
 
@@ -280,7 +280,7 @@ async function processRemotePdfWithRecipe(pdfSource, recipe) {
         if (!fs.existsSync(pdfSource)) throw new Error(`Local file not found: ${pdfSource}`);
 
         console.log('📁 [RECIPE] Processing local file:', pdfSource);
-        pdfBytes = fs.readFileSync(pdfSource);
+        pdfBytes = await fs.promises.readFile(pdfSource);
 
         if (typeof recipe === 'string') {
             try { recipe = JSON.parse(recipe); } catch (e) { }
@@ -290,7 +290,7 @@ async function processRemotePdfWithRecipe(pdfSource, recipe) {
 
         const timestamp = Date.now();
         const outputPath = path.join(TEMP_DIR, `processed_${timestamp}.pdf`);
-        fs.writeFileSync(outputPath, processedBytes);
+        await fs.promises.writeFile(outputPath, processedBytes);
 
         return { success: true, processedPath: outputPath, processed: true };
 

@@ -24,6 +24,7 @@ import ActionMenu, {
   createPrintAction
 } from './ActionMenu';
 import { updatePrintJob } from '../utils/supabase';
+import { applyScanCleanToPdfBytes } from '../utils/pdfTransformations';
 import { truncateFilename, isPdfFile } from '../utils/fileUtils';
 import DownloadManager from './DownloadManager';
 import DownloadIndicator from './DownloadIndicator';
@@ -223,6 +224,14 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     const phase = printPhases.get(job.id);
     const isThisJobPrinting = !!phase || printingStartTimes.has(job.id) || printingJobs.has(job.id);
     const isThisJobCancelling = cancellingJobs.has(job.id);
+    const hasLocalPathAlready = Boolean(
+      downloadedFilePaths?.get(job.id) ||
+      downloadStates.get(job.id)?.filePath ||
+      (job as any).file_path ||
+      (job as any).filePath ||
+      (job.file_url && job.file_url.startsWith('local-pdf:'))
+    );
+    const isJobDownloading = Boolean((job as any).is_downloading) && !hasLocalPathAlready;
     const phaseLabel = phase === 'downloading'
       ? 'Downloading...'
       : phase === 'applying_edits'
@@ -247,6 +256,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       actionItems.push(createPrintAction(() => handleQuickPrint(job)));
       actionItems.push(createMarkCompletedAction(() => onMarkPrinted(job.id)));
       actionItems.push(createCancelAction(() => handleCancelJob(job)));
+    } else if (job.job_status === 'completed' && !isCancelled) {
+      actionItems.push(createPrintAction(() => handleQuickPrint(job)));
     }
     actionItems.push(createOpenFileAction(() => handleOpenForPrinting(job)));
     actionItems.push(createDownloadAction(() => downloadFile(job.file_url, job.filename)));
@@ -512,22 +523,32 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               ) : (job.job_status === 'pending' || job.job_status === 'printing') && !isCancelled ? (
                 <button
                   onClick={() => handleQuickPrint(job, assignmentsByJobId.get(job.id)?.printerName)}
-                  disabled={printingJobs.has(job.id) || Boolean((job as any).is_downloading)}
-                  title={(job as any).is_downloading ? 'Waiting for WhatsApp file download to complete' : undefined}
-                  className={`btn-primary w-full justify-center py-2 ${(job as any).is_downloading ? 'opacity-60 cursor-not-allowed' : ''}`}
+                  disabled={printingJobs.has(job.id) || isJobDownloading}
+                  title={isJobDownloading ? 'Waiting for WhatsApp file download to complete' : undefined}
+                  className={`btn-primary w-full justify-center py-2 ${isJobDownloading ? 'opacity-60 cursor-not-allowed' : ''}`}
                 >
-                  {(job as any).is_downloading ? (
+                  {isJobDownloading ? (
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2" />
                   ) : (
                     <Printer className="h-4 w-4 mr-2" />
                   )}
-                  {(job as any).is_downloading ? 'Waiting for File...' : 'Print Now'}
+                  {isJobDownloading ? 'Waiting for File...' : 'Print Now'}
+                </button>
+              ) : job.job_status === 'completed' && !isCancelled ? (
+                <button
+                  onClick={() => handleQuickPrint(job)}
+                  disabled={printingJobs.has(job.id) || isJobDownloading}
+                  className="btn-secondary w-full justify-center py-2 text-xs"
+                  title="Reprint this order"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+                  Reprint
                 </button>
               ) : null}
             </div>
           </div>
 
-          {(job as any).is_downloading && (() => {
+          {isJobDownloading && (() => {
             const pct = Math.max(0, Math.min(100, Math.round((job as any).download_progress || 0)));
             const downloadedMb = (((job as any).download_bytes || 0) / (1024 * 1024)).toFixed(1);
             const totalMb = (((job as any).total_bytes || 0) / (1024 * 1024)).toFixed(1);
@@ -985,7 +1006,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           buildOrderMarkPayload(job),
           {
             margin: marginSetting,
-            selectedPages: !job.processed_file_path && job.selected_pages?.length ? job.selected_pages : null
+            selectedPages: !job.processed_file_path && job.selected_pages?.length ? job.selected_pages : null,
+            fallbackFileUrl: localFilePath || job.file_url
           }
         );
 
@@ -1163,11 +1185,19 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
       // Check for locally cached file (WhatsApp or downloaded web job)
       const downloadState = downloadStates.get(job.id);
-      const localFilePath =
+      let localFilePath =
         downloadedFilePaths?.get(job.id) ||
         (downloadState?.status === 'completed' ? downloadState.filePath : undefined) ||
+        downloadState?.filePath ||
         (job as any).file_path ||
         (job as any).filePath;
+      if (!localFilePath && job.file_url?.startsWith('local-pdf:')) {
+        try {
+          const parsed = new URL(job.file_url);
+          const p = parsed.searchParams.get('path');
+          if (p) localFilePath = p;
+        } catch {}
+      }
       const fileToUse = localFilePath || job.file_url;
 
       if (localFilePath) {
@@ -1194,7 +1224,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           buildOrderMarkPayload(job),
           {
             margin: marginSetting,
-            selectedPages: !job.processed_file_path && job.selected_pages?.length ? job.selected_pages : null
+            selectedPages: !job.processed_file_path && job.selected_pages?.length ? job.selected_pages : null,
+            fallbackFileUrl: localFilePath || job.file_url
           }
         );
 
@@ -1599,7 +1630,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       contentOffsetX?: any;
       contentOffsetY?: any;
       contentCrop?: any;
+      margin?: 'off' | 'low' | 'normal';
       preProcessedPath?: string;
+      scanClean?: any;
+      printOrderId?: boolean;
     }) => {
       // Remove from cancelled if it was previously cancelled
       setCancelledJobIds(prev => {
@@ -1625,6 +1659,12 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       if (printOptions.printerName) {
         setActivePrinterByJobId(prev => new Map(prev).set(job.id, printOptions.printerName));
       }
+      setPhase(job.id, 'printing');
+
+      // Close preview modal immediately so the user sees the job move into the upper Printing Now queue right away
+      setShowPdfPreview(null);
+      setPreviewJobId(null);
+      setIsPdfPreviewProcessing(false);
 
       // Notify parent for stats tracking
       if (onPrintStarted) {
@@ -1636,39 +1676,64 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         });
       }
 
-      // Update Supabase to 'printing'
-      try {
-        await updatePrintJob(job.id, { job_status: 'printing', updated_at: new Date().toISOString() });
-      } catch (e) {
+      // Update Supabase to 'printing' non-blockingly so UI moves immediately even during slow network
+      void updatePrintJob(job.id, { job_status: 'printing', updated_at: new Date().toISOString() }).catch((e) => {
         console.warn('Failed to update job status to printing:', e);
-      }
+      });
 
       try {
         console.log('🖨️ JobList handlePrintFromPreview called with print options:', printOptions);
-        console.log('🖨️ Detailed parameters being passed:');
-        console.log('  - Printer Name:', printOptions.printerName);
-        console.log('  - Paper Size:', printOptions.paperSize);
-        console.log('  - Copies:', printOptions.copies);
-        console.log('  - Color Mode:', printOptions.colorMode);
-        console.log('  - Print Type:', printOptions.printType);
-        console.log('  - N-up Pages:', printOptions.nupPages);
-        console.log('  - N-up Orientation:', printOptions.nupOrientation);
 
         // Show loading notification
-        const event = new CustomEvent('show-notification', {
+        window.dispatchEvent(new CustomEvent('show-notification', {
           detail: {
             type: 'info',
             message: `Sending print job to ${printOptions.printerName}...`
           }
-        });
-        window.dispatchEvent(event);
+        }));
 
-        // Call the print function with correct parameter order
-        // USE PROCESSED FILE PATH IF AVAILABLE (for edits to apply)
+        // USE PROCESSED/LOCAL FILE PATH IF AVAILABLE (also unwrap local-pdf:// protocol for WhatsApp files)
         const downloadState = downloadStates.get(job.id);
-        const localFilePath = downloadedFilePaths?.get(job.id) || (downloadState?.status === 'completed' ? downloadState.filePath : undefined) || (job as any).file_path;
-        let fileToPrint = printOptions.preProcessedPath || job.processed_file_path || localFilePath || job.file_url;
-        
+        let localFilePath =
+          downloadedFilePaths?.get(job.id) ||
+          (downloadState?.status === 'completed' ? downloadState.filePath : undefined) ||
+          downloadState?.filePath ||
+          (job as any).file_path ||
+          (job as any).filePath;
+        if (!localFilePath && job.file_url?.startsWith('local-pdf:')) {
+          try {
+            const parsed = new URL(job.file_url);
+            const p = parsed.searchParams.get('path');
+            if (p) localFilePath = p;
+          } catch {}
+        }
+        if (!localFilePath && window.electron?.downloadGetPath) {
+          try {
+            const r = await window.electron.downloadGetPath(job.id);
+            if (r.success && r.filePath) localFilePath = r.filePath;
+          } catch {}
+        }
+
+        let scanCleanPath = printOptions.preProcessedPath;
+        const hasScanClean = Boolean(
+          !scanCleanPath &&
+          printOptions.scanClean &&
+          (printOptions.scanClean.global > 0 || Object.values(printOptions.scanClean.overrides || {}).some((v: any) => Number(v) > 0))
+        );
+        if (hasScanClean && window.electron?.saveTempProcessedPdf) {
+          setPhase(job.id, 'applying_edits');
+          const sourceForClean = localFilePath
+            ? `local-pdf://read?path=${encodeURIComponent(localFilePath)}`
+            : (job.processed_file_url || job.file_url);
+          const cleanedBytes = await applyScanCleanToPdfBytes(sourceForClean, printOptions.scanClean, printOptions.colorMode !== 'BW');
+          const saved = await window.electron.saveTempProcessedPdf(cleanedBytes);
+          if (saved?.success && saved.processedPath) {
+            scanCleanPath = saved.processedPath;
+          }
+        }
+
+        let fileToPrint = scanCleanPath || (job.job_status === 'completed' ? localFilePath : undefined) || job.processed_file_path || localFilePath || job.file_url;
+
         // Handle excluded pages and custom transformations by generating a temporary processed PDF
         const hasExclusions = printOptions.excludedPages && printOptions.excludedPages.length > 0;
         const checkTransform = (setting: any, defaultValue: any) => {
@@ -1681,25 +1746,19 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           return setting !== defaultValue;
         };
 
-        const hasTransformations = 
-          checkTransform(printOptions.contentScale, 1.0) || 
+        const hasTransformations =
+          checkTransform(printOptions.contentScale, 1.0) ||
           checkTransform(printOptions.contentRotation, 0) ||
           checkTransform(printOptions.contentOffsetX, 0) ||
           checkTransform(printOptions.contentOffsetY, 0) ||
           checkTransform(printOptions.contentCrop, null);
 
         if (hasExclusions || hasTransformations) {
-          console.log(`✂️ Applying PDF transformations/exclusions:`, {
-            exclusions: printOptions.excludedPages?.length,
-            scale: printOptions.contentScale,
-            rotation: printOptions.contentRotation,
-            offsetX: printOptions.contentOffsetX,
-            offsetY: printOptions.contentOffsetY,
-            crop: printOptions.contentCrop
-          });
-          if (window.electron?.processPdfWithRecipe && (printOptions.preProcessedPath || job.processed_file_path || localFilePath)) {
+          setPhase(job.id, 'applying_edits');
+          const recipeSource = scanCleanPath || localFilePath || job.processed_file_path;
+          if (window.electron?.processPdfWithRecipe && recipeSource) {
             try {
-              const recipe = { 
+              const recipe = {
                 excludedPages: printOptions.excludedPages,
                 contentScale: printOptions.contentScale,
                 contentRotation: printOptions.contentRotation,
@@ -1707,8 +1766,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                 contentOffsetY: printOptions.contentOffsetY,
                 contentCrop: printOptions.contentCrop
               };
-              // We must use a local file for processPdfWithRecipe
-              const processResult = await window.electron.processPdfWithRecipe(printOptions.preProcessedPath || job.processed_file_path || localFilePath!, recipe);
+              const processResult = await window.electron.processPdfWithRecipe(recipeSource, recipe);
               if (processResult && processResult.success && processResult.processedPath) {
                 fileToPrint = processResult.processedPath;
                 console.log('✅ Applied exclusions, new file path:', fileToPrint);
@@ -1718,12 +1776,11 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             } catch (e) {
               console.error('❌ Error processing transformations:', e);
             }
-          } else {
-            console.warn('⚠️ Cannot apply transformations: Electron API missing or no local file available.');
           }
         }
 
-        console.log('🖨️ Printing file:', fileToPrint, fileToPrint !== job.file_url ? '(Processed)' : '(Original)');
+        setPhase(job.id, 'printing');
+        console.log('🖨️ Printing file:', fileToPrint);
 
         const result = await window.electron.downloadAndPrintFile(
           fileToPrint,
@@ -1735,10 +1792,11 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           printOptions.printType,
           printOptions.nupPages,
           printOptions.nupOrientation,
-          buildOrderMarkPayload(job),
+          buildOrderMarkPayload(job, printOptions.printOrderId),
           {
-            margin: (printOptions as any).margin || marginSetting,
-            selectedPages: !job.processed_file_path && !hasExclusions && job.selected_pages?.length ? job.selected_pages : null
+            margin: printOptions.margin || marginSetting,
+            selectedPages: !job.processed_file_path && !hasExclusions && job.selected_pages?.length ? job.selected_pages : null,
+            fallbackFileUrl: localFilePath || job.file_url
           }
         );
 
@@ -1755,42 +1813,37 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             onMarkPrinted(job.id, { processingTime: duration });
           }
 
-          // Show success notification
-          const successEvent = new CustomEvent('show-notification', {
+          window.dispatchEvent(new CustomEvent('show-notification', {
             detail: {
               type: 'success',
               message: `Print job sent to ${printOptions.printerName} successfully! ${printOptions.nupPages > 1 ? `${printOptions.nupPages} pages per sheet (${printOptions.nupOrientation})` : ''}`
             }
-          });
-          window.dispatchEvent(successEvent);
-
-          // Close preview modal
-          setShowPdfPreview(null);
+          }));
         } else {
           console.error('❌ Print job failed:', result.error);
-
-          // Show error notification
-          const errorEvent = new CustomEvent('show-notification', {
+          if (job.job_status !== 'completed' && !cancelledJobIdsRef.current.has(job.id)) {
+            updatePrintJob(job.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
+          }
+          window.dispatchEvent(new CustomEvent('show-notification', {
             detail: {
               type: 'error',
               message: `Print failed on ${printOptions.printerName}: ${result.error || 'Unknown error'}`
             }
-          });
-          window.dispatchEvent(errorEvent);
+          }));
         }
       } catch (error) {
         console.error('❌ Print error in handlePrintFromPreview:', error);
-
-        // Show error notification
-        const errorEvent = new CustomEvent('show-notification', {
+        if (job.job_status !== 'completed' && !cancelledJobIdsRef.current.has(job.id)) {
+          updatePrintJob(job.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
+        }
+        window.dispatchEvent(new CustomEvent('show-notification', {
           detail: {
             type: 'error',
             message: `Print error on ${printOptions.printerName}: ${error instanceof Error ? error.message : 'Unknown error'}`
           }
-        });
-        window.dispatchEvent(errorEvent);
+        }));
       } finally {
-        // Clear print tracking
+        setPhase(job.id, null);
         if (printingStartTimes.has(job.id)) {
           setPrintingStartTimes(prev => {
             const newMap = new Map(prev);
@@ -1888,9 +1941,23 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     const effectiveMargin = (recipePrint as any)?.margin || marginSetting;
 
     // Phase 0c - Snapshot what's already been done by background queues.
-    const hasProcessed = !!originalJob.processed_file_path;
+    const isReprint = originalJob.job_status === 'completed';
+    const hasProcessed = !isReprint && Boolean(originalJob.processed_file_path);
     const initialDlState = downloadStates.get(originalJob.id);
-    let filePathToUse = downloadedFilePaths?.get(originalJob.id) || initialDlState?.filePath;
+    let filePathToUse =
+      downloadedFilePaths?.get(originalJob.id) ||
+      (initialDlState?.status === 'completed' ? initialDlState.filePath : undefined) ||
+      initialDlState?.filePath ||
+      (originalJob as any).file_path ||
+      (originalJob as any).filePath;
+
+    if (!filePathToUse && originalJob.file_url?.startsWith('local-pdf:')) {
+      try {
+        const parsed = new URL(originalJob.file_url);
+        const p = parsed.searchParams.get('path');
+        if (p) filePathToUse = p;
+      } catch {}
+    }
 
     // Cached-file fallback (file may be on disk but no `download-update` was
     // delivered to this renderer). Same trick runBackgroundRecipe uses.
@@ -1903,6 +1970,14 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       }
     }
 
+    const isLocalWhatsappPlaceholder = Boolean(originalJob.file_url && originalJob.file_url.startsWith('__whatsapp'));
+    if (!filePathToUse && !hasProcessed && isLocalWhatsappPlaceholder) {
+      window.dispatchEvent(new CustomEvent('show-notification', {
+        detail: { type: 'error', message: 'Local WhatsApp file path is not ready yet or was removed.' }
+      }));
+      return;
+    }
+
     const hasSelectedSubset = Array.isArray(originalJob.selected_pages) && originalJob.selected_pages.length > 0;
     const hasRecipeEdits = Boolean(
       recipe && (
@@ -1913,7 +1988,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       )
     );
     const needsRecipe = !hasProcessed && (hasRecipeEdits || hasSelectedSubset);
-    const needsDownload = !hasProcessed && !filePathToUse;
+    const needsDownload = !hasProcessed && !filePathToUse && !originalJob.file_url?.startsWith('local-pdf:');
 
     // Common setup: clear cancelled, mark printing-started, update Supabase, etc.
     setCancelledJobIds(prev => {
@@ -1934,6 +2009,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     setPrintingStartTimes(prev => new Map(prev).set(originalJob.id, printStartTime));
     setPrintingJobs(prev => new Set(prev).add(originalJob.id));
     setActivePrinterByJobId(prev => new Map(prev).set(originalJob.id, printerName!));
+    setPhase(originalJob.id, needsDownload ? 'downloading' : needsRecipe ? 'applying_edits' : 'printing');
 
     if (onPrintStarted) {
       onPrintStarted(originalJob.id, printerName, {
@@ -1945,12 +2021,14 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       });
     }
 
-    try {
-      (window.electron as any)?.markJobPrinting?.(originalJob.id).catch(() => {});
-      await updatePrintJob(originalJob.id, { job_status: 'printing', updated_at: new Date().toISOString() });
-    } catch (e) {
-      console.warn('Failed to update job status to printing:', e);
-    }
+    void (async () => {
+      try {
+        (window.electron as any)?.markJobPrinting?.(originalJob.id).catch(() => {});
+        await updatePrintJob(originalJob.id, { job_status: 'printing', updated_at: new Date().toISOString() });
+      } catch (e) {
+        console.warn('Failed to update job status to printing:', e);
+      }
+    })();
 
     const isCancelled = () => cancelledJobIdsRef.current.has(originalJob.id);
 
@@ -2058,7 +2136,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         buildOrderMarkPayload(originalJob),
         {
           margin: effectiveMargin,
-          selectedPages: !phase2ProcessedPath && !hasProcessed && hasSelectedSubset ? originalJob.selected_pages : null
+          selectedPages: !phase2ProcessedPath && !hasProcessed && hasSelectedSubset ? originalJob.selected_pages : null,
+          fallbackFileUrl: filePathToUse || originalJob.file_url
         }
       );
 
@@ -2085,7 +2164,9 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       const msg = error instanceof Error ? error.message : 'Unknown error';
       if (msg !== 'cancelled') {
         console.error('Quick print failed:', error);
-        updatePrintJob(originalJob.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
+        if (originalJob.job_status !== 'completed') {
+          updatePrintJob(originalJob.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
+        }
         window.dispatchEvent(new CustomEvent('show-notification', {
           detail: { type: 'error', message: `Print failed: ${msg}` }
         }));
@@ -2441,6 +2522,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               if (!job) return undefined;
               const nup = job.pages_per_sheet || 1;
               return {
+                filename: job.filename,
+                order_identification: job.order_identification,
                 paper_size: job.paper_size,
                 copies: job.copies,
                 color_mode: job.color_mode as 'BW' | 'Color',
@@ -2656,6 +2739,19 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                 >
                   <Printer className="h-4 w-4 mr-2" />
                   Print Now
+                </button>
+              )}
+
+              {selectedJob.job_status === 'completed' && (
+                <button
+                  onClick={() => {
+                    setShowJobDetails(false);
+                    handleQuickPrint(selectedJob);
+                  }}
+                  className="btn-primary"
+                >
+                  <RefreshCw className="h-4 w-4 mr-2" />
+                  Reprint
                 </button>
               )}
 

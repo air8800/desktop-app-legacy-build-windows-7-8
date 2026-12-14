@@ -44,9 +44,41 @@ export type SlipBrandingPayload = {
   qrImageUrl?: string | null;
 };
 
+export const PRINT_ORDER_ID_STORAGE_KEY = 'printget-print-order-id';
+export const PRINT_ORDER_ID_UPDATED_EVENT = 'printget-print-order-id-updated';
+
+export function loadPrintOrderIdSetting(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return true;
+  try {
+    return localStorage.getItem(PRINT_ORDER_ID_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function savePrintOrderIdSetting(enabled: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    localStorage.setItem(PRINT_ORDER_ID_STORAGE_KEY, enabled ? 'true' : 'false');
+    window.dispatchEvent(new CustomEvent(PRINT_ORDER_ID_UPDATED_EVENT, { detail: { enabled } }));
+  } catch {
+    /* ignore */
+  }
+}
+
+const IMPORTANT_DOCUMENT_PATTERN =
+  /\b(aadhar|aadhaar|pan[\s_-]?card|pancard|passport|licen[cs]e|agreement|contract|certificate|marksheet|mark[\s_-]?sheet|degree|diploma|affidavit|deed|registry|voter|driving|rc[\s_-]?book|rcbook|birth|caste|domicile|legal|court|stamp[\s_-]?paper|id[\s_-]?proof|id[\s_-]?card|kyc|bond|offer[\s_-]?letter|appointment|insurance|tax[\s_-]?return|itr|bank[\s_-]?statement)\b/i;
+
+export function isImportantOrOfficialDocument(filename?: string | null): boolean {
+  if (!filename) return false;
+  const normalized = String(filename).replace(/[_-]+/g, ' ').replace(/\.[^.]+$/, '');
+  return IMPORTANT_DOCUMENT_PATTERN.test(normalized);
+}
+
 export type OrderMarkPayload = {
+  enabled?: boolean;
   shopOrderNumber?: number | null;
-  orderIdentification?: 'ON_PAGE' | 'SEPARATE_SLIP' | string | null;
+  orderIdentification?: 'ON_PAGE' | 'SEPARATE_SLIP' | 'NONE' | string | null;
   orderUuid?: string;
   /** Used on SEPARATE_SLIP first page: shop name, web URL, optional shop QR image URL */
   slipBranding?: SlipBrandingPayload | null;
@@ -80,10 +112,31 @@ function readSlipBrandingFromBrowserStorage(): SlipBrandingPayload | null {
   };
 }
 
-export function buildOrderMarkPayload(job: Pick<PrintJob, 'shop_order_number' | 'order_identification' | 'id'>): OrderMarkPayload {
+export function buildOrderMarkPayload(
+  job: Pick<PrintJob, 'shop_order_number' | 'order_identification' | 'id'> & { filename?: string | null },
+  explicitPrintOrderId?: boolean
+): OrderMarkPayload {
+  const defaultEnabled = loadPrintOrderIdSetting();
+  const autoProtected = isImportantOrOfficialDocument(job.filename);
+  const jobForcedOff = job.order_identification === 'NONE';
+  const enabled =
+    typeof explicitPrintOrderId === 'boolean'
+      ? explicitPrintOrderId
+      : (!jobForcedOff && !autoProtected && defaultEnabled);
+
+  if (!enabled) {
+    return {
+      enabled: false,
+      shopOrderNumber: job.shop_order_number ?? null,
+      orderIdentification: 'NONE',
+      orderUuid: job.id,
+    };
+  }
+
   const orderIdentification =
-    (job.order_identification as OrderMarkPayload['orderIdentification']) || 'ON_PAGE';
+    job.order_identification === 'SEPARATE_SLIP' ? 'SEPARATE_SLIP' : 'ON_PAGE';
   return {
+    enabled: true,
     shopOrderNumber: job.shop_order_number ?? null,
     orderIdentification,
     orderUuid: job.id,

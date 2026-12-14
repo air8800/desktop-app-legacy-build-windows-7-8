@@ -155,7 +155,7 @@ const Dashboard: React.FC = () => {
       let jobStatus = 'pending';
       if (wj.status === 'COMPLETED' || wj.status === 'PRINTED') jobStatus = 'completed';
       else if (wj.status === 'PRINTING') jobStatus = 'printing';
-      const isDownloading = Boolean(wj.isDownloading || wj.status === 'DOWNLOADING');
+      const isDownloading = Boolean((wj.isDownloading || wj.status === 'DOWNLOADING') && !wj.filePath);
       return {
         id: wj.id,
         shop_id: currentShopId || '',
@@ -262,7 +262,7 @@ const Dashboard: React.FC = () => {
                 let jobStatus = 'pending';
                 if (wj.status === 'COMPLETED' || wj.status === 'PRINTED') jobStatus = 'completed';
                 else if (wj.status === 'PRINTING') jobStatus = 'printing';
-                const isDownloading = Boolean(wj.isDownloading || wj.status === 'DOWNLOADING');
+                const isDownloading = Boolean((wj.isDownloading || wj.status === 'DOWNLOADING') && !wj.filePath);
                 return {
                   id: wj.id,
                   shop_id: currentShopId || '',

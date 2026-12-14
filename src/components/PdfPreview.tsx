@@ -25,11 +25,17 @@ import { getCachedPrinters, getDefaultPrinter } from '../utils/printerCache';
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Printer, Download, FileText, AlertTriangle, RefreshCw, Maximize, Minimize, Settings, X, RotateCcw, RotateCw, Sparkles } from 'lucide-react';
 import { CropOverlay, CropRect } from './CropOverlay';
 import { PageSetting } from '../types';
+import {
+  isImportantOrOfficialDocument,
+  loadPrintOrderIdSetting,
+} from '../utils/orderIdentification';
 
 interface PdfPreviewProps {
   fileUrl: string;
   fallbackUrl?: string;
   jobData?: {
+    filename?: string;
+    order_identification?: string | null;
     paper_size?: string;
     copies?: number;
     color_mode?: 'BW' | 'Color';
@@ -55,6 +61,8 @@ interface PdfPreviewProps {
     contentCrop?: PageSetting<CropRect | null>;
     margin?: 'off' | 'low' | 'normal';
     preProcessedPath?: string;
+    scanClean?: PageSetting<number>;
+    printOrderId?: boolean;
   }) => Promise<void>;
   onClose?: () => void;
   isProcessing?: boolean; // New prop to control external processing state
@@ -117,6 +125,12 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const [paperSize, setPaperSize] = useState(jobData?.paper_size || 'A4');
   const [copies, setCopies] = useState(jobData?.copies || 1);
   const [copiesInput, setCopiesInput] = useState(String(jobData?.copies || 1));
+  const isImportantDoc = isImportantOrOfficialDocument(jobData?.filename);
+  const [printOrderId, setPrintOrderId] = useState<boolean>(() => {
+    if (jobData?.order_identification === 'NONE') return false;
+    if (isImportantDoc) return false;
+    return loadPrintOrderIdSetting();
+  });
   const [colorMode, setColorMode] = useState<'BW' | 'Color'>(jobData?.color_mode || 'BW');
   const [printType, setPrintType] = useState<'Single' | 'Double'>(jobData?.print_type || 'Single');
   const [nupPages, setNupPages] = useState<number>(jobData?.pages_per_sheet || 1); // 1, 2, 4, 6, 9
@@ -971,15 +985,6 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
 
     try {
       const hasScanClean = scanClean.global > 0 || Object.values(scanClean.overrides).some((v) => v > 0);
-      let preProcessedPath: string | undefined;
-      if (hasScanClean && window.electron?.saveTempProcessedPdf) {
-        const cleanedBytes = await applyScanCleanToPdfBytes(fileUrl, scanClean, colorMode !== 'BW');
-        const saved = await window.electron.saveTempProcessedPdf(cleanedBytes);
-        if (saved?.success && saved.processedPath) {
-          preProcessedPath = saved.processedPath;
-        }
-      }
-
       const printOptions = {
         printerName: printerName,
         paperSize: paperSize,
@@ -995,7 +1000,8 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
         contentOffsetY: contentOffsetY,
         contentCrop: contentCrop,
         margin: marginSetting,
-        preProcessedPath
+        scanClean: hasScanClean ? scanClean : undefined,
+        printOrderId
       };
 
       console.log('🖨️ PdfPreview: Printing with options:', printOptions);
@@ -1089,6 +1095,43 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
               <ChevronRight className="h-4 w-4 text-gray-700 dark:text-gray-300" />
             </button>
           </div>
+        </div>
+
+        {/* Center-header Print Order ID Toggle */}
+        <div className="flex items-center gap-2 px-3">
+          <button
+            type="button"
+            onClick={() => setPrintOrderId((prev) => !prev)}
+            title={
+              isImportantDoc
+                ? 'Important/official document detected — Order ID defaults to OFF to avoid marking paper'
+                : 'Toggle whether the Order ID stamp is printed on the paper'
+            }
+            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+              printOrderId
+                ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300'
+                : 'bg-gray-100 dark:bg-gray-700/70 border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-300'
+            }`}
+          >
+            <span>Order ID on Paper</span>
+            <span
+              className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                printOrderId ? 'bg-blue-600' : 'bg-gray-400 dark:bg-gray-500'
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
+                  printOrderId ? 'translate-x-3.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+            <span className="font-semibold">{printOrderId ? 'ON' : 'OFF'}</span>
+          </button>
+          {isImportantDoc && !printOrderId && (
+            <span className="hidden xl:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+              Important doc · ID Off
+            </span>
+          )}
         </div>
 
         {/* Right side controls */}

@@ -516,13 +516,13 @@ export const applyScanCleanToPdfBytes = async (
         applyScanCleanFilter(pageCanvas, strength, keepColor);
       }
 
-      const jpgDataUrl = pageCanvas.toDataURL('image/jpeg', 0.91);
-      const jpgBase64 = jpgDataUrl.split(',')[1];
-      const binStr = atob(jpgBase64);
-      const jpgBytes = new Uint8Array(binStr.length);
-      for (let idx = 0; idx < binStr.length; idx++) {
-        jpgBytes[idx] = binStr.charCodeAt(idx);
-      }
+      // Async off-thread JPEG encoding + yield frame so the app UI stays smooth
+      const jpgBlob: Blob | null = await new Promise((resolve) =>
+        pageCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.91)
+      );
+      const jpgBytes = jpgBlob
+        ? new Uint8Array(await jpgBlob.arrayBuffer())
+        : new Uint8Array(0);
       const embeddedJpg = await outPdf.embedJpg(jpgBytes);
       const outPage = outPdf.addPage([baseViewport.width, baseViewport.height]);
       outPage.drawImage(embeddedJpg, {
@@ -535,11 +535,16 @@ export const applyScanCleanToPdfBytes = async (
         const srcPage = srcPdf.getPage(p - 1);
         outPage.setRotation(srcPage.getRotation());
       }
+      // Help browser release temp canvas backing memory immediately
+      pageCanvas.width = 0;
+      pageCanvas.height = 0;
     }
     onProgress?.(p, total);
+    // Yield to browser event loop between pages so scrolling/buttons never freeze
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  return outPdf.save();
+  return outPdf.save({ useObjectStreams: total <= 5 });
 };
 
 /**

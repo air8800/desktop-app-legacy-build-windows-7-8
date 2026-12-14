@@ -118,6 +118,17 @@ const killStalePDFtoPrinter = async () => {
   }
 };
 
+const VIRTUAL_PRINTER_KEYWORDS = [
+  'pdf', 'xps', 'fax', 'onenote', 'microsoft print', 'microsoft xps',
+  'foxit', 'cutepdf', 'dopdf', 'bullzip', 'nitro', 'primopdf',
+  'pdf24', 'pdfcreator', 'adobe pdf', 'send to', 'print to'
+];
+
+const isVirtualPrinterName = (printerName) => {
+  const lower = String(printerName || '').toLowerCase();
+  return VIRTUAL_PRINTER_KEYWORDS.some((kw) => lower.includes(kw));
+};
+
 // Print with PDFtoPrinter.exe (silent, vector-preserving via Windows GDI)
 // Sends PDF directly to printer via PDFtoPrinter.exe (pdf-lib handles all preprocessing)
 const printWithPDFtoPrinter = async (filePath, printerName, options = {}, isDev = true) => {
@@ -129,21 +140,24 @@ const printWithPDFtoPrinter = async (filePath, printerName, options = {}, isDev 
   } = options;
 
   const pdfToPrinterPath = getPDFtoPrinterPath(isDev);
+  const virtualPrinter = isVirtualPrinterName(printerName);
 
   if (!fs.existsSync(pdfToPrinterPath)) {
     throw new Error(`PDFtoPrinter.exe not found at: ${pdfToPrinterPath}`);
   }
 
   console.log('🖨️ Using PDFtoPrinter.exe for vector-preserving print...');
-  console.log('📄 Settings:', { paperSize, colorMode, copies, nupOrientation });
+  console.log('📄 Settings:', { paperSize, colorMode, copies, nupOrientation, virtualPrinter });
 
   const printFilePath = filePath;
 
-  // Set printer paper size on Windows 8+ (graceful no-op on Windows 7)
-  try {
-    await setPrinterPaperSize(printerName, paperSize);
-  } catch (psError) {
-    console.warn('⚠️ Could not set printer paper size:', psError.message);
+  // Set printer paper size on Windows 8+ physical printers (skip PowerShell overhead on virtual printers)
+  if (!virtualPrinter) {
+    try {
+      await setPrinterPaperSize(printerName, paperSize);
+    } catch (psError) {
+      console.warn('⚠️ Could not set printer paper size:', psError.message);
+    }
   }
 
   // PDFtoPrinter.exe syntax: PDFtoPrinter.exe "filename" ["printername"]
@@ -155,17 +169,17 @@ const printWithPDFtoPrinter = async (filePath, printerName, options = {}, isDev 
   await lock.waitForTurn;
 
   try {
-    const MAX_RETRIES = 3;
+    const MAX_RETRIES = virtualPrinter ? 1 : 3;
     let lastError;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {
-        await execPromise(command, { timeout: 60000 });
+        await execPromise(command, { timeout: virtualPrinter ? 120000 : 60000 });
         lastError = null;
         break;
       } catch (execError) {
         lastError = execError;
         // Exit code 11 = "PDFtoPrinter is already at work"
-        if (execError.code === 11 && attempt < MAX_RETRIES) {
+        if (!virtualPrinter && execError.code === 11 && attempt < MAX_RETRIES) {
           const delay = attempt * 1500;
           console.warn(`⚠️ PDFtoPrinter busy (attempt ${attempt}/${MAX_RETRIES}), clearing stale instance and retrying in ${delay / 1000}s...`);
           await killStalePDFtoPrinter();
@@ -356,7 +370,7 @@ const createNupLayout = async (
       }
     }
 
-    const newPdfBytes = await newPdf.save({ useObjectStreams: true });
+    const newPdfBytes = await newPdf.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
     console.log(`✅ N-up layout created: ${Math.ceil(pageCount / nupPages)} sheets (${nupOrientation}, size=${(newPdfBytes.length / 1024 / 1024).toFixed(2)} MB)`);
     return newPdfBytes;
 
@@ -487,7 +501,7 @@ const resizePdfToPaperSize = async (
       });
     }
 
-    const newPdfBytes = await newPdf.save({ useObjectStreams: true });
+    const newPdfBytes = await newPdf.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
     console.log(`📦 Output file size: ${(newPdfBytes.length / 1024 / 1024).toFixed(2)} MB (${(Date.now() - startTime) / 1000}s) → ${dimInfo.key}`);
     return newPdfBytes;
 
@@ -520,7 +534,7 @@ const duplicatePdfPages = async (pdfBytes, copies) => {
       copiedPages.forEach((page) => newPdf.addPage(page));
     }
 
-    const newPdfBytes = await newPdf.save({ useObjectStreams: true });
+    const newPdfBytes = await newPdf.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
     console.log(`✅ PDF pages duplicated (compressed). New size: ${(newPdfBytes.length / 1024 / 1024).toFixed(2)} MB`);
     return { pdfBytes: newPdfBytes, duplicated: true };
   } catch (error) {
@@ -550,8 +564,10 @@ const processPdf = async (inputPath, options = {}) => {
       paperSize, nupPages, nupOrientation, colorMode, copies, margin, marginFactor, skipDuplication
     });
 
-    let pdfBytes = fs.readFileSync(inputPath);
+    const originalBuffer = await fs.promises.readFile(inputPath);
+    let pdfBytes = originalBuffer;
     let preDuplicated = skipDuplication ? false : true;
+    let modified = false;
 
     // Apply selected_pages filter if provided and not yet stripped
     if (Array.isArray(selectedPages) && selectedPages.length > 0) {
@@ -565,7 +581,8 @@ const processPdf = async (inputPath, options = {}) => {
               filterDoc.removePage(idx);
             }
           }
-          pdfBytes = await filterDoc.save({ useObjectStreams: true });
+          pdfBytes = await filterDoc.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
+          modified = true;
         }
       } catch (selErr) {
         console.warn('⚠️ Failed to apply selectedPages filter:', selErr.message);
@@ -573,25 +590,50 @@ const processPdf = async (inputPath, options = {}) => {
     }
 
     if (nupPages > 1) {
-      pdfBytes = await createNupLayout(pdfBytes, nupPages, paperSize, nupOrientation, contentScale, contentRotation, marginFactor);
+      const nupResult = await createNupLayout(pdfBytes, nupPages, paperSize, nupOrientation, contentScale, contentRotation, marginFactor);
+      if (nupResult !== pdfBytes) modified = true;
+      pdfBytes = nupResult;
     } else {
-      pdfBytes = await resizePdfToPaperSize(pdfBytes, paperSize, nupPages, contentScale, contentRotation, marginFactor);
+      const resizedResult = await resizePdfToPaperSize(pdfBytes, paperSize, nupPages, contentScale, contentRotation, marginFactor);
+      if (resizedResult !== pdfBytes) modified = true;
+      pdfBytes = resizedResult;
     }
 
     if (copies > 1 && !skipDuplication) {
       const dupResult = await duplicatePdfPages(pdfBytes, copies);
+      if (dupResult.duplicated) modified = true;
       pdfBytes = dupResult.pdfBytes;
       preDuplicated = dupResult.duplicated;
     }
 
-    if (orderMark) {
-      pdfBytes = await applyOrderIdentificationToPdfBytes(pdfBytes, orderMark, paperSize);
+    const shouldStampOrderMark = Boolean(
+      orderMark &&
+      orderMark.enabled !== false &&
+      orderMark.orderIdentification !== 'NONE'
+    );
+    if (shouldStampOrderMark) {
+      const stampedResult = await applyOrderIdentificationToPdfBytes(pdfBytes, orderMark, paperSize);
+      if (stampedResult !== pdfBytes) modified = true;
+      pdfBytes = stampedResult;
       console.log('🏷️ Order identification applied:', orderMark);
+    } else {
+      console.log('🏷️ Order identification skipped (disabled / NONE)');
+    }
+
+    // Fast path: when no PDF transformation or stamping was needed, print the original file directly!
+    if (!modified) {
+      console.log('⚡ Skipping redundant temp PDF rewrite (printing original vector PDF directly)');
+      return {
+        success: true,
+        outputPath: inputPath,
+        originalPath: inputPath,
+        preDuplicated: false
+      };
     }
 
     const timestamp = Date.now();
     const outputPath = path.join(TEMP_DIR, `processed_${timestamp}.pdf`);
-    fs.writeFileSync(outputPath, pdfBytes);
+    await fs.promises.writeFile(outputPath, pdfBytes);
 
     console.log('✅ PDF processing complete:', outputPath);
     return {
@@ -650,10 +692,11 @@ const printWithSumatra = async (filePath, printerName, options = {}, isDev = tru
     const printSettings = settingsParts.join(',');
 
     const command = `"${sumatraPath}" -print-to "${printerName}" -print-settings "${printSettings}" -silent "${filePath}"`;
+    const virtualPrinter = isVirtualPrinterName(printerName);
 
     console.log('🖨️ Executing SumatraPDF command (per-printer parallel):', command);
 
-    await execPromise(command, { timeout: 60000 });
+    await execPromise(command, { timeout: virtualPrinter ? 120000 : 60000 });
 
     console.log('✅ SumatraPDF print job sent successfully');
 
@@ -749,6 +792,7 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
     // - PDFtoPrinter.exe (Primary Vector): smallest vector spools for single-sided standard paper (1-copy / safely pre-duplicated)
     // - SumatraPDF.exe (Hybrid Parallel): handles Double-Sided (duplex), Extended/Custom paper sizes,
     //   and oversized multi-copy jobs cleanly with zero PDF copy duplication.
+    const virtualPrinter = isVirtualPrinterName(printerName);
     const exceedsPreDupCap = copyCount > 1 && (rawFileSize > 30 * 1024 * 1024 || sourcePageCount * copyCount > 150);
     const needsSumatraFeatures =
       preferEngine === 'sumatra' ||
@@ -768,7 +812,7 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
       orderMark,
       copies: copyCount,
       margin,
-      skipDuplication: useSumatraPrimary,
+      skipDuplication: useSumatraPrimary || virtualPrinter,
       selectedPages
     });
 
@@ -810,14 +854,15 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
           colorMode
         };
       } catch (sumatraError) {
-        if (!hasPdfToPrinter) throw sumatraError;
+        // Never launch a second engine for virtual PDF/OneNote printers (avoids duplicate Save As dialogs!)
+        if (!hasPdfToPrinter || virtualPrinter) throw sumatraError;
         console.warn('⚠️ SumatraPDF failed, falling back to PDFtoPrinter:', sumatraError.message);
       }
     }
 
     // Path B: PDFtoPrinter.exe (Primary Vector Sender for single-sided standard jobs)
     if (hasPdfToPrinter) {
-      // If pre-duplication didn't happen and Sumatra is available, avoid slow PDFtoPrinter loop
+      // On multi-copy or virtual printer (never spawn N separate Save As dialogs!), send once cleanly via Sumatra if multi-copy
       if (remainingCopies > 1 && hasSumatra) {
         await printWithSumatra(printFilePath, printerName, {
           copies: remainingCopies,
@@ -839,7 +884,8 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
 
       console.log('🚀 Using PDFtoPrinter (primary — vector-preserving)...');
       try {
-        for (let copyIdx = 0; copyIdx < remainingCopies; copyIdx++) {
+        const dispatchLoops = virtualPrinter ? 1 : remainingCopies;
+        for (let copyIdx = 0; copyIdx < dispatchLoops; copyIdx++) {
           await printWithPDFtoPrinter(printFilePath, printerName, {
             copies: copyCount,
             paperSize: normalizedPaperSize,
@@ -859,27 +905,28 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
           colorMode
         };
       } catch (pdfToPrinterError) {
-        console.warn('⚠️ PDFtoPrinter failed. Falling back to SumatraPDF:', pdfToPrinterError.message);
-        if (hasSumatra) {
-          await printWithSumatra(printFilePath, printerName, {
-            copies: remainingCopies,
-            paperSize: normalizedPaperSize,
-            colorMode,
-            printType,
-            nupOrientation: 'portrait'
-          }, isDev);
-
-          cleanupTemp();
-          return {
-            success: true,
-            engine: 'SumatraPDF',
-            message: `Print job sent to ${printerName} via SumatraPDF (Fallback): ${copyCount} copies, ${dimInfo.key}`,
-            paperSize: dimInfo.key,
-            copies: copyCount,
-            colorMode
-          };
+        // Do not launch a second engine on virtual PDF/OneNote printers (prevents duplicate Save dialogs)
+        if (!hasSumatra || virtualPrinter) {
+          throw pdfToPrinterError;
         }
-        throw pdfToPrinterError;
+        console.warn('⚠️ PDFtoPrinter failed. Falling back to SumatraPDF:', pdfToPrinterError.message);
+        await printWithSumatra(printFilePath, printerName, {
+          copies: remainingCopies,
+          paperSize: normalizedPaperSize,
+          colorMode,
+          printType,
+          nupOrientation: 'portrait'
+        }, isDev);
+
+        cleanupTemp();
+        return {
+          success: true,
+          engine: 'SumatraPDF',
+          message: `Print job sent to ${printerName} via SumatraPDF (Fallback): ${copyCount} copies, ${dimInfo.key}`,
+          paperSize: dimInfo.key,
+          copies: copyCount,
+          colorMode
+        };
       }
     }
 

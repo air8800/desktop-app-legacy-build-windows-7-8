@@ -4,6 +4,7 @@ import { Settings as SettingsIcon, User, Building, CreditCard, QrCode, Shield, D
 import QRUploader from '../components/QRUploader';
 import DownloadManager from '../components/DownloadManager';
 import { loadUniversalMargin, saveUniversalMargin, type MarginSetting } from '../utils/printPreferences';
+import { loadPrintOrderIdSetting, savePrintOrderIdSetting } from '../utils/orderIdentification';
 // REMOVED: Web App settings tab and client cloud-disconnect / endpoint override code removed because shop owners do not need it and it risks letting them remove themselves from the cloud.
 import { testConnection, syncShopInfoToDatabase, syncPaymentInfo, syncBusinessDetails, syncShopTiming, fetchShopSettingsFromDatabase } from '../utils/supabase';
 import { DEFAULT_SHOP_TIMING, type ShopTiming } from '../utils/defaultShopHours';
@@ -53,6 +54,7 @@ interface BusinessDetails {
 const Settings: React.FC<SettingsProps> = ({ currentUser, jobs = [] }) => {
   const [activeTab, setActiveTab] = useState<'profile' | 'shop' | 'timing' | 'payment' | 'business' | 'qr' | 'preferences' | 'legal'>('profile');
   const [universalMargin, setUniversalMargin] = useState<MarginSetting>(() => loadUniversalMargin());
+  const [printOrderIdOnPaper, setPrintOrderIdOnPaper] = useState<boolean>(() => loadPrintOrderIdSetting());
   const [showDownloadManager, setShowDownloadManager] = useState(false);
   const [shopInfo, setShopInfo] = useState<ShopInfo>({
     name: '',
@@ -1366,6 +1368,49 @@ const Settings: React.FC<SettingsProps> = ({ currentUser, jobs = [] }) => {
 
         {activeTab === 'preferences' && (
           <div className="space-y-5">
+            {/* Print Order ID on Paper Card */}
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h3 className="text-base font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                    Print Order ID on Paper
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                    Prints a small pickup Order ID label at the corner of each page. Automatically stays OFF for important documents (agreements, licenses, IDs, certificates), and can also be switched ON/OFF inside PDF Preview.
+                  </p>
+                </div>
+
+                <div className="inline-flex items-center bg-gray-100 dark:bg-gray-900 rounded-full p-1 border border-gray-200 dark:border-gray-700 shrink-0">
+                  {([
+                    { val: true, label: 'On' },
+                    { val: false, label: 'Off' },
+                  ] as const).map((opt) => {
+                    const active = printOrderIdOnPaper === opt.val;
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => {
+                          setPrintOrderIdOnPaper(opt.val);
+                          savePrintOrderIdSetting(opt.val);
+                        }}
+                        className={`px-4 py-1.5 text-xs font-semibold rounded-full transition-all cursor-pointer ${
+                          active
+                            ? opt.val
+                              ? 'bg-gradient-to-r from-blue-500 to-indigo-600 text-white shadow-sm'
+                              : 'bg-gray-700 text-white shadow-sm'
+                            : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
             {/* Universal Print Margin Card */}
             <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

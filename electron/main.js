@@ -1553,9 +1553,25 @@ ipcMain.handle('download-and-print-file', async (event, fileUrl, filename, print
       console.log('📂 File exists locally, skipping download:', resolvedInput);
       filePath = resolvedInput;
     } else {
-      // Download the file
-      filePath = await downloadFile(resolvedInput, filename);
-      console.log('📁 File downloaded to:', filePath);
+      // If a stale temp processed path was passed (e.g. during Reprint), fall back to original source if supplied
+      let fallbackInput = printPrefs?.fallbackFileUrl;
+      if (fallbackInput && typeof fallbackInput === 'string' && fallbackInput.startsWith('local-pdf:')) {
+        try {
+          const parsed = new URL(fallbackInput);
+          const paramPath = parsed.searchParams.get('path');
+          if (paramPath) fallbackInput = paramPath;
+        } catch {}
+      }
+      if (fallbackInput && typeof fallbackInput === 'string' && fs.existsSync(fallbackInput)) {
+        console.log('📂 Recovered fallback local file:', fallbackInput);
+        filePath = fallbackInput;
+      } else {
+        const dlTarget = (resolvedInput && !/^[A-Za-z]:\\/.test(resolvedInput) && !resolvedInput.startsWith('\\\\'))
+          ? resolvedInput
+          : (fallbackInput || resolvedInput);
+        filePath = await downloadFile(dlTarget, filename);
+        console.log('📁 File downloaded to:', filePath);
+      }
     }
 
     // Check if it's a PDF file
