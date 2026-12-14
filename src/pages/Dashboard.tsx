@@ -311,8 +311,16 @@ const Dashboard: React.FC = () => {
           getCostConfigs(shopIdState),
           getPrinterConfigs(shopIdState),
         ]);
-        const costData = costRes.data || [];
+        let costData: any[] = Array.isArray(costRes.data) ? costRes.data : [];
         let printerData: any[] = Array.isArray(printerRes.data) ? printerRes.data : [];
+
+        // Prefer local cost-configs when present so tiers & advanced Single/Double/N-up rates stay authoritative
+        try {
+          const localCosts = JSON.parse(localStorage.getItem('cost-configs') || '[]');
+          if (Array.isArray(localCosts) && localCosts.length > 0) {
+            costData = localCosts;
+          }
+        } catch {}
 
         // Prefer local printer-configs if it has assigned printers (or if Supabase returned none yet)
         try {
@@ -334,8 +342,10 @@ const Dashboard: React.FC = () => {
 
     void pushShopConfigToBot();
     window.addEventListener(PRINTER_ROUTING_UPDATED_EVENT, pushShopConfigToBot);
+    window.addEventListener('cost-configs-updated', pushShopConfigToBot);
     return () => {
       window.removeEventListener(PRINTER_ROUTING_UPDATED_EVENT, pushShopConfigToBot);
+      window.removeEventListener('cost-configs-updated', pushShopConfigToBot);
     };
   }, [shopIdState]);
 

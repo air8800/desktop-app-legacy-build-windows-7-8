@@ -366,10 +366,12 @@ export const syncCostConfigs = async (shopId: string, configs: any[]) => {
       }
 
       console.log('✅ New configs inserted successfully:', data)
+      clearCostConfigsCache()
       return { success: true, data }
     }
 
     console.log('✅ No configs to insert, sync complete')
+    clearCostConfigsCache()
     return { success: true, data: [] }
   } catch (error) {
     console.error('❌ Error syncing cost configs:', error)

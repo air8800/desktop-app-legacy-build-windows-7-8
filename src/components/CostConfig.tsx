@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { PaperSize, CostConfigItem, CostTier } from '../types';
-import { Plus, Trash2, IndianRupee, Calculator, AlertTriangle, TrendingUp, Target, CheckCircle, Edit3, Save, X, RefreshCw } from 'lucide-react';
+import { PaperSize, CostConfigItem, CostTier, AdvancedCostPricing } from '../types';
+import { Plus, Trash2, IndianRupee, Calculator, AlertTriangle, TrendingUp, Target, CheckCircle, Edit3, Save, X, RefreshCw, ChevronDown, ChevronRight } from 'lucide-react';
 import { syncCostConfigs } from '../utils/supabase';
 import { getStoredSession } from '../utils/sessionStorage';
 
@@ -31,6 +31,16 @@ const CostConfig: React.FC<CostConfigProps> = ({
   const [editingTier, setEditingTier] = useState<string | null>(null);
   const [editingTierData, setEditingTierData] = useState<any>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
+  const [advancedMode, setAdvancedMode] = useState<'base' | 'separate'>('base');
+  const [singleSidePrice, setSingleSidePrice] = useState<string>('1');
+  const [doubleSidePrice, setDoubleSidePrice] = useState<string>('1');
+  const [nupPrices, setNupPrices] = useState<{ 2: string; 4: string; 6: string; 9: string }>({
+    2: '',
+    4: '',
+    6: '',
+    9: ''
+  });
 
   const customSizeKeys = customSizes.map((s: any) => typeof s === 'string' ? s : (s.key || s.name));
   const allPaperSizes = [...DEFAULT_PAPER_SIZES, ...customSizeKeys];
@@ -39,6 +49,35 @@ const CostConfig: React.FC<CostConfigProps> = ({
     // Save configs to localStorage for persistence
     localStorage.setItem('cost-configs', JSON.stringify(costConfigs));
   }, [costConfigs]);
+
+  const loadAdvancedState = (size: PaperSize, colorMode: 'Color' | 'BW', configsSource: CostConfigItem[]) => {
+    const family = configsSource.filter(c => c.paperSize === size && c.colorMode === colorMode);
+    const singleCfg = family.find(c => c.printType === 'Single');
+    const doubleCfg = family.find(c => c.printType === 'Double');
+    const savedAdv = family.find(c => c.advancedPricing?.mode === 'separate')?.advancedPricing;
+    const fallbackBase = singleCfg?.basePricePerPage ?? doubleCfg?.basePricePerPage ?? basePricePerPage;
+
+    if (savedAdv && savedAdv.mode === 'separate') {
+      setAdvancedMode('separate');
+      setSingleSidePrice(String(savedAdv.singlePrice ?? singleCfg?.basePricePerPage ?? fallbackBase));
+      setDoubleSidePrice(String(savedAdv.doublePrice ?? doubleCfg?.basePricePerPage ?? fallbackBase));
+      setNupPrices({
+        2: savedAdv.nupPrices?.[2] ? String(savedAdv.nupPrices[2]) : '',
+        4: savedAdv.nupPrices?.[4] ? String(savedAdv.nupPrices[4]) : '',
+        6: savedAdv.nupPrices?.[6] ? String(savedAdv.nupPrices[6]) : '',
+        9: savedAdv.nupPrices?.[9] ? String(savedAdv.nupPrices[9]) : ''
+      });
+    } else {
+      setAdvancedMode('base');
+      setSingleSidePrice(String(singleCfg?.basePricePerPage ?? fallbackBase));
+      setDoubleSidePrice(String(doubleCfg?.basePricePerPage ?? fallbackBase));
+      setNupPrices({ 2: '', 4: '', 6: '', 9: '' });
+    }
+  };
+
+  useEffect(() => {
+    loadAdvancedState(selectedSize, selectedColorMode, costConfigs);
+  }, [selectedSize, selectedColorMode, costConfigs]);
 
   const getConfigForSelection = () => {
     return costConfigs.find(c => 
@@ -172,6 +211,94 @@ const CostConfig: React.FC<CostConfigProps> = ({
     if (existingConfig) {
       setBasePricePerPage(existingConfig.basePricePerPage);
     }
+    loadAdvancedState(size, colorMode, costConfigs);
+  };
+
+  const commitCostConfigsUpdate = async (updatedConfigs: CostConfigItem[]) => {
+    localStorage.setItem('cost-configs', JSON.stringify(updatedConfigs));
+    onCostConfigUpdate(updatedConfigs);
+    window.dispatchEvent(new CustomEvent('cost-configs-updated'));
+    await syncConfigsToDatabase(updatedConfigs);
+  };
+
+  const buildAdvancedPricingPayload = (mode: 'base' | 'separate'): AdvancedCostPricing => {
+    if (mode !== 'separate') {
+      return { mode: 'base' };
+    }
+    const parsedNup: { 2?: number; 4?: number; 6?: number; 9?: number } = {};
+    ([2, 4, 6, 9] as const).forEach((k) => {
+      const val = parseFloat(nupPrices[k]);
+      if (Number.isFinite(val) && val > 0) {
+        parsedNup[k] = val;
+      }
+    });
+    return {
+      mode: 'separate',
+      singlePrice: Math.max(0.1, parseFloat(singleSidePrice) || basePricePerPage),
+      doublePrice: Math.max(0.1, parseFloat(doubleSidePrice) || basePricePerPage),
+      nupPrices: parsedNup
+    };
+  };
+
+  const handleSelectAdvancedMode = async (mode: 'base' | 'separate') => {
+    setAdvancedMode(mode);
+    if (mode === 'separate') {
+      const family = costConfigs.filter(c => c.paperSize === selectedSize && c.colorMode === selectedColorMode);
+      const singleCfg = family.find(c => c.printType === 'Single');
+      const doubleCfg = family.find(c => c.printType === 'Double');
+      setSingleSidePrice(String(singleCfg?.basePricePerPage ?? basePricePerPage));
+      setDoubleSidePrice(String(doubleCfg?.basePricePerPage ?? basePricePerPage));
+      return;
+    }
+
+    // Switching back to "Keep same as base price": clear separate overrides if configs exist
+    const hasFamily = costConfigs.some(c => c.paperSize === selectedSize && c.colorMode === selectedColorMode);
+    if (hasFamily) {
+      const updatedConfigs = costConfigs.map(c =>
+        c.paperSize === selectedSize && c.colorMode === selectedColorMode
+          ? { ...c, advancedPricing: { mode: 'base' } as AdvancedCostPricing }
+          : c
+      );
+      await commitCostConfigsUpdate(updatedConfigs);
+    }
+  };
+
+  const handleSaveSeparateAdvancedPricing = async () => {
+    const advPayload = buildAdvancedPricingPayload('separate');
+    const singleRate = advPayload.singlePrice || basePricePerPage;
+    const doubleRate = advPayload.doublePrice || basePricePerPage;
+
+    let updatedConfigs = [...costConfigs].map(c => {
+      if (c.paperSize === selectedSize && c.colorMode === selectedColorMode) {
+        return {
+          ...c,
+          basePricePerPage: c.printType === 'Double' ? doubleRate : singleRate,
+          advancedPricing: advPayload
+        };
+      }
+      return c;
+    });
+
+    const upsertPrintType = (printType: 'Single' | 'Double', rate: number) => {
+      const exists = updatedConfigs.some(
+        c => c.paperSize === selectedSize && c.colorMode === selectedColorMode && c.printType === printType
+      );
+      if (!exists) {
+        updatedConfigs.push({
+          paperSize: selectedSize,
+          colorMode: selectedColorMode,
+          printType,
+          basePricePerPage: rate,
+          tiers: [],
+          advancedPricing: advPayload
+        });
+      }
+    };
+
+    upsertPrintType('Single', singleRate);
+    upsertPrintType('Double', doubleRate);
+    setBasePricePerPage(selectedPrintType === 'Double' ? doubleRate : singleRate);
+    await commitCostConfigsUpdate(updatedConfigs);
   };
 
   const handleSetConfigForSize = (size: PaperSize, colorMode: 'Color' | 'BW', printType: 'Single' | 'Double') => {
@@ -185,25 +312,33 @@ const CostConfig: React.FC<CostConfigProps> = ({
       c.printType === selectedPrintType
     );
 
+    const existingAdv = costConfigs.find(c =>
+      c.paperSize === selectedSize &&
+      c.colorMode === selectedColorMode &&
+      c.advancedPricing?.mode === 'separate'
+    )?.advancedPricing;
+
     const newConfig: CostConfigItem = {
       paperSize: selectedSize,
       colorMode: selectedColorMode,
       printType: selectedPrintType,
       basePricePerPage: basePricePerPage,
-      tiers: []
+      tiers: [],
+      advancedPricing: advancedMode === 'separate' ? (existingAdv || buildAdvancedPricingPayload('separate')) : { mode: 'base' }
     };
 
     let updatedConfigs = [...costConfigs];
     if (existingConfigIndex >= 0) {
-      updatedConfigs[existingConfigIndex] = { ...updatedConfigs[existingConfigIndex], basePricePerPage };
+      updatedConfigs[existingConfigIndex] = {
+        ...updatedConfigs[existingConfigIndex],
+        basePricePerPage,
+        advancedPricing: newConfig.advancedPricing
+      };
     } else {
       updatedConfigs.push(newConfig);
     }
 
-    onCostConfigUpdate(updatedConfigs);
-    
-    // 🔥 ENHANCED: Immediate sync with better error handling
-    await syncConfigsToDatabase(updatedConfigs);
+    await commitCostConfigsUpdate(updatedConfigs);
   };
 
   const handleAddTier = async () => {
@@ -248,11 +383,8 @@ const CostConfig: React.FC<CostConfigProps> = ({
           }
         ];
 
-    onCostConfigUpdate(updatedConfigs);
     setNewTier({ minQuantity: 1, maxQuantity: 10, pricePerPage: 1.0, name: '' });
-    
-    // Immediate sync
-    await syncConfigsToDatabase(updatedConfigs);
+    await commitCostConfigsUpdate(updatedConfigs);
   };
 
   const handleEditTier = (tier: CostTier) => {
@@ -294,12 +426,9 @@ const CostConfig: React.FC<CostConfigProps> = ({
       return c;
     });
 
-    onCostConfigUpdate(updatedConfigs);
     setEditingTier(null);
     setEditingTierData(null);
-    
-    // 🔥 ENHANCED: Immediate sync
-    await syncConfigsToDatabase(updatedConfigs);
+    await commitCostConfigsUpdate(updatedConfigs);
   };
 
   const handleCancelEdit = () => {
@@ -321,20 +450,14 @@ const CostConfig: React.FC<CostConfigProps> = ({
       return c;
     });
 
-    onCostConfigUpdate(updatedConfigs);
-    
-    // 🔥 ENHANCED: Immediate sync
-    await syncConfigsToDatabase(updatedConfigs);
+    await commitCostConfigsUpdate(updatedConfigs);
   };
 
   const handleRemoveConfig = async (size: PaperSize, colorMode: 'Color' | 'BW', printType: 'Single' | 'Double') => {
     const updatedConfigs = costConfigs.filter(c => 
       !(c.paperSize === size && c.colorMode === colorMode && c.printType === printType)
     );
-    onCostConfigUpdate(updatedConfigs);
-    
-    // 🔥 ENHANCED: Immediate sync
-    await syncConfigsToDatabase(updatedConfigs);
+    await commitCostConfigsUpdate(updatedConfigs);
   };
 
   // 🔥 NEW: Force sync all cost configs
@@ -515,6 +638,126 @@ const CostConfig: React.FC<CostConfigProps> = ({
               {currentConfig ? 'Update Base Price' : 'Set Base Price'}
             </button>
           </div>
+        </div>
+
+        {/* Collapsible Advanced Setting for Single, Double Side & N-up */}
+        <div className="mt-4 pt-3 border-t border-gray-200 dark:border-gray-700">
+          <button
+            type="button"
+            onClick={() => setIsAdvancedOpen(prev => !prev)}
+            className="flex items-center justify-between w-full text-left py-1 text-sm font-medium text-gray-700 dark:text-gray-200 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5">
+              {isAdvancedOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              <span>Advanced Setting</span>
+              <span className="text-xs font-normal text-gray-500 dark:text-gray-400">
+                (Single, Double Side &amp; N-up)
+              </span>
+            </span>
+            <span className={`text-xs px-2 py-0.5 rounded-full ${
+              advancedMode === 'separate'
+                ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
+                : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
+            }`}>
+              {advancedMode === 'separate' ? 'Configured separately' : 'Same as base price'}
+            </span>
+          </button>
+
+          {isAdvancedOpen && (
+            <div className="mt-3 pt-2 space-y-3">
+              <div className="inline-flex rounded-lg bg-gray-100 dark:bg-gray-700/70 p-1 border border-gray-200 dark:border-gray-600">
+                <button
+                  type="button"
+                  onClick={() => handleSelectAdvancedMode('base')}
+                  className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    advancedMode === 'base'
+                      ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
+                      : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  Keep same as base price
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectAdvancedMode('separate')}
+                  className={`py-1.5 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    advancedMode === 'separate'
+                      ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
+                      : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  Configure separately
+                </button>
+              </div>
+
+              {advancedMode === 'separate' && (
+                <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
+                        Single Side (₹)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        value={singleSidePrice}
+                        onChange={(e) => setSingleSidePrice(e.target.value)}
+                        className="input text-sm py-1.5 cursor-visible"
+                        placeholder={String(basePricePerPage)}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
+                        Double Side (₹)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        value={doubleSidePrice}
+                        onChange={(e) => setDoubleSidePrice(e.target.value)}
+                        className="input text-sm py-1.5 cursor-visible"
+                        placeholder={String(basePricePerPage)}
+                      />
+                    </div>
+                    {([
+                      { key: 2 as const, label: '2-up Booklet (₹)' },
+                      { key: 4 as const, label: '4-up Sheet (₹)' },
+                      { key: 6 as const, label: '6-up Sheet (₹)' },
+                      { key: 9 as const, label: '9-up Sheet (₹)' }
+                    ]).map(({ key, label }) => (
+                      <div key={key}>
+                        <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
+                          {label}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0.1"
+                          value={nupPrices[key]}
+                          onChange={(e) => setNupPrices(prev => ({ ...prev, [key]: e.target.value }))}
+                          className="input text-sm py-1.5 cursor-visible"
+                          placeholder={String(basePricePerPage)}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleSaveSeparateAdvancedPricing}
+                      disabled={isSyncing}
+                      className="btn-primary text-xs py-2 px-4 disabled:opacity-50"
+                    >
+                      <Save className="h-3.5 w-3.5 mr-1.5" />
+                      Save Separate Rates
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -855,6 +1098,15 @@ const CostConfig: React.FC<CostConfigProps> = ({
                         <span className="text-blue-600 dark:text-blue-400 text-sm">Bulk Tiers:</span>
                         <span className="font-bold text-blue-600 dark:text-blue-400">{config.tiers.length} tier{config.tiers.length > 1 ? 's' : ''}</span>
                       </div>
+                    </div>
+                  )}
+
+                  {config.advancedPricing?.mode === 'separate' && config.advancedPricing.nupPrices && Object.keys(config.advancedPricing.nupPrices).length > 0 && (
+                    <div className="text-xs text-gray-600 dark:text-gray-300 px-1 pt-0.5 truncate">
+                      N-up:{' '}
+                      {Object.entries(config.advancedPricing.nupPrices)
+                        .map(([k, v]) => `${k}-up ₹${Number(v).toFixed(2)}`)
+                        .join(' · ')}
                     </div>
                   )}
                 </div>

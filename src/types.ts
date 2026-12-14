@@ -132,6 +132,18 @@ export interface CostTier {
   name: string;
 }
 
+export interface AdvancedCostPricing {
+  mode: 'base' | 'separate';
+  singlePrice?: number;
+  doublePrice?: number;
+  nupPrices?: {
+    2?: number;
+    4?: number;
+    6?: number;
+    9?: number;
+  };
+}
+
 // Cost configuration for a paper size
 export interface CostConfigItem {
   paperSize: PaperSize;
@@ -139,6 +151,7 @@ export interface CostConfigItem {
   printType: 'Single' | 'Double';
   basePricePerPage: number;
   tiers: CostTier[];
+  advancedPricing?: AdvancedCostPricing;
 }
 
 // Settings type

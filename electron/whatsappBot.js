@@ -38,9 +38,9 @@ const QR_CONNECT_TIMEOUT_MS = 35000;
 
 const DICT = {
   'en_mr': {
-    quickCopiesMsg: "*PrintGet  ›  Documents Ready*\n{files} file(s)  ·  {pages} pages total\n\n*Default Settings*\n• Paper: {defaultSize}   |   Color: B&W\n• Sides: Single   |   Layout: Normal\n\n*How to continue*\nReply with your *number of copies* (e.g. *1*, *2*, *5*).\n\n_Still sending more files? Type *wait* first._\n_(You can customize Color, Sides & Size in the next step.)_\n\n────────────\n\n*पुढे कसे करावे*\n\nअजून फाईल्स पाठवायच्या असल्यास आधी *wait* लिहा.\n\nसर्व फाईल्स पाठवून झाल्यावर फक्त *कॉपीजचा नंबर* लिहून पाठवा (उदा. *1*, *2*).",
+    quickCopiesMsg: "*Default Settings*\n• Paper: {defaultSize}   |   Color: B&W\n• Sides: Single   |   Layout: Normal\n\nReceived: {receivedSummary}\n\n*How to continue*\nReply with your *number of copies* (e.g. *1*, *2*, *5*).\n\nStill sending more files? Type *wait* first.\nYou can customize Color, Sides & Size in the next step.\n\n────────────\n\n*पुढे कसे करावे*\n\nअजून फाईल्स पाठवायच्या असल्यास आधी *wait* लिहा.\n\nसर्व फाईल्स पाठवून झाल्यावर फक्त *कॉपीजचा नंबर* लिहून पाठवा (उदा. *1*, *2*).",
     confirmPoll: {
-      q: "*CHECK TOTAL FILES FIRST*\nReceived: *{files} file(s)  ·  {pages} pages*\n_Make sure this matches all files you sent._\n\nCopies: {copies}  |  {size}  |  {color}  |  {sides}{layout}\nTotal Cost: *Rs {cost}*\n\n(आधी एकूण फाईल्स व पेजेसची संख्या तपासा, मगच पर्याय निवडा:)",
+      q: "*CHECK TOTAL FILES FIRST*\nReceived: *{files} file(s)  ·  {pages} pages*\nMake sure this matches all files you sent.\n\nCopies: {copies}  |  {size}  |  {color}  |  {sides}{layout}\nTotal Cost: *Rs {cost}*\n\n────────────\n\nपुढे जाण्यापूर्वी या मेसेजमधील *फाईल आणि पेजेसची संख्या बरोबर आहे का नाही* ते तपासा, आणि मगच खालील पर्याय निवडा:",
       opts: [
         "✓ Send to Print",
         "✓ Send to Print & Request Edits",
@@ -48,20 +48,20 @@ const DICT = {
         "Add More Documents"
       ]
     },
-    colorPoll: { q: "Note: Send only files needing the same print settings.\nStill uploading? Type 'wait' first, or pick a color below:\n\n(कृपया प्रिंटचा रंग निवडा:)", opts: ["Color", "B&W", "Add more files", "Switch to Hindi", "Start again"] },
-    layoutPoll: { q: "Select the print layout:\n\n(कोणता लेआउट हवा आहे?)", opts: ["Normal", "Booklet (2 pages/sheet)", "Micro (4/6/9 pages/sheet)"] },
-    microPoll: { q: "How many pages per sheet?\n\n(एका शीटवर किती पेजेस?)", opts: ["4 Pages per sheet", "6 Pages per sheet", "9 Pages per sheet"] },
-    sidesPoll: { q: "Single sided or double sided?\n\n(एका साईडने की दोन्ही साईडने?)", opts: ["Single Sided", "Double Sided"] },
-    sizePoll: { q: "Select the paper size:\n\n(कागदाचा साईझ निवडा:)" },
-    allSizesPoll: { q: "All available paper sizes:\n\n(उपलब्ध सर्व कागदाचे साईझ:)" },
+    colorPoll: { q: "Note: Send only files needing the same print settings.\nStill uploading? Type 'wait' first, or pick a color below:\n\nकृपया प्रिंटचा रंग निवडा:", opts: ["Color", "B&W", "Add more files", "Switch to Hindi", "Start again"] },
+    layoutPoll: { q: "Select the print layout:\n\nकोणता लेआउट हवा आहे?", opts: ["Normal", "Booklet (2 pages/sheet)", "Micro (4/6/9 pages/sheet)"] },
+    microPoll: { q: "How many pages per sheet?\n\nएका शीटवर किती पेजेस?", opts: ["4 Pages per sheet", "6 Pages per sheet", "9 Pages per sheet"] },
+    sidesPoll: { q: "Single sided or double sided?\n\nएका साईडने की दोन्ही साईडने?", opts: ["Single Sided", "Double Sided"] },
+    sizePoll: { q: "Select the paper size:\n\nकागदाचा साईझ निवडा:" },
+    allSizesPoll: { q: "All available paper sizes:\n\nउपलब्ध सर्व कागदाचे साईझ:" },
     showMoreSizeOpt: "Show More",
-    copiesMsg: "How many copies do you want?\nPlease reply with a number (e.g. *1*, *2*).\n\n(किती कॉपीज हव्या आहेत?)",
-    editPoll: { q: "Files received: {files}  ·  Total pages: {pages}\n\nIf any files are missing, tap Option 3 to add them.\nDo you need any edits before printing?\n\n(फाईलमध्ये एडिटिंग करायचे आहे का?)", opts: ["Yes, I need edits", "No, print as is", "Add more files"] },
-    queuedMsg: "✓ *Order Received*\n\nVerify and pay securely:\n{link}\n\n_(Regular customers — your print will start automatically)_",
-    invalidNumber: "Please reply with a valid number of copies (for example: *1*, *2*, or *5*).\n\n(कृपया फक्त कॉपीजचा नंबर लिहा.)",
-    magicLink: "Complete your print options using this secure link:\n{link}\n\n_This link expires in 15 minutes._",
+    copiesMsg: "How many copies do you want?\nPlease reply with a number (e.g. *1*, *2*).\n\nकिती कॉपीज हव्या आहेत?",
+    editPoll: { q: "Files received: {files}  ·  Total pages: {pages}\n\nIf any files are missing, tap Option 3 to add them.\nDo you need any edits before printing?\n\nफाईलमध्ये एडिटिंग करायचे आहे का?", opts: ["Yes, I need edits", "No, print as is", "Add more files"] },
+    queuedMsg: "✓ *Order Received*\n\nVerify and pay securely:\n{link}\n\nRegular customers — your print will start automatically.",
+    invalidNumber: "Please reply with a valid number of copies (for example: *1*, *2*, or *5*).\n\nकृपया फक्त कॉपीजचा नंबर लिहा.",
+    magicLink: "Complete your print options using this secure link:\n{link}\n\nThis link expires in 15 minutes.",
     appendPoll: {
-      q: "*IMPORTANT: NOT BILLED IN PREVIOUS PAYMENT*\nReceived *{newFiles} new file(s)  ·  {newPages} pages*.\n\nChoose what to do next:\n\n(ही नवीन फाईल आधीच्या पेमेंटमध्ये नाही. पुढे काय करायचे ते निवडा:)",
+      q: "*IMPORTANT: NOT BILLED IN PREVIOUS PAYMENT*\nReceived *{newFiles} new file(s)  ·  {newPages} pages*.\n\nChoose what to do next:\n\nही नवीन फाईल आधीच्या पेमेंटमध्ये नाही. पुढे काय करायचे ते निवडा:",
       opts: [
         "✓ Merge with previous order",
         "Start a new order",
@@ -70,9 +70,9 @@ const DICT = {
     }
   },
   'hi': {
-    quickCopiesMsg: "*PrintGet  ›  दस्तावेज़ तैयार हैं*\n{files} फ़ाइल  ·  कुल {pages} पेज\n\n*डिफ़ॉल्ट प्रिंट सेटिंग*\n• पेपर: {defaultSize}   |   रंग: ब्लैक एंड वाइट\n• प्रिंट: सिंगल साइड   |   लेआउट: नॉर्मल\n\n*आगे क्या करें*\nजितनी कॉपी चाहिए, बस वह *नंबर* लिखकर भेजें (जैसे *1*, *2*, *5*)।\n\n_और फ़ाइलें भेजनी हैं? पहले *wait* लिखें।_\n_(अगले स्टेप में आप कलर, डबल-साइड और साइज बदल सकते हैं।)_\n\n────────────\n\nकॉपी की संख्या टाइप करें (उदा. *1*, *2*):",
+    quickCopiesMsg: "*डिफ़ॉल्ट प्रिंट सेटिंग*\n• पेपर: {defaultSize}   |   रंग: ब्लैक एंड वाइट\n• प्रिंट: सिंगल साइड   |   लेआउट: नॉर्मल\n\nमिली फ़ाइलें: {receivedSummary}\n\n*आगे क्या करें*\nजितनी कॉपी चाहिए, बस वह *नंबर* लिखकर भेजें (जैसे *1*, *2*, *5*)।\n\nऔर फ़ाइलें भेजनी हैं? पहले *wait* लिखें।\nअगले स्टेप में आप कलर, डबल-साइड और साइज बदल सकते हैं।\n\n────────────\n\nकॉपी की संख्या टाइप करें (उदा. *1*, *2*):",
     confirmPoll: {
-      q: "*पहले अपनी कुल फ़ाइलें जांच लें*\nमिली फ़ाइलें: *{files} फ़ाइल  ·  {pages} पेज*\n_कन्फर्म करने से पहले जांच लें कि सभी फ़ाइलें जुड़ गई हैं।_\n\nकॉपी: {copies}  |  {size}  |  {color}  |  {sides}{layout}\nकुल राशि: *Rs {cost}*\n\nनीचे एक विकल्प चुनें:",
+      q: "*पहले अपनी कुल फ़ाइलें जांच लें*\nमिली फ़ाइलें: *{files} फ़ाइल  ·  {pages} पेज*\nकन्फर्म करने से पहले जांच लें कि इस मेसेज में फ़ाइल और पेज की संख्या सही है या नहीं।\n\nकॉपी: {copies}  |  {size}  |  {color}  |  {sides}{layout}\nकुल राशि: *Rs {cost}*\n\n────────────\n\nनीचे एक विकल्प चुनें:",
       opts: [
         "✓ प्रिंट के लिए भेजें",
         "✓ प्रिंट के लिए भेजें व बदलाव करें (Crop/Size)",
@@ -89,9 +89,9 @@ const DICT = {
     showMoreSizeOpt: "और साइज देखें",
     copiesMsg: "आपको कितनी कॉपी चाहिए?\nकृपया नंबर टाइप करें (उदा. *1*, *2*)।",
     editPoll: { q: "फ़ाइलें मिलीं: {files}  ·  कुल पेज: {pages}\n\nप्रिंट से पहले कोई बदलाव चाहिए?", opts: ["हाँ, बदलाव चाहिए", "नहीं, ऐसे ही प्रिंट करें", "और फ़ाइलें जोड़ें"] },
-    queuedMsg: "✓ *ऑर्डर प्राप्त हुआ*\n\nयहाँ सुरक्षित पेमेंट करें:\n{link}\n\n_(रेगुलर ग्राहक — आपका प्रिंट अपने आप शुरू होगा)_",
+    queuedMsg: "✓ *ऑर्डर प्राप्त हुआ*\n\nयहाँ सुरक्षित पेमेंट करें:\n{link}\n\nरेगुलर ग्राहक — आपका प्रिंट अपने आप शुरू होगा।",
     invalidNumber: "कृपया कॉपी की सही संख्या लिखें (उदा. *1*, *2*, *5*)।",
-    magicLink: "ऑर्डर पूरा करने के लिए इस लिंक पर क्लिक करें:\n{link}\n\n_यह लिंक 15 मिनट में एक्सपायर होगा।_",
+    magicLink: "ऑर्डर पूरा करने के लिए इस लिंक पर क्लिक करें:\n{link}\n\nयह लिंक 15 मिनट में एक्सपायर होगा।",
     appendPoll: {
       q: "*जरूरी सूचना: पिछले पेमेंट में शामिल नहीं*\n*{newFiles} नई फ़ाइल  ·  {newPages} पेज* प्राप्त हुई हैं।\n\nआगे क्या करना चाहते हैं?",
       opts: [
@@ -3269,7 +3269,9 @@ class WhatsAppBot {
                         ownerId: saved.ownerId || '',
                         userEmail: saved.userEmail || '',
                         printers: Array.isArray(saved.printers) ? saved.printers : [],
-                        costs: saved.costs || []
+                        costs: Array.isArray(saved.costs)
+                            ? saved.costs.map(c => this._normalizeCostConfig(c)).filter(Boolean)
+                            : []
                     };
                     console.log(`[WA] Loaded shopConfig from disk (shopId: ${saved.shopId}, printers: ${(this.shopConfig.printers || []).length}, costs: ${(saved.costs || []).length})`);
                 }
@@ -3383,7 +3385,9 @@ class WhatsAppBot {
             ownerId: accountSwitched ? (config.ownerId || '') : (config.ownerId || prev.ownerId || ''),
             userEmail: accountSwitched ? (config.userEmail || '') : (config.userEmail || prev.userEmail || ''),
             printers: Array.isArray(config.printers) ? config.printers : (accountSwitched ? [] : (prev.printers || [])),
-            costs: Array.isArray(config.costs) && config.costs.length > 0 ? config.costs : (accountSwitched ? [] : (prev.costs || [])),
+            costs: Array.isArray(config.costs) && config.costs.length > 0
+                ? config.costs.map(c => this._normalizeCostConfig(c)).filter(Boolean)
+                : (accountSwitched ? [] : (prev.costs || [])),
         };
 
         if (this.shopConfig.shopId && (!Array.isArray(config.printers) || config.printers.length === 0)) {
@@ -4986,7 +4990,7 @@ class WhatsAppBot {
             this.saveJobs();
             this.broadcastJobs();
             const dCustom = DICT[job.lang || 'en_mr'] || DICT['en_mr'];
-            await this.sendMessageWithTyping(sender, { text: job.lang === 'hi' ? "ठीक है, कृपया नीचे अपनी प्रिंट सेटिंग चुनें:" : "Got it — please choose your print options below.\n\n(ठीक आहे, खालील प्रिंट सेटिंग्ज निवडा.)" });
+            await this.sendMessageWithTyping(sender, { text: job.lang === 'hi' ? "ठीक है, कृपया नीचे अपनी प्रिंट सेटिंग चुनें:" : "Got it — please choose your print options below.\n\nठीक आहे, खालील प्रिंट सेटिंग्ज निवडा." });
             return this.sendNextPoll(sender, job.id);
         }
 
@@ -5059,6 +5063,149 @@ class WhatsAppBot {
         }
     }
 
+    _normalizeCostConfig(cfg) {
+        if (!cfg || typeof cfg !== 'object') return null;
+        const rawTiers = Array.isArray(cfg.bulk_tiers)
+            ? cfg.bulk_tiers
+            : (Array.isArray(cfg.tiers) ? cfg.tiers : []);
+        const tiers = rawTiers
+            .filter(t => t && typeof t === 'object')
+            .map(t => {
+                const rawMax = t.maxQuantity ?? t.max_pages ?? null;
+                return {
+                    id: t.id,
+                    name: t.name,
+                    minQuantity: Number(t.minQuantity ?? t.min_pages ?? 0) || 0,
+                    maxQuantity: rawMax !== null && rawMax !== undefined && rawMax !== '' ? Number(rawMax) : null,
+                    pricePerPage: Number(t.pricePerPage ?? t.price_per_page ?? 0)
+                };
+            })
+            .filter(t => Number.isFinite(t.pricePerPage) && t.pricePerPage > 0);
+        const rawColor = String(cfg.color_mode || cfg.colorMode || 'BW');
+        const colorMode = rawColor.toLowerCase() === 'color' ? 'Color' : 'BW';
+        const rawType = String(cfg.print_type || cfg.printType || 'Single');
+        const printType = rawType.toLowerCase() === 'double' ? 'Double' : 'Single';
+        const basePrice = Number(cfg.base_price ?? cfg.price_per_page ?? cfg.basePricePerPage ?? 0) || 0;
+        const adv = cfg.advancedPricing || cfg.advanced_pricing || null;
+        return {
+            ...cfg,
+            paper_size: cfg.paper_size || cfg.paperSize || 'A4',
+            paperSize: cfg.paperSize || cfg.paper_size || 'A4',
+            color_mode: colorMode,
+            colorMode,
+            print_type: printType,
+            printType,
+            base_price: basePrice,
+            basePricePerPage: basePrice,
+            bulk_tiers: tiers,
+            tiers,
+            advancedPricing: adv && typeof adv === 'object' ? adv : undefined
+        };
+    }
+
+    _calculateOrderCost(job) {
+        const costs = (this.shopConfig?.costs || [])
+            .map(c => this._normalizeCostConfig(c))
+            .filter(Boolean);
+        const paperSize = (job.settings?.size && job.settings.size !== 4 && job.settings.size !== '4')
+            ? String(job.settings.size)
+            : 'A4';
+        const normReqSize = this._normalizePaperSizeName(paperSize);
+        const rawColor = String(job.settings?.color || '');
+        const colorMode = rawColor.toLowerCase() === 'color' ? 'Color' : 'BW';
+        const rawSides = String(job.settings?.sides || '');
+        const sides = rawSides.toLowerCase().includes('double') ? 'Double' : 'Single';
+        const pagesPerSheet = Math.max(1, parseInt(job.settings?.pages_per_sheet) || 1);
+        const totalPages = Math.max(1, Number(job.totalPages) || 1);
+        const copies = Math.max(1, parseInt(job.settings?.copies) || 1);
+        // For N-up (2/4/6/9 pages per sheet), bill per printed sheet-side
+        const totalSheetPages = Math.ceil(totalPages / pagesPerSheet) * copies;
+
+        if (costs.length === 0) {
+            return {
+                matched: false,
+                finalCost: 0,
+                pricePerPage: 0,
+                totalSheetPages,
+                paperSize,
+                colorMode,
+                sides,
+                pagesPerSheet
+            };
+        }
+
+        const sameSizeColor = costs.filter(c =>
+            this._normalizePaperSizeName(c.paper_size) === normReqSize && c.color_mode === colorMode
+        );
+        const matchingConfig =
+            sameSizeColor.find(c => c.print_type === sides) ||
+            sameSizeColor.find(c => c.print_type === 'Single') ||
+            sameSizeColor[0] ||
+            costs.find(c => this._normalizePaperSizeName(c.paper_size) === 'A4' && c.color_mode === colorMode && c.print_type === sides) ||
+            costs.find(c => this._normalizePaperSizeName(c.paper_size) === 'A4' && c.color_mode === colorMode) ||
+            costs[0];
+
+        if (!matchingConfig) {
+            return {
+                matched: false,
+                finalCost: 0,
+                pricePerPage: 0,
+                totalSheetPages,
+                paperSize,
+                colorMode,
+                sides,
+                pagesPerSheet
+            };
+        }
+
+        const advConfig = matchingConfig.advancedPricing?.mode === 'separate'
+            ? matchingConfig.advancedPricing
+            : (sameSizeColor.find(c => c.advancedPricing?.mode === 'separate')?.advancedPricing || null);
+
+        let pricePerPage = Number(matchingConfig.base_price || 0);
+        let appliedSeparateNup = false;
+
+        if (advConfig && advConfig.mode === 'separate') {
+            if (pagesPerSheet > 1) {
+                const nupMap = advConfig.nupPrices || {};
+                const explicitNup = Number(nupMap[pagesPerSheet] ?? nupMap[String(pagesPerSheet)] ?? advConfig.nupPrice ?? 0);
+                if (Number.isFinite(explicitNup) && explicitNup > 0) {
+                    pricePerPage = explicitNup;
+                    appliedSeparateNup = true;
+                }
+            } else if (sides === 'Double' && !sameSizeColor.some(c => c.print_type === 'Double') && Number(advConfig.doublePrice) > 0) {
+                pricePerPage = Number(advConfig.doublePrice);
+            } else if (sides === 'Single' && Number(advConfig.singlePrice) > 0) {
+                pricePerPage = Number(advConfig.singlePrice);
+            }
+        }
+
+        // Apply matching bulk pricing tier unless a dedicated N-up separate rate was explicitly chosen
+        if (!appliedSeparateNup && Array.isArray(matchingConfig.bulk_tiers) && matchingConfig.bulk_tiers.length > 0) {
+            const sorted = [...matchingConfig.bulk_tiers].sort((a, b) => (b.minQuantity || 0) - (a.minQuantity || 0));
+            for (const tier of sorted) {
+                const minQty = Number(tier.minQuantity || 0);
+                const maxQty = tier.maxQuantity !== null && tier.maxQuantity !== undefined ? Number(tier.maxQuantity) : null;
+                if (totalSheetPages >= minQty && (maxQty === null || totalSheetPages <= maxQty)) {
+                    pricePerPage = Number(tier.pricePerPage || pricePerPage);
+                    break;
+                }
+            }
+        }
+
+        const finalCost = Number((pricePerPage * totalSheetPages).toFixed(2));
+        return {
+            matched: true,
+            finalCost,
+            pricePerPage,
+            totalSheetPages,
+            paperSize,
+            colorMode,
+            sides,
+            pagesPerSheet
+        };
+    }
+
     /**
      * Sends payment link directly from the Electron main process using pre-stored
      * pricing (from shopConfig.costs) and order number (from jobOrderNumbers).
@@ -5074,43 +5221,16 @@ class WhatsAppBot {
             return;
         }
 
-        const paperSize = (job.settings?.size && job.settings.size !== 4 && job.settings.size !== '4') ? String(job.settings.size) : 'A4';
-        const colorMode = (job.settings?.color === 'color' || job.settings?.color === 'Color') ? 'Color' : 'BW';
-        const rawSides = job.settings?.sides || '';
-        const sides = (rawSides === 'double' || rawSides === 'Double' || rawSides === 'Double Sided' || rawSides.toLowerCase().includes('double')) ? 'Double' : 'Single';
-        const totalPages = job.totalPages || 1;
-        const copies = parseInt(job.settings?.copies) || 1;
-        const totalSheetPages = totalPages * copies;
+        const quote = this._calculateOrderCost(job);
+        const { paperSize, colorMode, sides, totalSheetPages, finalCost } = quote;
 
-        console.log(`[WA-PAY] 🔍 Searching pricing for: ${paperSize}-${colorMode}-${sides}`);
+        console.log(`[WA-PAY] 🔍 Searching pricing for: ${paperSize}-${colorMode}-${sides} (${quote.pagesPerSheet}-up)`);
 
-        const matchingConfig = costs.find(c =>
-            this._normalizePaperSizeName(c.paper_size || c.paperSize) === this._normalizePaperSizeName(paperSize) &&
-            c.color_mode === colorMode &&
-            c.print_type === sides
-        ) || costs.find(c =>
-            this._normalizePaperSizeName(c.paper_size || c.paperSize) === 'A4' &&
-            c.color_mode === colorMode &&
-            c.print_type === sides
-        ) || costs[0];
-
-        if (!matchingConfig) {
+        if (!quote.matched) {
             console.warn(`[WA-PAY] ❌ No pricing found for ${paperSize}/${colorMode}/${sides} (time: ${Date.now() - startTime}ms), falling back to Dashboard IPC`);
             return;
         }
 
-        let pricePerPage = matchingConfig.base_price || matchingConfig.price_per_page || 0;
-        if (matchingConfig.bulk_tiers && Array.isArray(matchingConfig.bulk_tiers)) {
-            const sorted = [...matchingConfig.bulk_tiers].sort((a, b) => ((b.minQuantity ?? b.min_pages ?? 0) - (a.minQuantity ?? a.min_pages ?? 0)));
-            for (const tier of sorted) {
-                const minQty = tier.minQuantity ?? tier.min_pages ?? 0;
-                if (totalSheetPages >= minQty) {
-                    pricePerPage = tier.pricePerPage ?? tier.price_per_page ?? pricePerPage;
-                    break;
-                }
-            }
-        }
-        const finalCost = pricePerPage * totalSheetPages;
         job.totalCost = finalCost;
         job.updatedAt = Date.now();
         this.broadcastJobs();
@@ -5153,11 +5273,11 @@ class WhatsAppBot {
 
         const displayId = orderNum ? `WA - ${orderNum}` : `WA - ${job.id.slice(0, 8).toUpperCase()}`;
         const needsEdit = job.settings?.needsEdit === true;
-        const editNote = needsEdit ? "_Note: Edit request has been shared with the shop._\n\n" : "";
+        const editNote = needsEdit ? "Note: Edit request has been shared with the shop.\n\n" : "";
         const rUrl = `https://printget.in/api/wa-pay?jobId=${job.id}&t=${Date.now()}`;
         const filesCountFinal = job._mergedFilesCount || job.filesCount || 1;
 
-        const msg = `✓ *Order Confirmed*   ·   ${displayId}\n\n${editNote}*Order Details*\n• Files: ${filesCountFinal}\n• Pages: ${totalSheetPages}\n• Total Cost: *Rs ${finalCost.toFixed(2)}*\n\n*Complete Payment*\n${rUrl}\n\n────────────\n\n_After payment, you can track your live print status on the payment page._`;
+        const msg = `✓ *Order Confirmed*   ·   ${displayId}\n\n${editNote}*Order Details*\n• Files: ${filesCountFinal}\n• Pages: ${totalSheetPages}\n• Total Cost: *Rs ${finalCost.toFixed(2)}*\n\n*Complete Payment*\n${rUrl}\n\n────────────\n\nAfter payment, you can track your live print status on the payment page.`;
 
         console.log(`[WA-PAY] 🚀 Dispatching payment link message for ${displayId} (time: ${Date.now() - startTime}ms)`);
         await this.sendMessageWithTyping(sender, { text: msg }, 800);
@@ -5316,22 +5436,15 @@ class WhatsAppBot {
                 this.saveJobs();
                 const pageCount = job.totalPages || 0;
                 const totalFiles = job._mergedFilesCount || job.filesCount || 1;
-                let quickMsg;
-                if (job.isDownloading) {
-                    const sizeStr = job.totalBytes ? ` (${this._formatBytesMB(job.totalBytes)})` : '';
-                    const pagesPart = pageCount > 0 ? `${pageCount} pages  ·  downloading in background` : 'downloading in background';
-                    const pagesPartHi = pageCount > 0 ? `कुल ${pageCount} पेज  ·  डाउनलोड जारी है` : 'बैकग्राउंड में डाउनलोड जारी है';
-                    if (job.lang === 'hi') {
-                        quickMsg = `*PrintGet  ›  फ़ाइल प्राप्त हो रही है${sizeStr}*\n${totalFiles} फ़ाइल  ·  ${pagesPartHi}\n\n*डिफ़ॉल्ट प्रिंट सेटिंग*\n• पेपर: ${displayDefaultSize}   |   रंग: ब्लैक एंड वाइट\n• प्रिंट: सिंगल साइड   |   लेआउट: नॉर्मल\n\n*आगे क्या करें*\nअभी जितनी कॉपी चाहिए, बस वह *नंबर* लिखकर भेजें (उदा. *1*, *2*) — डाउनलोड अपने आप चलता रहेगा।\n\n_और फ़ाइलें भेजनी हैं? पहले *wait* लिखें।_\n\n────────────\n\nकॉपी की संख्या टाइप करें:`;
-                    } else {
-                        quickMsg = `*PrintGet  ›  Receiving Files${sizeStr}*\n${totalFiles} file(s)  ·  ${pagesPart}\n\n*Default Settings*\n• Paper: ${displayDefaultSize}   |   Color: B&W\n• Sides: Single   |   Layout: Normal\n\n*How to continue*\nReply now with your *number of copies* (e.g. *1*, *2*, *5*) — download continues automatically.\n\n_Still sending more files? Type *wait* first._\n_(You can customize Color, Sides & Size in the next step.)_\n\n────────────\n\n*पुढे कसे करावे*\n\nतुमची फाईल डाउनलोड होत आहे; तुम्ही आत्ताच *कॉपीजचा नंबर* (उदा. *1*, *2*) पाठवू शकता.\n\nअजून फाईल्स पाठवायच्या असल्यास आधी *wait* लिहा.`;
-                    }
-                } else {
-                    quickMsg = d.quickCopiesMsg
-                        .replace('{defaultSize}', displayDefaultSize)
-                        .replace('{files}', String(totalFiles))
-                        .replace('{pages}', String(pageCount || 1));
-                }
+                const receivedSummary = pageCount > 0
+                    ? `*${totalFiles} file(s)  ·  ${pageCount} pages*`
+                    : `*${totalFiles} file(s)*`;
+                const receivedSummaryHi = pageCount > 0
+                    ? `*${totalFiles} फ़ाइल  ·  ${pageCount} पेज*`
+                    : `*${totalFiles} फ़ाइल*`;
+                const quickMsg = d.quickCopiesMsg
+                    .replace('{defaultSize}', displayDefaultSize)
+                    .replace('{receivedSummary}', job.lang === 'hi' ? receivedSummaryHi : receivedSummary);
                 await this.sendMessageWithTyping(sender, { text: quickMsg });
                 // pollStep stays at 0 — waiting for the customer to type a number
 
@@ -5356,39 +5469,18 @@ class WhatsAppBot {
                 const sides = (sidesRaw.toLowerCase().includes('double')) ? 'Double Sided' : 'Single Sided';
                 const pps = job.settings?.pages_per_sheet || 1;
                 const layoutStr = pps > 1 ? ` · ${pps} Pages/Sheet` : '';
-                // Calculate estimated cost from shopConfig (wait if large download hasn't reported pages yet)
                 let costStr = '—';
                 if (hasKnownPages) {
                     try {
-                        const costs = this.shopConfig?.costs || [];
-                        const colorMode = color === 'Color' ? 'Color' : 'BW';
-                        const sidesMode = sides === 'Double Sided' ? 'Double' : 'Single';
-                        const matchedCfg = costs.find(c =>
-                            this._normalizePaperSizeName(c.paper_size || c.paperSize) === this._normalizePaperSizeName(size) &&
-                            c.color_mode === colorMode &&
-                            c.print_type === sidesMode
-                        ) || costs.find(c =>
-                            this._normalizePaperSizeName(c.paper_size || c.paperSize) === 'A4' &&
-                            c.color_mode === colorMode &&
-                            c.print_type === sidesMode
-                        ) || costs[0];
-                        if (matchedCfg) {
-                            let ppp = matchedCfg.base_price || matchedCfg.price_per_page || 0;
-                            const totalSheets = totalPages * copies;
-                            if (matchedCfg.bulk_tiers && Array.isArray(matchedCfg.bulk_tiers)) {
-                                const sorted = [...matchedCfg.bulk_tiers].sort((a, b) => ((b.minQuantity ?? b.min_pages ?? 0) - (a.minQuantity ?? a.min_pages ?? 0)));
-                                for (const tier of sorted) {
-                                    const minQty = tier.minQuantity ?? tier.min_pages ?? 0;
-                                    if (totalSheets >= minQty) { ppp = tier.pricePerPage ?? tier.price_per_page ?? ppp; break; }
-                                }
-                            }
-                            costStr = (ppp * totalSheets).toFixed(2);
+                        const quote = this._calculateOrderCost(job);
+                        if (quote.matched) {
+                            costStr = quote.finalCost.toFixed(2);
                         }
                     } catch(e) {}
                 } else {
-                    costStr = 'Calculating (downloading...)';
+                    costStr = 'Calculating...';
                 }
-                const pagesDisplay = hasKnownPages ? String(totalPages) : 'Calculating (downloading...)';
+                const pagesDisplay = hasKnownPages ? String(totalPages) : 'Calculating...';
                 const pollQ = d.confirmPoll.q
                     .replace('{files}', String(job._mergedFilesCount || job.filesCount || 1))
                     .replace('{pages}', pagesDisplay)
