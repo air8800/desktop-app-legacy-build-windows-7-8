@@ -1,7 +1,7 @@
 # Print Engine Overhaul & Hybrid Stabilization Changelog
 
 **Date:** 2026-12-14  
-**Version:** 1.1.69 (Legacy Windows 7 / 8 / 10 / 11 Desktop Build)  
+**Version:** 1.1.70 (Legacy Windows 7 / 8 / 10 / 11 Desktop Build)  
 **Architecture:** Hybrid Native Vector Engine (`pdf-lib` + `PDFtoPrinter.exe` primary vector + `SumatraPDF` duplex / extended-size / parallel helper)
 
 ---
