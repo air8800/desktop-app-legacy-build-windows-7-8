@@ -177,7 +177,9 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
   useEffect(() => {
     if (!hasSpoolerActivity) return;
     refreshPrinterQueues();
-    const timer = setInterval(refreshPrinterQueues, 2500);
+    const timer = setInterval(() => {
+      if (!document.hidden) refreshPrinterQueues();
+    }, 5000);
     return () => clearInterval(timer);
   }, [hasSpoolerActivity, refreshPrinterQueues]);
 

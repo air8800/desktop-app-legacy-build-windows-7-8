@@ -265,6 +265,47 @@ async function drawBrandedSlipPage(pdfDoc, slip, w, h, label, branding) {
 }
 
 /**
+ * Stamp pickup order ID directly onto an already-loaded PDFDocument (avoids double load/save).
+ */
+async function applyOrderIdentificationToDoc(pdfDoc, mark, paperSize) {
+  mark = mark || {};
+  paperSize = paperSize || 'A4';
+
+  if (mark.enabled === false || mark.orderIdentification === 'NONE') {
+    return false;
+  }
+
+  const mode  = getMode(mark);
+  const label = getDisplayId(mark);
+
+  if (!label || label === 'ID - ??') {
+    return false;
+  }
+
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+
+  if (mode === 'SEPARATE_SLIP') {
+    const dim = getPaperDimensionsInPoints(paperSize);
+    const [w, h] = [dim.width, dim.height];
+    const slip = pdfDoc.insertPage(0, [w, h]);
+    await drawBrandedSlipPage(pdfDoc, slip, w, h, label, mark.slipBranding || {});
+  } else {
+    const pages    = pdfDoc.getPages();
+    const fontSize = 8;
+    const inkCorner = K(0.42);
+    for (const page of pages) {
+      const { width } = page.getSize();
+      const textWidth = font.widthOfTextAtSize(label, fontSize);
+      const inset = 2;
+      const x = Math.max(inset, width - textWidth - inset);
+      const y = inset;
+      page.drawText(label, { x, y, size: fontSize, font, color: inkCorner, rotate: degrees(0) });
+    }
+  }
+  return true;
+}
+
+/**
  * Stamp pickup order ID on PDF before printing.
  * ON_PAGE:      small label at bottom-right of every page.
  * SEPARATE_SLIP: insert customer-facing slip as page 1.
@@ -285,26 +326,7 @@ async function applyOrderIdentificationToPdfBytes(pdfBytes, mark, paperSize) {
   }
 
   const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-  const font   = await pdfDoc.embedFont(StandardFonts.Helvetica);
-
-  if (mode === 'SEPARATE_SLIP') {
-    const dim = getPaperDimensionsInPoints(paperSize);
-    const [w, h] = [dim.width, dim.height];
-    const slip = pdfDoc.insertPage(0, [w, h]);
-    await drawBrandedSlipPage(pdfDoc, slip, w, h, label, mark.slipBranding || {});
-  } else {
-    const pages    = pdfDoc.getPages();
-    const fontSize = 8;
-    const inkCorner = K(0.42);
-    for (const page of pages) {
-      const { width } = page.getSize();
-      const textWidth = font.widthOfTextAtSize(label, fontSize);
-      const inset = 2;
-      const x = Math.max(inset, width - textWidth - inset);
-      const y = inset;
-      page.drawText(label, { x, y, size: fontSize, font, color: inkCorner, rotate: degrees(0) });
-    }
-  }
+  await applyOrderIdentificationToDoc(pdfDoc, mark, paperSize);
 
   return pdfDoc.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
 }
@@ -331,5 +353,6 @@ async function applyOrderIdentificationToFile(filePath, mark, paperSize) {
 module.exports = {
   applyOrderIdentificationToFile,
   applyOrderIdentificationToPdfBytes,
+  applyOrderIdentificationToDoc,
   getDisplayId,
 };

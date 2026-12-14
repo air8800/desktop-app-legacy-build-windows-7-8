@@ -17,6 +17,10 @@ interface PdfThumbnailProps {
   scale?: number;
 }
 
+// In-memory LRU thumbnail image cache so moving cards between Queue / Completed doesn't re-parse large PDFs
+const thumbnailCache = new Map<string, string>();
+const MAX_THUMB_CACHE = 60;
+
 export const PdfThumbnail: React.FC<PdfThumbnailProps> = ({ 
   fileUrl, 
   fallbackClassName = 'h-10 w-10 text-gray-400',
@@ -24,18 +28,33 @@ export const PdfThumbnail: React.FC<PdfThumbnailProps> = ({
   canvasClassName = 'w-full h-full object-cover',
   scale = 0.2 // Small scale for thumbnail
 }) => {
+  const cacheKey = fileUrl ? `${fileUrl}|${scale}` : '';
+  const initialCached = cacheKey ? thumbnailCache.get(cacheKey) || null : null;
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [cachedSrc, setCachedSrc] = useState<string | null>(initialCached);
   const [error, setError] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialCached);
 
   useEffect(() => {
     let isMounted = true;
     
     const loadThumbnail = async () => {
-      if (!canvasRef.current || !fileUrl) return;
+      if (!fileUrl) return;
+
+      const hit = cacheKey ? thumbnailCache.get(cacheKey) : undefined;
+      if (hit) {
+        if (isMounted) {
+          setCachedSrc(hit);
+          setError(false);
+          setLoading(false);
+        }
+        return;
+      }
+
+      if (!canvasRef.current) return;
       
       // Don't try to render whatsapp placeholders directly
-      if (fileUrl === '__whatsapp__') {
+      if (fileUrl === '__whatsapp__' || fileUrl === '__whatsapp_downloading__') {
         if (isMounted) {
           setError(true);
           setLoading(false);
@@ -44,6 +63,7 @@ export const PdfThumbnail: React.FC<PdfThumbnailProps> = ({
       }
       
       try {
+        setCachedSrc(null);
         setLoading(true);
         setError(false);
         
@@ -54,6 +74,16 @@ export const PdfThumbnail: React.FC<PdfThumbnailProps> = ({
         }
         
         await renderPdfPage(finalUrl, 1, canvasRef.current, scale);
+        if (canvasRef.current && cacheKey) {
+          try {
+            const dataUrl = canvasRef.current.toDataURL('image/jpeg', 0.72);
+            if (thumbnailCache.size >= MAX_THUMB_CACHE) {
+              const oldest = thumbnailCache.keys().next().value;
+              if (oldest) thumbnailCache.delete(oldest);
+            }
+            thumbnailCache.set(cacheKey, dataUrl);
+          } catch {}
+        }
       } catch (err) {
         console.error('Failed to render PDF thumbnail:', err);
         if (isMounted) setError(true);
@@ -67,10 +97,18 @@ export const PdfThumbnail: React.FC<PdfThumbnailProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [fileUrl, scale]);
+  }, [fileUrl, scale, cacheKey]);
 
-  if (error || fileUrl === '__whatsapp__') {
+  if (error || fileUrl === '__whatsapp__' || fileUrl === '__whatsapp_downloading__') {
     return <FileText className={fallbackClassName} />;
+  }
+
+  if (cachedSrc) {
+    return (
+      <div className={`relative flex items-center justify-center overflow-hidden ${className}`}>
+        <img src={cachedSrc} alt="" className={canvasClassName} />
+      </div>
+    );
   }
 
   return (

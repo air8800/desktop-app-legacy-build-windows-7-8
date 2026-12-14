@@ -5,7 +5,7 @@ const { exec } = require('child_process');
 const util = require('util');
 const execPromise = util.promisify(exec);
 const { PDFDocument, degrees } = require('pdf-lib');
-const { applyOrderIdentificationToPdfBytes } = require('./orderIdentificationMark');
+const { applyOrderIdentificationToPdfBytes, applyOrderIdentificationToDoc } = require('./orderIdentificationMark');
 const {
   PAPER_SIZES: CONFIG_PAPER_SIZES,
   normalizePaperSizeKey,
@@ -251,7 +251,8 @@ const createNupLayout = async (
   nupOrientation = 'portrait',
   contentScale = 1.0,
   contentRotation = 0,
-  marginFactor = 0.92
+  marginFactor = 0.92,
+  orderMark = null
 ) => {
   try {
     console.log(`📊 Creating ${nupPages}-up layout with pdf-lib (${nupOrientation}, marginFactor=${marginFactor})...`);
@@ -368,6 +369,13 @@ const createNupLayout = async (
       if (isLandscape) {
         newPage.setRotation(degrees(270));
       }
+
+      // Yield briefly per sheet so main process stays responsive during heavy N-up assembly
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    if (orderMark && orderMark.enabled !== false && orderMark.orderIdentification !== 'NONE') {
+      await applyOrderIdentificationToDoc(newPdf, orderMark, targetPaperSize);
     }
 
     const newPdfBytes = await newPdf.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
@@ -386,7 +394,8 @@ const resizePdfToPaperSize = async (
   nupPages = 1,
   contentScale = 1.0,
   contentRotation = 0,
-  marginFactor = 1.0
+  marginFactor = 1.0,
+  orderMark = null
 ) => {
   try {
     const dimInfo = getPaperDimensionsInPoints(targetPaperSize);
@@ -499,6 +508,14 @@ const resizePdfToPaperSize = async (
         height: scaledHeight,
         rotate: degrees(pageRotation)
       });
+
+      if (i % 4 === 3) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    }
+
+    if (orderMark && orderMark.enabled !== false && orderMark.orderIdentification !== 'NONE') {
+      await applyOrderIdentificationToDoc(newPdf, orderMark, targetPaperSize);
     }
 
     const newPdfBytes = await newPdf.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
@@ -589,13 +606,26 @@ const processPdf = async (inputPath, options = {}) => {
       }
     }
 
+    const shouldStampOrderMark = Boolean(
+      orderMark &&
+      orderMark.enabled !== false &&
+      orderMark.orderIdentification !== 'NONE'
+    );
+    let stampedInTransformPass = false;
+
     if (nupPages > 1) {
-      const nupResult = await createNupLayout(pdfBytes, nupPages, paperSize, nupOrientation, contentScale, contentRotation, marginFactor);
-      if (nupResult !== pdfBytes) modified = true;
+      const nupResult = await createNupLayout(pdfBytes, nupPages, paperSize, nupOrientation, contentScale, contentRotation, marginFactor, shouldStampOrderMark ? orderMark : null);
+      if (nupResult !== pdfBytes) {
+        modified = true;
+        if (shouldStampOrderMark) stampedInTransformPass = true;
+      }
       pdfBytes = nupResult;
     } else {
-      const resizedResult = await resizePdfToPaperSize(pdfBytes, paperSize, nupPages, contentScale, contentRotation, marginFactor);
-      if (resizedResult !== pdfBytes) modified = true;
+      const resizedResult = await resizePdfToPaperSize(pdfBytes, paperSize, nupPages, contentScale, contentRotation, marginFactor, shouldStampOrderMark ? orderMark : null);
+      if (resizedResult !== pdfBytes) {
+        modified = true;
+        if (shouldStampOrderMark) stampedInTransformPass = true;
+      }
       pdfBytes = resizedResult;
     }
     await new Promise((resolve) => setImmediate(resolve));
@@ -608,16 +638,13 @@ const processPdf = async (inputPath, options = {}) => {
       await new Promise((resolve) => setImmediate(resolve));
     }
 
-    const shouldStampOrderMark = Boolean(
-      orderMark &&
-      orderMark.enabled !== false &&
-      orderMark.orderIdentification !== 'NONE'
-    );
-    if (shouldStampOrderMark) {
+    if (shouldStampOrderMark && !stampedInTransformPass) {
       const stampedResult = await applyOrderIdentificationToPdfBytes(pdfBytes, orderMark, paperSize);
       if (stampedResult !== pdfBytes) modified = true;
       pdfBytes = stampedResult;
       console.log('🏷️ Order identification applied:', orderMark);
+    } else if (shouldStampOrderMark && stampedInTransformPass) {
+      console.log('🏷️ Order identification applied inline (single-pass compile)');
     } else {
       console.log('🏷️ Order identification skipped (disabled / NONE)');
     }
@@ -795,10 +822,12 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
     // - SumatraPDF.exe (Hybrid Parallel): handles Double-Sided (duplex), Extended/Custom paper sizes,
     //   and oversized multi-copy jobs cleanly with zero PDF copy duplication.
     const virtualPrinter = isVirtualPrinterName(printerName);
+    const isLargeNupJob = nupPages > 1 && rawFileSize > 15 * 1024 * 1024;
     const exceedsPreDupCap = copyCount > 1 && (rawFileSize > 30 * 1024 * 1024 || sourcePageCount * copyCount > 150);
     const needsSumatraFeatures =
       preferEngine === 'sumatra' ||
       isDoubleSided ||
+      isLargeNupJob ||
       !dimInfo.isPdfToPrinterStandardSize ||
       (isDoubleSided && copyCount > 1) ||
       exceedsPreDupCap;

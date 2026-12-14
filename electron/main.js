@@ -1349,7 +1349,14 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
   }
 });
 
+let isPollingPrinterQueues = false;
+let lastPrinterQueuesResult = { success: true, queues: {} };
+
 ipcMain.handle('get-printer-queues', async () => {
+  if (isPollingPrinterQueues) {
+    return lastPrinterQueuesResult;
+  }
+  isPollingPrinterQueues = true;
   try {
     if (process.platform !== 'win32') {
       return { success: true, queues: {} };
@@ -1423,10 +1430,13 @@ foreach ($p in $printers) {
         };
       }
     }
-    return { success: true, queues };
+    lastPrinterQueuesResult = { success: true, queues };
+    return lastPrinterQueuesResult;
   } catch (error) {
     console.warn('⚠️ get-printer-queues failed:', error.message);
-    return { success: false, queues: {}, error: error.message };
+    return { success: false, queues: lastPrinterQueuesResult.queues || {}, error: error.message };
+  } finally {
+    isPollingPrinterQueues = false;
   }
 });
 
