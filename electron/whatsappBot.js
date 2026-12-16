@@ -1,5 +1,6 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, getAggregateVotesInPollMessage, generateMessageIDV2, Browsers, DEFAULT_CONNECTION_CONFIG } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, getAggregateVotesInPollMessage, generateMessageIDV2, prepareWAMessageMedia, Browsers, DEFAULT_CONNECTION_CONFIG } = require('@whiskeysockets/baileys');
 const pino = require('pino');
+const { countPdfPagesFast } = require('./pdfPageCounter');
 // In packaged Windows Electron apps, stdout/stderr FDs can be closed (EBADF), and
 // passing 'nul' to pino.destination creates an undeletable NTFS 'nul' file in cwd.
 // An in-memory noop writable stream completely avoids both issues.
@@ -232,6 +233,10 @@ class WhatsAppBot {
         this._lastOrphanSweepAt = 0;
         this._lastPaidSyncAt = 0;
         this._lastProgressEmitAt = new Map();
+        this._supabaseWriteQueue = new Map();
+        this._cachedBannerMedia = null;
+        this._cachedBannerMediaAt = 0;
+        this._cachedBannerBuffers = null;
 
         this._rescheduleAllUnpaidExpiries();
 
@@ -320,67 +325,83 @@ class WhatsAppBot {
     }
 
     /**
-     * Counts PDF pages with bounded memory (~2 MB buffer) for huge PDFs (e.g. 192 MB)
-     * so we never freeze Node or blow out 32-bit/low-RAM heaps just to read page count.
+     * Counts PDF pages using bounded PDF Catalog -> root /Pages /Count lookup
+     * so large incremental/annotated PDFs (>25 MB) never double-count pages.
      */
     async _countPdfPagesFast(filePath, reportedPagesHint = 0) {
-        const statSize = fs.statSync(filePath).size || 0;
-        const LARGE_PDF_THRESHOLD = 25 * 1024 * 1024; // 25 MB
+        return await countPdfPagesFast(filePath, {
+            reportedPagesHint,
+            largeThresholdBytes: 25 * 1024 * 1024
+        });
+    }
 
-        if (statSize <= LARGE_PDF_THRESHOLD) {
-            const { PDFDocument } = require('pdf-lib');
-            const bytes = fs.readFileSync(filePath);
-            const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-            return doc.getPageCount();
+    /**
+     * Computes combined known page counts across finalized pages and actively downloading batches
+     * so multi-file orders with WhatsApp metadata can be priced immediately.
+     */
+    _getLiveJobPagesState(job) {
+        if (!job) {
+            return { totalPages: 0, finalizedPages: 0, downloadingKnownPages: 0, hasUnknownPages: true, knownPagesReady: false };
         }
+        const finalizedPages = Number(job._finalizedPages || (job.filePath ? job.totalPages : 0) || 0);
+        let downloadingKnownPages = 0;
+        let hasUnknownPages = false;
+        let activeBatchFileCount = 0;
+        const seenBatches = new Set();
 
-        // Streaming 2 MB chunk scan for large PDFs
-        const CHUNK_SIZE = 2 * 1024 * 1024;
-        const TAIL_SIZE = 48;
-        const fd = fs.openSync(filePath, 'r');
-        let pageMatches = 0;
-        let hasPdfHeader = false;
-        try {
-            const buf = Buffer.allocUnsafe(CHUNK_SIZE);
-            let tail = '';
-            let offset = 0;
-            while (offset < statSize) {
-                const toRead = Math.min(CHUNK_SIZE, statSize - offset);
-                const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
-                if (bytesRead <= 0) break;
-                const chunkStr = buf.subarray(0, bytesRead).toString('latin1');
-                if (offset === 0) {
-                    hasPdfHeader = chunkStr.slice(0, 1024).includes('%PDF-');
-                }
-                const windowStr = tail + chunkStr;
-                const re = /\/Type\s*\/Page\b(?!s)/g;
-                let m;
-                while ((m = re.exec(windowStr)) !== null) {
-                    if (m.index + m[0].length > tail.length) {
-                        pageMatches++;
+        for (const b of [...this.pendingBatches.values(), ...this.inFlightBatches.values()]) {
+            if (!b || b._cancelled || seenBatches.has(b)) continue;
+            seenBatches.add(b);
+            if (b.earlyJobId !== job.id && b.targetJobId !== job.id) continue;
+            // Post-payment/follow-up pending append batches must not mutate original order page totals
+            if (!b._isInitialOrderBatch && (job.status === 'READY' || this._isLocallyPaid(job) || job.status === 'APPEND_CONFIRMATION' || job.status === 'APPEND_WAITING')) {
+                continue;
+            }
+            for (const f of b.files || []) {
+                if (f.status === 'downloading' || (f.status === 'ready' && !job.filePath)) {
+                    activeBatchFileCount++;
+                    const rp = Number(f.reportedPages || 0);
+                    if (rp > 0) {
+                        downloadingKnownPages += rp;
+                    } else if (f.isImage || /\.(jpe?g|png|webp|gif)$/i.test(f.originalFileName || '')) {
+                        downloadingKnownPages += 1;
+                    } else {
+                        hasUnknownPages = true;
                     }
                 }
-                tail = chunkStr.length > TAIL_SIZE ? chunkStr.slice(-TAIL_SIZE) : chunkStr;
-                offset += bytesRead;
             }
-        } finally {
-            try { fs.closeSync(fd); } catch {}
         }
 
-        if (!hasPdfHeader) {
-            throw new Error('File is not a valid PDF');
+        const fallbackExisting = activeBatchFileCount === 0 ? (Number(job.totalPages) || 0) : 0;
+        const totalPages = Math.max(fallbackExisting, finalizedPages + downloadingKnownPages);
+        const knownPagesReady = totalPages > 0 && !hasUnknownPages;
+        return {
+            totalPages,
+            finalizedPages,
+            downloadingKnownPages,
+            hasUnknownPages,
+            knownPagesReady
+        };
+    }
+
+    /** Keeps live job page count and file count synchronized while multi-file downloads stream. */
+    _refreshLiveJobMetrics(job) {
+        if (!job) return;
+        const state = this._getLiveJobPagesState(job);
+        if (state.totalPages > 0) {
+            job.totalPages = state.totalPages;
         }
-        if (pageMatches > 0) {
-            return pageMatches;
-        }
-        if (reportedPagesHint > 0) {
-            return reportedPagesHint;
-        }
-        // Last resort fallback for compressed object-stream PDFs without WhatsApp pageCount
-        const { PDFDocument } = require('pdf-lib');
-        const bytes = fs.readFileSync(filePath);
-        const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-        return doc.getPageCount();
+        job._hasUnknownDownloadingPages = state.hasUnknownPages;
+        job.filesCount = this._recalcJobFilesCount(job);
+    }
+
+    /** Serializes Supabase operations per job ID so initial ₹0 upserts cannot overwrite priced updates. */
+    _enqueueSupabaseJobOp(jobId, taskFn) {
+        if (!jobId) return Promise.resolve();
+        const prev = this._supabaseWriteQueue.get(jobId) || Promise.resolve();
+        const next = prev.then(() => taskFn(), () => taskFn());
+        this._supabaseWriteQueue.set(jobId, next.catch(() => {}));
+        return next;
     }
 
     _updateBatchDownloadProgress(batch, forceEmit = false) {
@@ -407,6 +428,7 @@ class WhatsAppBot {
         job.totalBytes = Math.max(totalExpected, totalDownloaded);
         job.downloadProgress = pct;
         job.isDownloading = stillDownloading;
+        this._refreshLiveJobMetrics(job);
         job.updatedAt = Date.now();
 
         const now = Date.now();
@@ -658,7 +680,7 @@ class WhatsAppBot {
 
     _deleteUnpaidSupabaseJobAsync(jobId) {
         if (!this.shopConfig?.shopId || !jobId) return;
-        Promise.resolve(
+        this._enqueueSupabaseJobOp(jobId, () =>
             supabase.from('print_jobs').delete().eq('id', jobId).eq('payment_status', 'pending')
         ).catch(() => {});
     }
@@ -1020,10 +1042,10 @@ class WhatsAppBot {
     }
 
     _upsertJobToSupabaseAsync(job) {
-        if (!job) return;
+        if (!job) return Promise.resolve();
         const totalPages = job.totalPages || 1;
         if (this.shopConfig && this.shopConfig.shopId) {
-            supabase.from('print_jobs').upsert({
+            const payload = {
                 id: job.id,
                 shop_id: this.shopConfig.shopId,
                 filename: job.fileName || 'image.pdf',
@@ -1031,28 +1053,32 @@ class WhatsAppBot {
                 customer_phone: job.phoneNumber?.replace(/\D/g, '').substring(0, 15) || null,
                 file_url: '__whatsapp__',
                 job_status: 'pending',
-                total_cost: job.totalCost || 0,
+                total_cost: Number(job.totalCost) || 0,
                 total_pages: totalPages,
                 paper_size: job.settings?.size || 'A4',
                 color_mode: (job.settings?.color === 'Color' || job.settings?.color === 'color') ? 'Color' : 'BW',
                 print_type: (String(job.settings?.sides || '').toLowerCase().includes('double')) ? 'Double' : 'Single',
                 copies: parseInt(job.settings?.copies) || 1
-            }).select('shop_order_number').single().then(({ data, error }) => {
-                if (error) {
-                    console.error(`[WA] Supabase upsert error for job ${job.id}:`, error.message || error);
-                } else if (data && data.shop_order_number) {
-                    if (!this.jobOrderNumbers) this.jobOrderNumbers = new Map();
-                    this.jobOrderNumbers.set(job.id, String(data.shop_order_number));
-                    job.shopOrderNumber = String(data.shop_order_number);
-                    this.broadcastJobs();
-                    console.log(`[WA] Job ${job.id} synced to Supabase. Order number: ${data.shop_order_number}`);
-                }
-            }).catch((err) => {
-                console.error('[WA] Failed to upsert Supabase job:', err);
-            });
+            };
+            return this._enqueueSupabaseJobOp(job.id, () =>
+                supabase.from('print_jobs').upsert(payload).select('shop_order_number').single().then(({ data, error }) => {
+                    if (error) {
+                        console.error(`[WA] Supabase upsert error for job ${job.id}:`, error.message || error);
+                    } else if (data && data.shop_order_number) {
+                        if (!this.jobOrderNumbers) this.jobOrderNumbers = new Map();
+                        this.jobOrderNumbers.set(job.id, String(data.shop_order_number));
+                        job.shopOrderNumber = String(data.shop_order_number);
+                        this.broadcastJobs();
+                        console.log(`[WA] Job ${job.id} synced to Supabase. Order number: ${data.shop_order_number}`);
+                    }
+                }).catch((err) => {
+                    console.error('[WA] Failed to upsert Supabase job:', err);
+                })
+            );
         } else {
             if (!this._pendingSupabaseUpserts) this._pendingSupabaseUpserts = new Map();
             this._pendingSupabaseUpserts.set(job.id, { jobId: job.id, totalPages, job });
+            return Promise.resolve();
         }
     }
 
@@ -2177,13 +2203,20 @@ class WhatsAppBot {
                 let cleanedStaleDownloads = false;
                 let cleanedStalePrinting = false;
                 for (const [k, v] of Object.entries(data)) {
-                    // Clean up interrupted downloads from a previous closed/crashed session
+                    // Clean up interrupted downloads from a previous closed/crashed session, while NEVER dropping already-paid orders
                     if (v && (v.status === 'DOWNLOADING' || (v.isDownloading && (!v.filePath || !fs.existsSync(v.filePath))))) {
                         if (!v.filePath || !fs.existsSync(v.filePath)) {
-                            cleanedStaleDownloads = true;
-                            continue;
+                            if (this._isLocallyPaid(v) || v.status === 'PAID') {
+                                v.isDownloading = false;
+                                v.downloadError = 'Download was interrupted when the desktop app closed. Ask customer to resend unlocked file without repaying.';
+                                cleanedStaleDownloads = true;
+                            } else {
+                                cleanedStaleDownloads = true;
+                                continue;
+                            }
+                        } else {
+                            v.isDownloading = false;
                         }
-                        v.isDownloading = false;
                     }
                     // No previous session print subprocess can still be alive on startup; restore stale PRINTING jobs cleanly
                     if (v && v.status === 'PRINTING') {
@@ -3729,6 +3762,7 @@ class WhatsAppBot {
                         senderName,
                         phoneNumber: phoneNumber || 'Resolving...',
                         locked: false,
+                        _isInitialOrderBatch: !activeJob || (activeJob.status === 'DOWNLOADING' || activeJob.status === 'CONFIGURING' || activeJob.status === 'WAITING_FILES'),
                         _waitingHold: Boolean(activeJob && (activeJob.status === 'WAITING_FILES' || activeJob.status === 'APPEND_WAITING')),
                         _baseFilesCount: activeJob ? (activeJob.filesCount || 1) : 0,
                         earlyJobId,
@@ -4107,7 +4141,10 @@ class WhatsAppBot {
                     if (activeJob.settings?.copies > 0 && activeJob.pollStep === 0) {
                         activeJob.pollStep = 'CONFIRM';
                     }
-                    if (stillBusy) {
+                    this._refreshLiveJobMetrics(activeJob);
+                    const pageReadiness = this._getLiveJobPagesState(activeJob);
+                    const canAdvanceWhileDownloading = !stillBusy || pageReadiness.knownPagesReady;
+                    if (!canAdvanceWhileDownloading) {
                         if (activeJob.pollStep === 'CONFIRM') {
                             activeJob._awaitingDownloadForConfirm = true;
                         } else {
@@ -4115,12 +4152,13 @@ class WhatsAppBot {
                         }
                     } else {
                         activeJob._awaitingDownloadForConfirm = false;
+                        if (stillBusy) activeJob.earlyPollSent = true;
                     }
                     activeJob.updatedAt = Date.now();
                     this.saveJobs();
                     this.broadcastJobs();
-                    console.log(`[WA] Resuming job ${activeJob.id} via user 'done' command (pollStep=${activeJob.pollStep}, busy=${stillBusy})`);
-                    if (stillBusy && activeJob.pollStep === 'CONFIRM') {
+                    console.log(`[WA] Resuming job ${activeJob.id} via user 'done' command (pollStep=${activeJob.pollStep}, busy=${stillBusy}, knownPagesReady=${pageReadiness.knownPagesReady})`);
+                    if (!canAdvanceWhileDownloading && activeJob.pollStep === 'CONFIRM') {
                         await this.sendMessageWithTyping(sender, {
                             text: activeJob.lang === 'hi'
                                 ? "✓ *फ़ाइलें डाउनलोड हो रही हैं*\n\nडाउनलोड पूरा होते ही ऑर्डर सारांश अपने आप दिखेगा।"
@@ -4146,6 +4184,7 @@ class WhatsAppBot {
                     const { hadDownloading } = await this._flushOrQueuePendingBatch(sender);
                     job.settings.copies = copies;
                     job.updatedAt = Date.now();
+                    this._refreshLiveJobMetrics(job);
 
                     if (wasWaitingHold) {
                         // Stay in WAITING_FILES hold: save copies + flush ready files + remind to type 'done'
@@ -4164,7 +4203,8 @@ class WhatsAppBot {
                     job.status = 'CONFIGURING';
                     job.pollStep = 'CONFIRM';
                     const stillBusy = hadDownloading || job.isDownloading || this._hasOtherDownloadingBatchForJob(job.id);
-                    if (stillBusy) {
+                    const pageReadiness = this._getLiveJobPagesState(job);
+                    if (stillBusy && !pageReadiness.knownPagesReady) {
                         job._awaitingDownloadForConfirm = true;
                         this.saveJobs();
                         this.broadcastJobs();
@@ -4172,12 +4212,13 @@ class WhatsAppBot {
                             ? `✓ *कॉपी की संख्या सेव हुई (${copies})*\n\nबाकी फ़ाइलें अभी डाउनलोड हो रही हैं। सभी फ़ाइलें जुड़ते ही आपका ऑर्डर सारांश अपने आप दिखेगा।`
                             : `✓ *Copies Saved (${copies})*\n\nReceiving and merging your remaining files. Your order summary will appear automatically once all files are ready.\n\n────────────\n\nतुमच्या बाकी फाईल्स डाउनलोड होत आहेत. सर्व मिळाल्यानंतर ऑर्डर सारांश आपोआप दिसेल.`;
                         await this.sendMessageWithTyping(sender, { text: waitConfirmMsg });
-                        console.log(`[WA] Copies=${copies} saved for job ${job.id}, waiting for active downloads before CONFIRM poll`);
+                        console.log(`[WA] Copies=${copies} saved for job ${job.id}, waiting for unknown-page downloads before CONFIRM poll`);
                     } else {
                         job._awaitingDownloadForConfirm = false;
+                        if (stillBusy) job.earlyPollSent = true;
                         this.saveJobs();
                         this.broadcastJobs();
-                        console.log(`[WA] Copies set to ${copies}, advancing to CONFIRM poll for job ${job.id}`);
+                        console.log(`[WA] Copies set to ${copies}, advancing to CONFIRM poll for job ${job.id} (stillBusy=${stillBusy}, pages=${job.totalPages})`);
                         await this.sendNextPoll(sender, job.id);
                     }
                 } else if (job.status === 'CONFIGURING') {
@@ -4401,7 +4442,29 @@ class WhatsAppBot {
             const validFiles = batch.files.filter(f => f.status === 'ready' && f.tempFilePath && fs.existsSync(f.tempFilePath));
             if (validFiles.length === 0) {
                 cleanupTempFiles(batch.files);
-                if (batch.earlyJobId && this.jobs.has(batch.earlyJobId)) {
+                const failedJobId = batch.earlyJobId || batch.targetJobId;
+                const existingFailedJob = failedJobId ? this.jobs.get(failedJobId) : null;
+                if (existingFailedJob && this._isLocallyPaid(existingFailedJob)) {
+                    existingFailedJob.isDownloading = false;
+                    existingFailedJob.downloadError = 'File download failed or PDF was corrupted/locked. Ask customer to resend an unlocked copy without repaying.';
+                    existingFailedJob.updatedAt = Date.now();
+                    this._recordJobInSharedFilesHistory(existingFailedJob);
+                    this.saveJobs();
+                    this.broadcastJobs();
+                    const dLabel = existingFailedJob.shopOrderNumber ? `WA - ${existingFailedJob.shopOrderNumber}` : `WA - ${existingFailedJob.id.slice(0, 8).toUpperCase()}`;
+                    await this.sendMessageWithTyping(batch.senderJid, {
+                        text: existingFailedJob.lang === 'hi'
+                            ? `✓ *पेमेंट मिल चुका है (${dLabel})*\n\nक्षमा करें, आपकी फ़ाइल डाउनलोड/ओपन नहीं हो सकी (पासवर्ड लॉक या अधूरी फ़ाइल)।\n\nकृपया बिना दोबारा पेमेंट किए अपनी अनलॉक PDF यहाँ फिर से भेजें।`
+                            : `✓ *Payment Received (${dLabel})*\n\nYour PDF could not be opened after download (corrupted or password-locked).\n\nPlease resend an unlocked copy here — *you do not need to pay again*.\n\n────────────\n\nतुमचे पेमेंट मिळाले आहे, पण फाईल ओपन होऊ शकली नाही. कृपया पुन्हा पेमेंट न करता अनलॉक फाईल पाठवा.`
+                    });
+                    batch.resolveDone?.(failedJobId);
+                    return;
+                }
+                if (existingFailedJob && existingFailedJob.status === 'READY') {
+                    this._markOrderExpiredAndClean(existingFailedJob, existingFailedJob.id, { reason: 'download_failed', notifyCustomer: false });
+                    this.saveJobs();
+                    this.broadcastJobs();
+                } else if (batch.earlyJobId && this.jobs.has(batch.earlyJobId)) {
                     this.jobs.delete(batch.earlyJobId);
                     this.broadcastJobs();
                 }
@@ -4416,12 +4479,14 @@ class WhatsAppBot {
             if (batch.targetJobId) {
                 const job = this.jobs.get(batch.targetJobId);
                 if (job) {
-                    const isFollowUpTarget = job.status === 'READY'
+                    const isFollowUpTarget = !batch._isInitialOrderBatch && (
+                        job.status === 'READY'
                         || job.status === 'PAID'
                         || job.status === 'COMPLETED'
                         || job.status === 'PRINTED'
                         || job.status === 'APPEND_CONFIRMATION'
-                        || job.status === 'APPEND_WAITING';
+                        || job.status === 'APPEND_WAITING'
+                    );
                     if (isFollowUpTarget) {
                         let targetPdf;
                         if (!fs.existsSync(this.stagingDir)) fs.mkdirSync(this.stagingDir, { recursive: true });
@@ -4534,10 +4599,9 @@ class WhatsAppBot {
                         return;
                     }
                     
-                    job.totalPages = targetPdf.getPageCount();
+                    job._finalizedPages = targetPdf.getPageCount();
                     const prevMerged = hasExistingFile ? (job._mergedFilesCount ?? job.filesCount ?? 1) : 0;
                     job._mergedFilesCount = prevMerged + mergedCount;
-                    job.filesCount = this._recalcJobFilesCount(job);
                     job.originalFileNames = this._appendUniqueFileNames(job.originalFileNames, mergedNames);
                     job.fileName = `${job._mergedFilesCount}_Files_Merged.pdf`;
                     if (!job.filePath) {
@@ -4553,13 +4617,17 @@ class WhatsAppBot {
                         job.downloadBytes = mergedSize;
                         job.totalBytes = mergedSize;
                     }
+                    this._refreshLiveJobMetrics(job);
                     job.updatedAt = Date.now();
 
+                    const alreadyPaidJob = this._isLocallyPaid(job);
                     if (this.shopConfig && this.shopConfig.shopId) {
-                        supabase.from('print_jobs').update({
-                            total_pages: job.totalPages,
-                            filename: job.fileName
-                        }).eq('id', job.id).then(() => {}).catch(() => {});
+                        const patchPayload = alreadyPaidJob
+                            ? { filename: job.fileName }
+                            : { total_pages: job.totalPages, filename: job.fileName };
+                        this._enqueueSupabaseJobOp(job.id, () =>
+                            supabase.from('print_jobs').update(patchPayload).eq('id', job.id)
+                        ).catch(() => {});
                     }
 
                     if (skippedFiles.length > 0) {
@@ -4679,6 +4747,7 @@ class WhatsAppBot {
             const existingEarlyJob = this.jobs.get(jobId);
             const alreadyPolledEarly = Boolean(existingEarlyJob?.earlyPollSent);
             const wasHeldWaiting = existingEarlyJob?.status === 'WAITING_FILES';
+            const wasSettledOrReady = Boolean(existingEarlyJob && (this._isLocallyPaid(existingEarlyJob) || existingEarlyJob.status === 'READY'));
 
             const job = existingEarlyJob ? existingEarlyJob : {
                 id: jobId,
@@ -4692,25 +4761,29 @@ class WhatsAppBot {
                 timestamp: Date.now()
             };
 
+            const priorPagesEstimate = Number(job.totalPages || 0);
             if (batch.phoneNumber && batch.phoneNumber !== 'Resolving...') {
                 job.phoneNumber = batch.phoneNumber;
             }
             job.fileName = finalFileName;
             job.originalFileNames = this._appendUniqueFileNames(job.originalFileNames, finalizedNames);
             job.filePath = filePath;
-            job.totalPages = totalPages;
+            job._finalizedPages = totalPages;
             job._mergedFilesCount = mergedCount;
-            job.filesCount = this._recalcJobFilesCount(job);
             job.isDownloading = this._hasOtherDownloadingBatchForJob(jobId, batch);
             job.downloadProgress = job.isDownloading ? (job.downloadProgress || 50) : 100;
             job.downloadBytes = actualSize;
             job.totalBytes = actualSize;
+            this._refreshLiveJobMetrics(job);
+            if (job.totalPages <= 0) job.totalPages = totalPages;
             job.updatedAt = Date.now();
-            if (wasHeldWaiting) {
+            if (wasSettledOrReady) {
+                // Keep READY / PAID / COMPLETED / PRINTED status intact when background download finishes
+            } else if (wasHeldWaiting) {
                 job.status = 'WAITING_FILES';
-            } else if (!alreadyPolledEarly && !job._awaitingDownloadForConfirm) {
+            } else if (!alreadyPolledEarly && !job._awaitingDownloadForConfirm && job.pollStep !== 'CONFIRM') {
                 job.status = 'CONFIGURING';
-                if (job.pollStep !== 'CONFIRM') job.pollStep = 0;
+                job.pollStep = 0;
             } else if (job.status === 'DOWNLOADING') {
                 job.status = 'CONFIGURING';
             }
@@ -4730,13 +4803,31 @@ class WhatsAppBot {
                 }).catch(() => {});
             }
 
-            // SUPABASE INITIAL INSERT / UPDATE (non-blocking so customer never waits)
-            this._upsertJobToSupabaseAsync(job);
+            // SUPABASE INITIAL INSERT / UPDATE (serialized per job ID; never overwrite settled paid totals)
+            if (wasSettledOrReady) {
+                if (this.shopConfig && this.shopConfig.shopId) {
+                    const patchPayload = this._isLocallyPaid(job)
+                        ? { filename: job.fileName }
+                        : { filename: job.fileName, total_pages: job.totalPages };
+                    this._enqueueSupabaseJobOp(job.id, () =>
+                        supabase.from('print_jobs').update(patchPayload).eq('id', job.id)
+                    ).catch(() => {});
+                }
+            } else {
+                this._upsertJobToSupabaseAsync(job);
+            }
 
             const stillDownloadingMore = job.isDownloading || Boolean(this._getPendingBatchForSender(batch.senderJid));
-            if (wasHeldWaiting) {
+            const confirmAlreadyShownAccurate = Boolean(
+                job.pollStep === 'CONFIRM'
+                && job._confirmSentWithExactPages
+                && priorPagesEstimate === totalPages
+            );
+            if (wasSettledOrReady) {
+                // Payment link already sent or order already paid; desktop card is now unlocked to print
+            } else if (wasHeldWaiting) {
                 this._scheduleMergeNoticeUpdate(job, batch.senderJid, { refreshConfirmPoll: false, delayMs: 1200 });
-            } else if (alreadyPolledEarly || job.awaitingDownloadForReady || job._awaitingDownloadForConfirm) {
+            } else if (alreadyPolledEarly || job.awaitingDownloadForReady || job._awaitingDownloadForConfirm || confirmAlreadyShownAccurate) {
                 if (job.awaitingDownloadForReady && !stillDownloadingMore) {
                     job.awaitingDownloadForReady = false;
                     if (job.pendingConfirmAction === 'NEED_EDIT') {
@@ -4749,7 +4840,7 @@ class WhatsAppBot {
                     this.broadcastJobs();
                     console.log(`[WA] Download finished for early-confirmed job ${job.id}, sending payment link now.`);
                     this._sendPaymentLinkDirect(job, batch.senderJid).catch(err => console.error('[WA] Direct payment error:', err));
-                } else if ((job._awaitingDownloadForConfirm || (job.pollStep === 'CONFIRM' && !job._confirmSentWithExactPages)) && job.status === 'CONFIGURING' && !stillDownloadingMore) {
+                } else if ((job._awaitingDownloadForConfirm || (job.pollStep === 'CONFIRM' && (!job._confirmSentWithExactPages || priorPagesEstimate !== totalPages))) && job.status === 'CONFIGURING' && !stillDownloadingMore) {
                     job._awaitingDownloadForConfirm = false;
                     this.saveJobs();
                     console.log(`[WA] Download finished while customer on CONFIRM step — updating summary with ${totalPages} pages.`);
@@ -4979,8 +5070,11 @@ class WhatsAppBot {
                 job.settings.needsEdit = true;
             }
             const { hadDownloading } = await this._flushOrQueuePendingBatch(sender);
-            // If any file (e.g. large PDF) is still streaming in the background, queue finalization cleanly
-            if (hadDownloading || job.isDownloading || this._hasOtherDownloadingBatchForJob(job.id)) {
+            this._refreshLiveJobMetrics(job);
+            const stillDownloading = hadDownloading || job.isDownloading || this._hasOtherDownloadingBatchForJob(job.id);
+            const pageReadiness = this._getLiveJobPagesState(job);
+            // Hold payment link ONLY when a downloading file has 0/unknown page metadata
+            if (stillDownloading && !pageReadiness.knownPagesReady) {
                 job.awaitingDownloadForReady = true;
                 job.pendingConfirmAction = standardValue;
                 this.saveJobs();
@@ -4993,12 +5087,14 @@ class WhatsAppBot {
                 await this.sendMessageWithTyping(sender, { text: waitMsg });
                 return;
             }
-            // Download already done — fire payment link immediately
+            // Pages known (or download finished) — fire payment link immediately while large file streams in background
+            job.awaitingDownloadForReady = false;
+            delete job.pendingConfirmAction;
             job.status = 'READY';
             job.forcePaymentResend = Date.now();
             this.saveJobs();
             this.broadcastJobs();
-            console.log(`[WA] Customer ${standardValue === 'NEED_EDIT' ? 'requested edits' : 'confirmed order'} for job ${job.id}, sending payment link directly.`);
+            console.log(`[WA] Customer ${standardValue === 'NEED_EDIT' ? 'requested edits' : 'confirmed order'} for job ${job.id} (downloading=${stillDownloading}, pages=${job.totalPages}), sending payment link immediately.`);
             this._sendPaymentLinkDirect(job, sender).catch(err => console.error('[WA] Direct payment error:', err));
             return;
         }
@@ -5227,14 +5323,83 @@ class WhatsAppBot {
         };
     }
 
+    _getCheckoutBannerBuffers() {
+        if (this._cachedBannerBuffers) return this._cachedBannerBuffers;
+        try {
+            const bannerPath = path.join(__dirname, 'assets', 'wa-pay-banner.png');
+            const thumbPath = path.join(__dirname, 'assets', 'wa-pay-thumb.jpg');
+            const banner = fs.existsSync(bannerPath) ? fs.readFileSync(bannerPath) : null;
+            const thumb = fs.existsSync(thumbPath) ? fs.readFileSync(thumbPath) : null;
+            if (!banner && !thumb) return null;
+            this._cachedBannerBuffers = { banner, thumb };
+            return this._cachedBannerBuffers;
+        } catch {
+            return null;
+        }
+    }
+
+    async _buildPaymentBannerLinkPreview(rUrl, displayId, finalCost, lang = 'en_mr') {
+        const buffers = this._getCheckoutBannerBuffers();
+        if (!buffers) return null;
+
+        let highQualityThumbnail = null;
+        const MEDIA_TTL_MS = 4 * 60 * 60 * 1000;
+        if (this._cachedBannerMedia && (Date.now() - this._cachedBannerMediaAt < MEDIA_TTL_MS)) {
+            highQualityThumbnail = this._cachedBannerMedia;
+        } else if (buffers.banner && typeof prepareWAMessageMedia === 'function' && typeof this.sock?.waUploadToServer === 'function') {
+            try {
+                const uploadPromise = prepareWAMessageMedia(
+                    {
+                        image: buffers.banner,
+                        jpegThumbnail: buffers.thumb || undefined,
+                        width: 1200,
+                        height: 628
+                    },
+                    {
+                        upload: this.sock.waUploadToServer,
+                        mediaTypeOverride: 'thumbnail-link'
+                    }
+                );
+                const prepared = await Promise.race([
+                    uploadPromise,
+                    new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+                ]);
+                if (prepared?.imageMessage) {
+                    highQualityThumbnail = prepared.imageMessage;
+                    this._cachedBannerMedia = highQualityThumbnail;
+                    this._cachedBannerMediaAt = Date.now();
+                }
+            } catch (thumbErr) {
+                console.warn('[WA-PAY] Rich banner upload skipped, using fast embedded thumbnail:', thumbErr?.message || thumbErr);
+            }
+        }
+
+        return {
+            'canonical-url': rUrl,
+            'matched-text': rUrl,
+            title: lang === 'hi'
+                ? `Rs ${finalCost.toFixed(2)} पेमेंट करें · PhonePe / UPI (${displayId})`
+                : `Pay Rs ${finalCost.toFixed(2)} via PhonePe / UPI · ${displayId}`,
+            description: lang === 'hi'
+                ? 'PrintGet सत्यापित चेकआउट • पेमेंट के तुरंत बाद प्रिंट शुरू'
+                : 'PrintGet Verified Checkout • Encrypted payment & live print status',
+            jpegThumbnail: buffers.thumb || undefined,
+            ...(highQualityThumbnail ? { highQualityThumbnail } : {})
+        };
+    }
+
     /**
      * Sends payment link directly from the Electron main process using pre-stored
      * pricing (from shopConfig.costs) and order number (from jobOrderNumbers).
-     * This eliminates the renderer IPC round-trip and makes payment links near-instant.
+     * Works seamlessly even while large known-page PDFs continue streaming in background.
      */
     async _sendPaymentLinkDirect(job, sender) {
         const startTime = Date.now();
         console.log(`[WA-PAY] 🕒 Initiating payment link generation for job: ${job.id}`);
+        if (this._isLocallyPaid(job)) {
+            console.log(`[WA-PAY] Job ${job.id} is already paid, skipping duplicate link.`);
+            return;
+        }
         
         const costs = this.shopConfig?.costs || [];
         if (costs.length === 0) {
@@ -5257,11 +5422,17 @@ class WhatsAppBot {
         this.broadcastJobs();
         console.log(`[WA-PAY] 💰 Cost calculated: Rs ${finalCost.toFixed(2)} (time: ${Date.now() - startTime}ms)`);
 
-        // SUPABASE FINAL UPDATE
+        // Serialized SUPABASE UPSERT so rows created while large files still download exist immediately with order number
         if (this.shopConfig && this.shopConfig.shopId) {
             try {
-                await supabase.from('print_jobs').update({
-                    filename: job.fileName,
+                const upsertPayload = {
+                    id: job.id,
+                    shop_id: this.shopConfig.shopId,
+                    filename: job.fileName || 'image.pdf',
+                    customer_name: job.sender?.substring(0, 50) || 'Unknown',
+                    customer_phone: job.phoneNumber?.replace(/\D/g, '').substring(0, 15) || null,
+                    file_url: '__whatsapp__',
+                    job_status: 'pending',
                     total_cost: finalCost,
                     paper_size: paperSize,
                     color_mode: colorMode,
@@ -5270,17 +5441,28 @@ class WhatsAppBot {
                     pages_per_sheet: job.settings?.pages_per_sheet || 1,
                     has_edits: job.settings?.needsEdit === true,
                     total_pages: job.totalPages || 1
-                }).eq('id', job.id);
+                };
+                const { data, error } = await this._enqueueSupabaseJobOp(job.id, () =>
+                    supabase.from('print_jobs').upsert(upsertPayload).select('shop_order_number').single()
+                );
+                if (!error && data?.shop_order_number) {
+                    if (!this.jobOrderNumbers) this.jobOrderNumbers = new Map();
+                    this.jobOrderNumbers.set(job.id, String(data.shop_order_number));
+                    job.shopOrderNumber = String(data.shop_order_number);
+                    this.broadcastJobs();
+                } else if (error) {
+                    console.error('[WA-PAY] Supabase upsert warning:', error.message || error);
+                }
             } catch (err) {
-                console.error('[WA-PAY] Failed to update final cost in Supabase:', err);
+                console.error('[WA-PAY] Failed to sync final cost in Supabase:', err);
             }
         }
 
         let orderNum = this.jobOrderNumbers?.get(job.id);
         if (!orderNum) {
             console.log(`[WA-PAY] ⏳ Waiting for order number from Dashboard... (time: ${Date.now() - startTime}ms)`);
-            for (let i = 0; i < 6; i++) {
-                await new Promise(r => setTimeout(r, 500));
+            for (let i = 0; i < 4; i++) {
+                await new Promise(r => setTimeout(r, 400));
                 orderNum = this.jobOrderNumbers?.get(job.id);
                 if (orderNum) {
                     console.log(`[WA-PAY] ✅ Order number received: ${orderNum} (time: ${Date.now() - startTime}ms)`);
@@ -5294,14 +5476,25 @@ class WhatsAppBot {
 
         const displayId = orderNum ? `WA - ${orderNum}` : `WA - ${job.id.slice(0, 8).toUpperCase()}`;
         const needsEdit = job.settings?.needsEdit === true;
-        const editNote = needsEdit ? "Note: Edit request has been shared with the shop.\n\n" : "";
+        const isHindi = job.lang === 'hi';
+        const editNote = needsEdit
+            ? (isHindi ? "नोट: एडिट रिक्वेस्ट दुकान तक भेज दी गई है।\n\n" : "Note: Your edit request has been shared with the shop.\n\n")
+            : "";
         const rUrl = `https://printget.in/api/wa-pay?jobId=${job.id}&t=${Date.now()}`;
         const filesCountFinal = job._mergedFilesCount || job.filesCount || 1;
 
-        const msg = `✓ *Order Confirmed*   ·   ${displayId}\n\n${editNote}*Order Details*\n• Files: ${filesCountFinal}\n• Pages: ${totalSheetPages}\n• Total Cost: *Rs ${finalCost.toFixed(2)}*\n\n*Complete Payment*\n${rUrl}\n\n────────────\n\nAfter payment, you can track your live print status on the payment page.`;
+        const msg = isHindi
+            ? `✓ *ऑर्डर कन्फर्म*   ·   ${displayId}\n\n${editNote}*ऑर्डर विवरण*\n• फ़ाइलें: ${filesCountFinal}\n• कुल पेज: ${totalSheetPages}\n• कुल राशि: *Rs ${finalCost.toFixed(2)}*\n\nपेमेंट होते ही आपका प्रिंट शुरू हो जाएगा और आप पेमेंट पेज पर लाइव स्टेटस देख सकते हैं।\n\n*सुरक्षित पेमेंट (PhonePe / UPI)*\n${rUrl}`
+            : `✓ *Order Confirmed*   ·   ${displayId}\n\n${editNote}*Order Details*\n• Files: ${filesCountFinal}\n• Pages: ${totalSheetPages}\n• Total Cost: *Rs ${finalCost.toFixed(2)}*\n\nAfter payment, your printing will start and you can track your live print status on the payment page.\n\nपेमेंट पूर्ण होताच तुमची प्रिंटिंग सुरू होईल आणि पेमेंट पेजवर लाईव्ह स्टेटस पाहता येईल.\n\n*Verified Checkout (PhonePe / UPI)*\n${rUrl}`;
 
-        console.log(`[WA-PAY] 🚀 Dispatching payment link message for ${displayId} (time: ${Date.now() - startTime}ms)`);
-        await this.sendMessageWithTyping(sender, { text: msg }, 800);
+        const linkPreview = await this._buildPaymentBannerLinkPreview(rUrl, displayId, finalCost, job.lang || 'en_mr');
+
+        console.log(`[WA-PAY] 🚀 Dispatching verified payment link message for ${displayId} (time: ${Date.now() - startTime}ms)`);
+        await this.sendMessageWithTyping(
+            sender,
+            { text: msg, ...(linkPreview ? { linkPreview } : {}) },
+            800
+        );
         job.paymentLinkSentAt = Date.now();
         job._trackUnpaidExpiry = true;
         this._recordJobInSharedFilesHistory(job);
@@ -5479,9 +5672,11 @@ class WhatsAppBot {
 
             } else if (job.pollStep === 'CONFIRM') {
                 // Build the dynamic order summary confirmation poll
+                this._refreshLiveJobMetrics(job);
+                const pageReadiness = this._getLiveJobPagesState(job);
                 const copies = job.settings?.copies || 1;
-                const hasKnownPages = Boolean(job.totalPages && job.totalPages > 0);
-                const totalPages = hasKnownPages ? job.totalPages : 1;
+                const hasKnownPages = pageReadiness.knownPagesReady;
+                const totalPages = hasKnownPages ? pageReadiness.totalPages : 1;
                 job._confirmSentWithExactPages = hasKnownPages;
                 const size = job.settings?.size || 'A4';
                 const colorRaw = job.settings?.color;

@@ -199,6 +199,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     );
   }, [activePrinterByJobId, printingJobs, spoolerQueues, spoolPollUntilMs]);
 
+  const isJobAwaitingDownload = (targetJob: PrintJob): boolean => {
+    const hasLocalPath = Boolean(
+      downloadedFilePaths?.get(targetJob.id) ||
+      downloadStates.get(targetJob.id)?.filePath ||
+      (targetJob as any).file_path ||
+      (targetJob as any).filePath ||
+      (targetJob.file_url && targetJob.file_url.startsWith('local-pdf:'))
+    );
+    return Boolean((targetJob as any).is_downloading) && !hasLocalPath;
+  };
+
   useEffect(() => {
     if (!hasSpoolerActivity) return;
     refreshPrinterQueues();
@@ -251,14 +262,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     const phase = printPhases.get(job.id);
     const isThisJobPrinting = !!phase || printingStartTimes.has(job.id) || printingJobs.has(job.id);
     const isThisJobCancelling = cancellingJobs.has(job.id);
-    const hasLocalPathAlready = Boolean(
-      downloadedFilePaths?.get(job.id) ||
-      downloadStates.get(job.id)?.filePath ||
-      (job as any).file_path ||
-      (job as any).filePath ||
-      (job.file_url && job.file_url.startsWith('local-pdf:'))
-    );
-    const isJobDownloading = Boolean((job as any).is_downloading) && !hasLocalPathAlready;
+    const isJobDownloading = isJobAwaitingDownload(job);
     const phaseLabel = phase === 'downloading'
       ? 'Downloading...'
       : phase === 'applying_edits'
@@ -277,17 +281,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     const actionItems = [];
     actionItems.push(createViewDetailsAction(() => handleViewJobDetails(job)));
     if (isPdfFile(job.filename)) {
-      actionItems.push(createPreviewAction(() => handlePreviewPdf(job), true));
+      actionItems.push(createPreviewAction(() => handlePreviewPdf(job), true, isJobDownloading));
     }
     if (job.job_status !== 'completed' && !isCancelled) {
-      actionItems.push(createPrintAction(() => handleQuickPrint(job)));
+      actionItems.push(createPrintAction(() => handleQuickPrint(job), isJobDownloading));
       actionItems.push(createMarkCompletedAction(() => onMarkPrinted(job.id)));
       actionItems.push(createCancelAction(() => handleCancelJob(job)));
     } else if (job.job_status === 'completed' && !isCancelled) {
-      actionItems.push(createPrintAction(() => handleQuickPrint(job)));
+      actionItems.push(createPrintAction(() => handleQuickPrint(job), isJobDownloading));
     }
-    actionItems.push(createOpenFileAction(() => handleOpenForPrinting(job)));
-    actionItems.push(createDownloadAction(() => downloadFile(job.file_url, job.filename)));
+    actionItems.push(createOpenFileAction(() => handleOpenForPrinting(job), isJobDownloading));
+    actionItems.push(createDownloadAction(() => downloadFile(job.file_url, job.filename), isJobDownloading));
     if (job.job_status === 'completed') {
       actionItems.push(createDeleteAction(() => handleDeleteJob(job)));
     }
@@ -637,8 +641,9 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
             <div className="flex items-center justify-end gap-2 shrink-0 sm:w-[184px]">
               {isPdfFile(job.filename) && (
                 <button
-                  className="btn-secondary flex-1 justify-center px-3.5 py-2 gap-2 text-sm font-medium"
-                  title="Preview & Edit PDF"
+                  disabled={isJobDownloading}
+                  className={`btn-secondary flex-1 justify-center px-3.5 py-2 gap-2 text-sm font-medium ${isJobDownloading ? 'opacity-50 cursor-not-allowed' : ''}`}
+                  title={isJobDownloading ? 'Waiting for WhatsApp file download to complete' : 'Preview & Edit PDF'}
                   onClick={() => handlePreviewPdf(job)}
                 >
                   <FileText className="h-4 w-4 shrink-0" />
@@ -2698,30 +2703,37 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               </div>
             )}
 
+            {(() => {
+              const isSelectedDownloading = isJobAwaitingDownload(selectedJob);
+              return (
             <div className="flex flex-wrap gap-3 pt-4 border-t border-gray-200 dark:border-gray-700">
               {selectedJob.job_status === 'pending' && (
                 <button
+                  disabled={isSelectedDownloading || printingJobs.has(selectedJob.id)}
                   onClick={() => {
                     setShowJobDetails(false);
                     handleQuickPrint(selectedJob);
                   }}
-                  className="btn-primary"
+                  title={isSelectedDownloading ? 'Waiting for WhatsApp file download to complete' : undefined}
+                  className={`btn-primary ${isSelectedDownloading ? 'opacity-60 cursor-not-allowed' : ''}`}
                 >
                   <Printer className="h-4 w-4 mr-2" />
-                  Print Now
+                  {isSelectedDownloading ? 'Waiting for File...' : 'Print Now'}
                 </button>
               )}
 
               {selectedJob.job_status === 'completed' && (
                 <button
+                  disabled={isSelectedDownloading || printingJobs.has(selectedJob.id)}
                   onClick={() => {
                     setShowJobDetails(false);
                     handleQuickPrint(selectedJob);
                   }}
-                  className="btn-primary"
+                  title={isSelectedDownloading ? 'Waiting for WhatsApp file download to complete' : undefined}
+                  className={`btn-primary ${isSelectedDownloading ? 'opacity-60 cursor-not-allowed' : ''}`}
                 >
                   <RefreshCw className="h-4 w-4 mr-2" />
-                  Reprint
+                  {isSelectedDownloading ? 'Waiting for File...' : 'Reprint'}
                 </button>
               )}
 
@@ -2752,8 +2764,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               )}
 
               <button
+                disabled={isSelectedDownloading}
                 onClick={() => downloadFile(selectedJob.file_url, selectedJob.filename)}
-                className="btn-secondary"
+                title={isSelectedDownloading ? 'Waiting for WhatsApp file download to complete' : undefined}
+                className={`btn-secondary ${isSelectedDownloading ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
                 <Download className="h-4 w-4 mr-2" />
                 Download File
@@ -2761,11 +2775,13 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
               {isPdfFile(selectedJob.filename) && (
                 <button
+                  disabled={isSelectedDownloading}
                   onClick={() => {
                     setShowJobDetails(false);
                     handlePreviewPdf(selectedJob);
                   }}
-                  className="btn-secondary"
+                  title={isSelectedDownloading ? 'Waiting for WhatsApp file download to complete' : undefined}
+                  className={`btn-secondary ${isSelectedDownloading ? 'opacity-50 cursor-not-allowed' : ''}`}
                 >
                   <FileText className="h-4 w-4 mr-2" />
                   Preview PDF
@@ -2773,8 +2789,10 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               )}
 
               <button
+                disabled={isSelectedDownloading}
                 onClick={() => handleOpenForPrinting(selectedJob)}
-                className="btn-secondary"
+                title={isSelectedDownloading ? 'Waiting for WhatsApp file download to complete' : undefined}
+                className={`btn-secondary ${isSelectedDownloading ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
                 <ExternalLink className="h-4 w-4 mr-2" />
                 Open File
@@ -2793,6 +2811,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                 </button>
               )}
             </div>
+              );
+            })()}
           </div>
         </Modal>
       )}

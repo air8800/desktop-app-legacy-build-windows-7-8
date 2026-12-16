@@ -18,6 +18,7 @@ const {
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const https = require('https');
 const http = require('http');
 
@@ -276,14 +277,23 @@ async function processPdfWithRecipe(pdfBytes, recipe) {
 
 async function processRemotePdfWithRecipe(pdfSource, recipe) {
     try {
+        let resolvedSource = pdfSource;
+        if (typeof resolvedSource === 'string' && resolvedSource.startsWith('local-pdf:')) {
+            try {
+                const parsed = new URL(resolvedSource);
+                const innerPath = parsed.searchParams.get('path');
+                if (innerPath) resolvedSource = innerPath;
+            } catch {}
+        }
+
         let pdfBytes;
-        const isLocalFile = pdfSource.match(/^[A-Za-z]:[\\/]/) || pdfSource.startsWith('/');
+        const isLocalFile = typeof resolvedSource === 'string' && (resolvedSource.match(/^[A-Za-z]:[\\/]/) || resolvedSource.startsWith('/'));
 
         if (!isLocalFile) throw new Error('Recipe processor only accepts local file paths.');
-        if (!fs.existsSync(pdfSource)) throw new Error(`Local file not found: ${pdfSource}`);
+        if (!fs.existsSync(resolvedSource)) throw new Error(`Local file not found: ${resolvedSource}`);
 
-        console.log('📁 [RECIPE] Processing local file:', pdfSource);
-        pdfBytes = await fs.promises.readFile(pdfSource);
+        console.log('📁 [RECIPE] Processing local file:', resolvedSource);
+        pdfBytes = await fs.promises.readFile(resolvedSource);
 
         if (typeof recipe === 'string') {
             try { recipe = JSON.parse(recipe); } catch (e) { }
@@ -292,10 +302,10 @@ async function processRemotePdfWithRecipe(pdfSource, recipe) {
         const processedBytes = await processPdfWithRecipe(pdfBytes, recipe);
 
         const timestamp = Date.now();
-        const outputPath = path.join(TEMP_DIR, `processed_${timestamp}.pdf`);
+        const outputPath = path.join(TEMP_DIR, `processed_${timestamp}_${crypto.randomUUID().slice(0, 8)}.pdf`);
         await fs.promises.writeFile(outputPath, processedBytes);
 
-        return { success: true, processedPath: outputPath, processed: true };
+        return { success: true, processedPath: outputPath, processed: true, originalSize: pdfBytes.length };
 
     } catch (error) {
         console.error('❌ Remote PDF processing failed:', error);

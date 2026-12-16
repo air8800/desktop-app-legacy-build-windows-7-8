@@ -126,22 +126,25 @@ export const createDeleteAction = (onDelete: () => void): ActionItem => ({
   color: 'text-red-600 dark:text-red-400'
 });
 
-export const createDownloadAction = (onDownload: () => void): ActionItem => ({
+export const createDownloadAction = (onDownload: () => void, disabled: boolean = false): ActionItem => ({
   icon: <Download className="h-4 w-4" />,
   label: 'Download File',
-  onClick: onDownload
+  onClick: onDownload,
+  disabled
 });
 
-export const createPrintAction = (onPrint: () => void): ActionItem => ({
+export const createPrintAction = (onPrint: () => void, disabled: boolean = false): ActionItem => ({
   icon: <Printer className="h-4 w-4" />,
   label: 'Print Now',
-  onClick: onPrint
+  onClick: onPrint,
+  disabled
 });
 
-export const createPreviewAction = (onPreview: () => void, isPdf: boolean): ActionItem => ({
+export const createPreviewAction = (onPreview: () => void, isPdf: boolean, disabled: boolean = false): ActionItem => ({
   icon: <FileText className="h-4 w-4" />,
   label: isPdf ? 'Preview PDF' : 'View File',
-  onClick: onPreview
+  onClick: onPreview,
+  disabled
 });
 
 export const createCancelAction = (onCancel: () => void): ActionItem => ({
@@ -163,10 +166,11 @@ export const createShareAction = (onShare: () => void): ActionItem => ({
   onClick: onShare
 });
 
-export const createOpenFileAction = (onOpen: () => void): ActionItem => ({
+export const createOpenFileAction = (onOpen: () => void, disabled: boolean = false): ActionItem => ({
   icon: <ExternalLink className="h-4 w-4" />,
   label: 'Open File',
-  onClick: onOpen
+  onClick: onOpen,
+  disabled
 });
 
 export const createMarkCompletedAction = (onComplete: () => void): ActionItem => ({

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { PDFDocument, degrees } = require('pdf-lib');
 const { applyOrderIdentificationToPdfBytes, applyOrderIdentificationToDoc } = require('./orderIdentificationMark');
 const {
@@ -486,7 +487,7 @@ const compilePrintPdf = async (inputPath, options = {}) => {
       };
     }
 
-    const outputPath = path.join(TEMP_DIR, `processed_${Date.now()}.pdf`);
+    const outputPath = path.join(TEMP_DIR, `processed_${Date.now()}_${crypto.randomUUID().slice(0, 8)}.pdf`);
     await fs.promises.writeFile(outputPath, outBytes);
     console.log(`✅ Single-pass compile complete: ${(outBytes.length / 1024 / 1024).toFixed(2)} MB in ${((Date.now() - startTime) / 1000).toFixed(2)}s -> ${outputPath}`);
 

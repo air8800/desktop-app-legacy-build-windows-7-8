@@ -768,11 +768,8 @@ app.whenReady().then(() => {
 
   ipcMain.handle('get-pdf-page-count', async (event, filePath) => {
       try {
-          const fs = require('fs');
-          const { PDFDocument } = require('pdf-lib');
-          const buffer = fs.readFileSync(filePath);
-          const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
-          return pdfDoc.getPageCount();
+          const { countPdfPagesFast } = require('./pdfPageCounter');
+          return await countPdfPagesFast(filePath);
       } catch (e) {
           console.error('Error counting PDF pages', e);
           return 1;
@@ -1006,7 +1003,7 @@ ipcMain.handle('save-temp-processed-pdf', async (_event, pdfBytes) => {
     if (!fs.existsSync(outDir)) {
       fs.mkdirSync(outDir, { recursive: true });
     }
-    const outPath = path.join(outDir, `cleaned_${Date.now()}.pdf`);
+    const outPath = path.join(outDir, `cleaned_${Date.now()}_${require('crypto').randomUUID().slice(0, 8)}.pdf`);
     fs.writeFileSync(outPath, Buffer.from(pdfBytes.buffer, pdfBytes.byteOffset, pdfBytes.byteLength));
     return { success: true, processedPath: outPath };
   } catch (error) {

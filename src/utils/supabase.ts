@@ -960,6 +960,8 @@ export const calculateOrderCost = async (shopId: string, orderData: {
   colorMode: string
   printType: string
   copies: number
+  pages?: number
+  pagesPerSheet?: number
 }) => {
   const { data: configs, error } = await getCostConfigs(shopId)
 
@@ -983,37 +985,45 @@ export const calculateOrderCost = async (shopId: string, orderData: {
     }
   }
 
-  let pricePerPage = matchingConfig.base_price
-  let appliedTier = null
+  const basePrice = Number(matchingConfig.base_price) || 0
+  const rawPages = Math.max(1, Number(orderData.pages) || 1)
+  const pagesPerSheet = Math.max(1, Number(orderData.pagesPerSheet) || 1)
+  const copies = Math.max(1, Number(orderData.copies) || 1)
+  const billableSheetPages = orderData.pages ? Math.ceil(rawPages / pagesPerSheet) * copies : copies
 
-  // 🔥 FIXED: Check for bulk pricing tiers with proper structure
+  let pricePerPage = basePrice
+  let appliedTier: any = null
+
   if (matchingConfig.bulk_tiers && Array.isArray(matchingConfig.bulk_tiers) && matchingConfig.bulk_tiers.length > 0) {
-    console.log('📊 Checking bulk tiers for', orderData.copies, 'copies:', matchingConfig.bulk_tiers)
-
     const applicableTier = matchingConfig.bulk_tiers
-      .filter((tier: any) => orderData.copies >= (tier.minQuantity ?? tier.min_pages ?? 0))
+      .filter((tier: any) => billableSheetPages >= Number(tier.minQuantity ?? tier.min_pages ?? 0))
       .filter((tier: any) => {
         const maxQty = tier.maxQuantity ?? tier.max_pages ?? null;
-        return maxQty === null || orderData.copies <= maxQty;
+        return maxQty === null || maxQty === undefined || maxQty === '' || billableSheetPages <= Number(maxQty);
       })
-      .sort((a: any, b: any) => (b.minQuantity ?? b.min_pages ?? 0) - (a.minQuantity ?? a.min_pages ?? 0))[0] // Get the highest applicable tier
+      .sort((a: any, b: any) => Number(b.minQuantity ?? b.min_pages ?? 0) - Number(a.minQuantity ?? a.min_pages ?? 0))[0]
 
     if (applicableTier) {
-      pricePerPage = applicableTier.pricePerPage ?? applicableTier.price_per_page ?? pricePerPage
+      const explicitRate = Number(applicableTier.pricePerPage ?? applicableTier.price_per_page ?? 0)
+      const discountRate = Number(applicableTier.discount ?? 0)
+      if (Number.isFinite(explicitRate) && explicitRate > 0) {
+        pricePerPage = explicitRate
+      } else if (Number.isFinite(discountRate) && discountRate > 0 && discountRate < 1) {
+        pricePerPage = Number((basePrice * (1 - discountRate)).toFixed(2))
+      }
       appliedTier = applicableTier
-      console.log('✅ Applied bulk tier:', applicableTier)
     }
   }
 
-  const totalCost = pricePerPage * orderData.copies
+  const totalCost = Number((pricePerPage * billableSheetPages).toFixed(2))
 
   return {
     cost: totalCost,
     error: null,
     pricePerPage,
     tier: appliedTier,
-    basePrice: matchingConfig.base_price,
-    savings: appliedTier ? (matchingConfig.base_price - pricePerPage) * orderData.copies : 0
+    basePrice,
+    savings: appliedTier ? Number(((basePrice - pricePerPage) * billableSheetPages).toFixed(2)) : 0
   }
 }
 
