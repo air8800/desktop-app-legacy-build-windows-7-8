@@ -40,7 +40,7 @@ const DICT = {
   'en_mr': {
     quickCopiesMsg: "*Default Settings*\n• Paper: {defaultSize}   |   Color: B&W\n• Sides: Single   |   Layout: Normal\n\nReceived: {receivedSummary}\n\n*How to continue*\nReply with your *number of copies* (e.g. *1*, *2*, *5*).\n\nStill sending more files? Type *wait* first.\nYou can customize Color, Sides & Size in the next step.\n\n────────────\n\n*पुढे कसे करावे*\n\nअजून फाईल्स पाठवायच्या असल्यास आधी *wait* लिहा.\n\nसर्व फाईल्स पाठवून झाल्यावर फक्त *कॉपीजचा नंबर* लिहून पाठवा (उदा. *1*, *2*).",
     confirmPoll: {
-      q: "*CHECK TOTAL FILES FIRST*\nReceived: *{files} file(s)  ·  {pages} pages*\nMake sure this matches all files you sent.\n\nCopies: {copies}  |  {size}  |  {color}  |  {sides}{layout}\nTotal Cost: *Rs {cost}*\n\n────────────\n\nपुढे जाण्यापूर्वी या मेसेजमधील *फाईल आणि पेजेसची संख्या बरोबर आहे का नाही* ते तपासा, आणि मगच खालील पर्याय निवडा:",
+      q: "*CHECK TOTAL FILES FIRST*\nReceived: *{files} {fileWord}  ·  {pages} {pageWord}*\nMake sure this matches all files you sent.\n\nCopies: {copies}  |  {size}  |  {color}  |  {sides}{layout}\nTotal Cost: *Rs {cost}*\n\n────────────\n\nपुढे जाण्यापूर्वी या मेसेजमधील *फाईल आणि पेजेसची संख्या बरोबर आहे का नाही* ते तपासा, आणि मगच खालील पर्याय निवडा:",
       opts: [
         "✓ Send to Print",
         "✓ Send to Print & Request Edits",
@@ -61,7 +61,7 @@ const DICT = {
     invalidNumber: "Please reply with a valid number of copies (for example: *1*, *2*, or *5*).\n\nकृपया फक्त कॉपीजचा नंबर लिहा.",
     magicLink: "Complete your print options using this secure link:\n{link}\n\nThis link expires in 15 minutes.",
     appendPoll: {
-      q: "*IMPORTANT: NOT BILLED IN PREVIOUS PAYMENT*\nReceived *{newFiles} new file(s)  ·  {newPages} pages*.\n\nChoose what to do next:\n\nही नवीन फाईल आधीच्या पेमेंटमध्ये नाही. पुढे काय करायचे ते निवडा:",
+      q: "*IMPORTANT: NOT BILLED IN PREVIOUS PAYMENT*\nReceived *{newFiles} new {fileWord}  ·  {newPages} {pageWord}*.\n\nChoose what to do next:\n\nही नवीन फाईल आधीच्या पेमेंटमध्ये नाही. पुढे काय करायचे ते निवडा:",
       opts: [
         "✓ Merge with previous order",
         "Start a new order",
@@ -489,9 +489,10 @@ class WhatsAppBot {
         const totalPages = isAppendHold
             ? (job.pendingPagesCount || 0)
             : (job.totalPages || 0);
-        const pagesPart = totalPages > 0 ? ` (${totalPages} pages)` : '';
+        const pagesPart = totalPages > 0 ? ` (${totalPages} ${totalPages === 1 ? 'page' : 'pages'})` : '';
         const pagesPartHi = totalPages > 0 ? ` (कुल ${totalPages} पेज)` : '';
         const pagesPartMr = totalPages > 0 ? ` (${totalPages} पेजेस)` : '';
+        const filesLabel = `${totalFiles} ${totalFiles === 1 ? 'file' : 'files'}`;
 
         if (job.lang === 'hi') {
             if (isAppendHold) {
@@ -507,15 +508,15 @@ class WhatsAppBot {
         }
 
         if (isAppendHold) {
-            return `✓ *New Files Staged*\n\nTotal new files waiting: *${totalFiles} file(s)*${pagesPart}\n\nKeep sending any remaining files.\nWhen finished, type *done*.\n\n────────────\n\nआतापर्यंत एकूण *${totalFiles} नवीन फाईल्स*${pagesPartMr} तयार आहेत.\n\nसर्व पाठवून झाल्यावर *done* लिहून पाठवा.`;
+            return `✓ *New Files Staged*\n\nTotal new files waiting: *${totalFiles} ${totalFiles === 1 ? 'file' : 'files'}*${pagesPart}\n\nKeep sending any remaining files.\nWhen finished, type *done*.\n\n────────────\n\nआतापर्यंत एकूण *${totalFiles} नवीन फाईल्स*${pagesPartMr} तयार आहेत.\n\nसर्व पाठवून झाल्यावर *done* लिहून पाठवा.`;
         }
         if (isConfirmRefresh) {
-            return `✓ *Order Updated*\n\nTotal files merged so far: *${totalFiles} files*${pagesPart}\n\nPlease verify the updated count below.`;
+            return `✓ *Order Updated*\n\nTotal files merged so far: *${filesLabel}*${pagesPart}\n\nPlease verify the updated count below.`;
         }
         if (job.status === 'WAITING_FILES') {
-            return `✓ *Order Files Updated*\n\nTotal files merged so far: *${totalFiles} files*${pagesPart}\n\nKeep sending any remaining files.\nWhen finished, type *done*.\n\n────────────\n\nआतापर्यंत एकूण *${totalFiles} फाईल्स*${pagesPartMr} जोडल्या गेल्या आहेत.\n\nसर्व पाठवून झाल्यावर *done* लिहून पाठवा.`;
+            return `✓ *Order Files Updated*\n\nTotal files merged so far: *${filesLabel}*${pagesPart}\n\nKeep sending any remaining files.\nWhen finished, type *done*.\n\n────────────\n\nआतापर्यंत एकूण *${totalFiles} फाईल्स*${pagesPartMr} जोडल्या गेल्या आहेत.\n\nसर्व पाठवून झाल्यावर *done* लिहून पाठवा.`;
         }
-        return `✓ *Order Files Updated*\n\nTotal files merged so far: *${totalFiles} files*${pagesPart}\n\nSend any remaining files, or reply to the message above with your *number of copies* when ready.\n\n────────────\n\nया ऑर्डरमध्ये आतापर्यंत एकूण *${totalFiles} फाईल्स*${pagesPartMr} जोडल्या गेल्या आहेत.\n\nतयार झाल्यावर वरील मेसेजला *कॉपीजचा नंबर* लिहून उत्तर द्या.`;
+        return `✓ *Order Files Updated*\n\nTotal files merged so far: *${filesLabel}*${pagesPart}\n\nSend any remaining files, or reply to the message above with your *number of copies* when ready.\n\n────────────\n\nया ऑर्डरमध्ये आतापर्यंत एकूण *${totalFiles} फाईल्स*${pagesPartMr} जोडल्या गेल्या आहेत.\n\nतयार झाल्यावर वरील मेसेजला *कॉपीजचा नंबर* लिहून उत्तर द्या.`;
     }
 
     async _upsertStatusBubble(job, sender, text) {
@@ -803,11 +804,13 @@ class WhatsAppBot {
 
     async _sendFollowUpPoll(job, sender) {
         const d = DICT[job.lang || 'en_mr'] || DICT['en_mr'];
-        const newFiles = String(job.pendingFilesCount || 1);
-        const newPages = String(job.pendingPagesCount || 1);
+        const newFilesNum = job.pendingFilesCount || 1;
+        const newPagesNum = job.pendingPagesCount || 1;
         const pollQ = d.appendPoll.q
-            .replace('{newFiles}', newFiles)
-            .replace('{newPages}', newPages);
+            .replace('{newFiles}', String(newFilesNum))
+            .replace('{fileWord}', newFilesNum === 1 ? 'file' : 'files')
+            .replace('{newPages}', String(newPagesNum))
+            .replace('{pageWord}', newPagesNum === 1 ? 'page' : 'pages');
         try {
             const sentMsg = await this.sendMessageWithTyping(sender, {
                 poll: { name: pollQ, values: d.appendPoll.opts, selectableCount: 1 }
@@ -4012,7 +4015,7 @@ class WhatsAppBot {
                         this._upsertJobToSupabaseAsync(promotedJob);
                         const promoteMsg = promotedJob.lang === 'hi'
                             ? `✓ *पिछला अनपेड ऑर्डर रद्द*\n\nआपकी नई ${promotedJob.filesCount} फ़ाइल (${promotedJob.totalPages} पेज) के लिए नया ऑर्डर शुरू किया जा रहा है:`
-                            : `✓ *Previous Unpaid Order Cancelled*\n\nStarting a fresh order with your new file(s) (${promotedJob.filesCount} file(s), ${promotedJob.totalPages} pages).\n\nआधीची न भरलेली ऑर्डर रद्द केली आहे. तुमच्या नवीन फाईल्ससह नवीन ऑर्डर सुरू करत आहे.`;
+                            : `✓ *Previous Unpaid Order Cancelled*\n\nStarting a fresh order with your new ${promotedJob.filesCount === 1 ? 'file' : 'files'} (${promotedJob.filesCount} ${promotedJob.filesCount === 1 ? 'file' : 'files'}, ${promotedJob.totalPages} ${promotedJob.totalPages === 1 ? 'page' : 'pages'}).\n\nआधीची न भरलेली ऑर्डर रद्द केली आहे. तुमच्या नवीन फाईल्ससह नवीन ऑर्डर सुरू करत आहे.`;
                         await this.sendMessageWithTyping(sender, { text: promoteMsg });
                         await this.sendNextPoll(sender, promotedJob.id);
                         console.log(`[WA] Cancelled unpaid job ${activeJob.id} and promoted new job ${promotedJob.id}`);
@@ -5455,8 +5458,8 @@ class WhatsAppBot {
                 const pageCount = job.totalPages || 0;
                 const totalFiles = job._mergedFilesCount || job.filesCount || 1;
                 const receivedSummary = pageCount > 0
-                    ? `*${totalFiles} file(s)  ·  ${pageCount} pages*`
-                    : `*${totalFiles} file(s)*`;
+                    ? `*${totalFiles} ${totalFiles === 1 ? 'file' : 'files'}  ·  ${pageCount} ${pageCount === 1 ? 'page' : 'pages'}*`
+                    : `*${totalFiles} ${totalFiles === 1 ? 'file' : 'files'}*`;
                 const receivedSummaryHi = pageCount > 0
                     ? `*${totalFiles} फ़ाइल  ·  ${pageCount} पेज*`
                     : `*${totalFiles} फ़ाइल*`;
@@ -5499,9 +5502,12 @@ class WhatsAppBot {
                     costStr = 'Calculating...';
                 }
                 const pagesDisplay = hasKnownPages ? String(totalPages) : 'Calculating...';
+                const filesCountVal = job._mergedFilesCount || job.filesCount || 1;
                 const pollQ = d.confirmPoll.q
-                    .replace('{files}', String(job._mergedFilesCount || job.filesCount || 1))
+                    .replace('{files}', String(filesCountVal))
+                    .replace('{fileWord}', filesCountVal === 1 ? 'file' : 'files')
                     .replace('{pages}', pagesDisplay)
+                    .replace('{pageWord}', hasKnownPages && totalPages === 1 ? 'page' : 'pages')
                     .replace('{copies}', String(copies))
                     .replace('{size}', size)
                     .replace('{color}', color)
