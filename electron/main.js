@@ -888,8 +888,10 @@ ipcMain.handle('updater-install-now', async () => {
     if (mapsPopupWindow && !mapsPopupWindow.isDestroyed()) {
       try { mapsPopupWindow.close(); } catch {}
     }
-    // Release WhatsApp sockets gracefully (bounded 800ms wait so quit stays snappy)
-    if (whatsappBot && typeof whatsappBot.saveJobs === 'function') {
+    // Release WhatsApp sockets cleanly & persist session/dedup state before installer restarts app
+    if (whatsappBot && typeof whatsappBot.prepareForQuit === 'function') {
+      try { whatsappBot.prepareForQuit(); } catch {}
+    } else if (whatsappBot && typeof whatsappBot.saveJobs === 'function') {
       try { whatsappBot.saveJobs(); } catch {}
     }
     allowQuit = true;
@@ -901,7 +903,7 @@ ipcMain.handle('updater-install-now', async () => {
       } catch (err) {
         console.error('quitAndInstall failed:', err);
       }
-    }, 150);
+    }, 300);
     return { success: true };
   } catch (err) {
     return { success: false, error: err.message };

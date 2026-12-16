@@ -41,7 +41,7 @@ const DICT = {
   'en_mr': {
     quickCopiesMsg: "*Default Settings*\n• Paper: {defaultSize}   |   Color: B&W\n• Sides: Single   |   Layout: Normal\n\nReceived: {receivedSummary}\n\n*How to continue*\nReply with your *number of copies* (e.g. *1*, *2*, *5*).\n\nStill sending more files? Type *wait* first.\nYou can customize Color, Sides & Size in the next step.\n\n────────────\n\n*पुढे कसे करावे*\n\nअजून फाईल्स पाठवायच्या असल्यास आधी *wait* लिहा.\n\nसर्व फाईल्स पाठवून झाल्यावर फक्त *कॉपीजचा नंबर* लिहून पाठवा (उदा. *1*, *2*).",
     confirmPoll: {
-      q: "*CHECK TOTAL FILES FIRST*\nReceived: *{files} {fileWord}  ·  {pages} {pageWord}*\nMake sure this matches all files you sent.\n\nCopies: {copies}  |  {size}  |  {color}  |  {sides}{layout}\nTotal Cost: *Rs {cost}*\n\n────────────\n\nपुढे जाण्यापूर्वी या मेसेजमधील *फाईल आणि पेजेसची संख्या बरोबर आहे का नाही* ते तपासा, आणि मगच खालील पर्याय निवडा:",
+      q: "*CHECK TOTAL FILES FIRST*\n\nReceived: *{files} {fileWord}  ·  {pages} {pageWord}*\n\nPlease make sure this matches all files you sent.\n\n*Print Settings*\n• Copies: {copies}  |  {size}\n• Style: {color}  |  {sides}{layout}\n• Total Cost: *Rs {cost}*\n\n────────────\n\nपुढे जाण्यापूर्वी या मेसेजमधील *फाईल आणि पेजेसची संख्या बरोबर आहे का नाही* ते तपासा, आणि मगच खालील पर्याय निवडा:",
       opts: [
         "✓ Send to Print",
         "✓ Send to Print & Request Edits",
@@ -73,7 +73,7 @@ const DICT = {
   'hi': {
     quickCopiesMsg: "*डिफ़ॉल्ट प्रिंट सेटिंग*\n• पेपर: {defaultSize}   |   रंग: ब्लैक एंड वाइट\n• प्रिंट: सिंगल साइड   |   लेआउट: नॉर्मल\n\nमिली फ़ाइलें: {receivedSummary}\n\n*आगे क्या करें*\nजितनी कॉपी चाहिए, बस वह *नंबर* लिखकर भेजें (जैसे *1*, *2*, *5*)।\n\nऔर फ़ाइलें भेजनी हैं? पहले *wait* लिखें।\nअगले स्टेप में आप कलर, डबल-साइड और साइज बदल सकते हैं।\n\n────────────\n\nकॉपी की संख्या टाइप करें (उदा. *1*, *2*):",
     confirmPoll: {
-      q: "*पहले अपनी कुल फ़ाइलें जांच लें*\nमिली फ़ाइलें: *{files} फ़ाइल  ·  {pages} पेज*\nकन्फर्म करने से पहले जांच लें कि इस मेसेज में फ़ाइल और पेज की संख्या सही है या नहीं।\n\nकॉपी: {copies}  |  {size}  |  {color}  |  {sides}{layout}\nकुल राशि: *Rs {cost}*\n\n────────────\n\nनीचे एक विकल्प चुनें:",
+      q: "*पहले अपनी कुल फ़ाइलें जांच लें*\n\nमिली फ़ाइलें: *{files} फ़ाइल  ·  {pages} पेज*\n\nकन्फर्म करने से पहले जांच लें कि इस मेसेज में फ़ाइल और पेज की संख्या सही है या नहीं।\n\n*प्रिंट सेटिंग*\n• कॉपी: {copies}  |  {size}\n• प्रकार: {color}  |  {sides}{layout}\n• कुल राशि: *Rs {cost}*\n\n────────────\n\nनीचे एक विकल्प चुनें:",
       opts: [
         "✓ प्रिंट के लिए भेजें",
         "✓ प्रिंट के लिए भेजें व बदलाव करें (Crop/Size)",
@@ -155,6 +155,11 @@ class WhatsAppBot {
         this.statusDetail = null;
         this._reconnectTimer = null;
         this._qrTimeoutTimer = null;
+        this._healthCheckTimer = null;
+        this._bufferFlushTimer = null;
+        this._healthFailCount = 0;
+        this._hasReceivedMsgInCurrentConn = false;
+        this._markedCurrentRevGood = 0;
         this._connectionGen = 0;
         this._qrRetryCount = 0;
         this._connectStartedAt = 0;
@@ -163,6 +168,8 @@ class WhatsAppBot {
         this._isSignedOut = false;
         this._policyCheckingPromise = null;
         this.waVersionPath = path.join(this.userDataPath, 'wa-version.json');
+        this.processedIdsPath = path.join(this.userDataPath, 'processed-msg-ids.json');
+        this._saveProcessedIdsTimer = null;
         this.connectionLogPath = path.join(this.userDataPath, 'wa-connection.log');
         this.lidToPhone = new Map();
         this.processedMessages = new Set();
@@ -180,6 +187,7 @@ class WhatsAppBot {
         // Load persistent bot state (paused toggle)
         this.botStatePath = path.join(this.userDataPath, 'wa-bot-state.json');
         this.loadBotState();
+        this.loadProcessedMessageIds();
 
         // Load persistent LID mapping cache
         this.lidMapPath = path.join(this.userDataPath, 'lid-mapping.json');
@@ -1105,6 +1113,45 @@ class WhatsAppBot {
         }
     }
 
+    loadProcessedMessageIds() {
+        try {
+            if (!this.processedIdsPath) return;
+            const saved = this._readJsonWithBackup(this.processedIdsPath);
+            if (Array.isArray(saved?.ids)) {
+                for (const id of saved.ids.slice(-500)) {
+                    if (typeof id === 'string' && id) {
+                        this.processedMessages.add(id);
+                    }
+                }
+            }
+        } catch (e) {
+            console.warn('[WA] Failed to load processed message IDs:', e.message);
+        }
+    }
+
+    _saveProcessedMessageIds() {
+        try {
+            if (this._saveProcessedIdsTimer) {
+                clearTimeout(this._saveProcessedIdsTimer);
+                this._saveProcessedIdsTimer = null;
+            }
+            if (!this.processedIdsPath) return;
+            const recent = Array.from(this.processedMessages).slice(-500);
+            this._writeJsonAtomic(this.processedIdsPath, { ids: recent, updatedAt: Date.now() });
+        } catch (e) {
+            console.warn('[WA] Failed to save processed message IDs:', e.message);
+        }
+    }
+
+    _scheduleSaveProcessedIds() {
+        if (this._saveProcessedIdsTimer) return;
+        this._saveProcessedIdsTimer = setTimeout(() => {
+            this._saveProcessedIdsTimer = null;
+            this._saveProcessedMessageIds();
+        }, 1500);
+        if (this._saveProcessedIdsTimer.unref) this._saveProcessedIdsTimer.unref();
+    }
+
     setPaused(paused) {
         this.isPaused = Boolean(paused);
         this.saveBotState();
@@ -1123,6 +1170,15 @@ class WhatsAppBot {
             clearTimeout(this._qrTimeoutTimer);
             this._qrTimeoutTimer = null;
         }
+        if (this._bufferFlushTimer) {
+            clearTimeout(this._bufferFlushTimer);
+            this._bufferFlushTimer = null;
+        }
+        if (this._healthCheckTimer) {
+            clearInterval(this._healthCheckTimer);
+            this._healthCheckTimer = null;
+        }
+        this._healthFailCount = 0;
     }
 
     _logConnection(msg) {
@@ -1268,17 +1324,59 @@ class WhatsAppBot {
         });
     }
 
+    _saveWaVersionState(patch = {}) {
+        try {
+            const existing = this._readJsonWithBackup(this.waVersionPath) || {};
+            const next = {
+                ...existing,
+                ...patch
+            };
+            this._writeJsonAtomic(this.waVersionPath, next);
+        } catch (err) {
+            console.warn('[WA] Failed to save WA version state:', err?.message || err);
+        }
+    }
+
+    _markCurrentWaVersionAsGood(myGen) {
+        if (this._markedCurrentRevGood === myGen) return;
+        const ver = this._lastTriedVersion;
+        if (!this._isValidWaVersion(ver)) return;
+        this._markedCurrentRevGood = myGen;
+        const existing = this._readJsonWithBackup(this.waVersionPath) || {};
+        this._saveWaVersionState({
+            version: existing.version || ver,
+            updatedAt: existing.updatedAt || Date.now(),
+            lastGoodVersion: [...ver],
+            lastGoodAt: Date.now()
+        });
+    }
+
     async _resolveWaVersion(forceRefresh = false) {
         let cached = null;
         try {
             cached = this._readJsonWithBackup(this.waVersionPath);
         } catch {}
         const hasValidCache = cached && this._isValidWaVersion(cached.version);
+        const hasValidLastGood = cached && this._isValidWaVersion(cached.lastGoodVersion);
+
+        // If the just-tried revision failed/was rejected, roll back immediately to the last proven good revision
+        if (
+            forceRefresh &&
+            hasValidLastGood &&
+            this._lastTriedVersion?.[2] &&
+            this._rejectedWaRevs?.has(Number(this._lastTriedVersion[2])) &&
+            Number(cached.lastGoodVersion[2]) !== Number(this._lastTriedVersion[2])
+        ) {
+            const rollback = [...cached.lastGoodVersion];
+            this._logConnection(`Rolling back rejected WA revision ${this._lastTriedVersion.join('.')} -> lastGoodVersion ${rollback.join('.')}`);
+            this._saveWaVersionState({ version: rollback, updatedAt: Date.now() });
+            return rollback;
+        }
 
         if (hasValidCache && !forceRefresh && (Date.now() - (cached.updatedAt || 0) < WA_VERSION_CACHE_TTL_MS)) {
             if (Date.now() - (cached.updatedAt || 0) > 60 * 60 * 1000) {
                 this._fetchLatestWaVersionFromSources().then((fresh) => {
-                    this._writeJsonAtomic(this.waVersionPath, { version: fresh, updatedAt: Date.now() });
+                    this._saveWaVersionState({ version: fresh, updatedAt: Date.now() });
                 }).catch(() => {});
             }
             return cached.version;
@@ -1286,15 +1384,92 @@ class WhatsAppBot {
 
         try {
             const fresh = await this._fetchLatestWaVersionFromSources();
-            this._writeJsonAtomic(this.waVersionPath, { version: fresh, updatedAt: Date.now() });
+            this._saveWaVersionState({ version: fresh, updatedAt: Date.now() });
             return fresh;
         } catch (err) {
             this._logConnection(`Version lookup fallback triggered: ${err.message}`);
             console.warn('[WA] Version lookup failed, using safe modern fallback:', err.message);
             if (hasValidCache) return cached.version;
-            this._writeJsonAtomic(this.waVersionPath, { version: [...BUNDLED_WA_VERSION], updatedAt: Date.now() });
-            return [...BUNDLED_WA_VERSION];
+            if (hasValidLastGood) return [...cached.lastGoodVersion];
+            const fallback = [...BUNDLED_WA_VERSION];
+            this._saveWaVersionState({ version: fallback, updatedAt: Date.now() });
+            return fallback;
         }
+    }
+
+    _startConnectionWatchdogs(myGen) {
+        if (this._bufferFlushTimer) {
+            clearTimeout(this._bufferFlushTimer);
+            this._bufferFlushTimer = null;
+        }
+        if (this._healthCheckTimer) {
+            clearInterval(this._healthCheckTimer);
+            this._healthCheckTimer = null;
+        }
+        this._healthFailCount = 0;
+
+        // 15s post-open buffer release guard in case Baileys ev.buffer() stays stuck without CB:ib,,offline
+        this._bufferFlushTimer = setTimeout(() => {
+            if (myGen !== this._connectionGen || this.status !== 'CONNECTED' || !this.sock?.ev) return;
+            try {
+                if (typeof this.sock.ev.isBuffering === 'function' && this.sock.ev.isBuffering()) {
+                    console.warn('[WA] Event buffer still active 15s after open — flushing buffered events...');
+                    this._logConnection('Released stuck Baileys event buffer 15s after open');
+                    let safety = 12;
+                    while (this.sock.ev.isBuffering() && safety-- > 0) {
+                        this.sock.ev.flush(false);
+                    }
+                }
+            } catch (err) {
+                console.warn('[WA] Buffer flush warning:', err?.message || err);
+            }
+        }, 15000);
+        if (this._bufferFlushTimer.unref) this._bufferFlushTimer.unref();
+
+        // Active 75s w:p server ping watchdog: auto-recovers silent half-open sockets while keeping auth
+        this._healthCheckTimer = setInterval(async () => {
+            if (myGen !== this._connectionGen || this.status !== 'CONNECTED' || !this.sock) return;
+            try {
+                const ws = this.sock.ws;
+                if (!ws || (ws.readyState !== 1 && ws.isOpen === false)) {
+                    throw new Error('WebSocket not open');
+                }
+                await this.sock.query(
+                    {
+                        tag: 'iq',
+                        attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'w:p' },
+                        content: [{ tag: 'ping', attrs: {} }]
+                    },
+                    10000
+                );
+                this._healthFailCount = 0;
+                this._markCurrentWaVersionAsGood(myGen);
+            } catch (err) {
+                if (myGen !== this._connectionGen) return;
+                this._healthFailCount += 1;
+                console.warn(`[WA-HEALTH] Server ping failed (${this._healthFailCount}/2):`, err?.message || err);
+                this._logConnection(`Health ping failed (${this._healthFailCount}/2): ${err?.message || err}`);
+                if (this._healthFailCount >= 2) {
+                    const useVersionRollback = !this._hasReceivedMsgInCurrentConn && Boolean(this._lastTriedVersion?.[2]);
+                    if (useVersionRollback) {
+                        this._rejectedWaRevs.add(Number(this._lastTriedVersion[2]));
+                    }
+                    this._logConnection('Health watchdog triggering clean reconnect (preserving paired auth)');
+                    this._clearConnectionTimers();
+                    this._safeCloseSocket();
+                    this.status = 'DISCONNECTED';
+                    this.statusDetail = 'Refreshing WhatsApp connection...';
+                    this.lastError = 'Refreshing WhatsApp connection...';
+                    this.broadcastStatus();
+                    this.connect(true, {
+                        preserveAuth: true,
+                        forceVersionRefresh: useVersionRollback,
+                        statusDetail: 'Refreshing WhatsApp connection...'
+                    }).catch(() => {});
+                }
+            }
+        }, 75000);
+        if (this._healthCheckTimer.unref) this._healthCheckTimer.unref();
     }
 
     _clearAuthDirSafely() {
@@ -1326,6 +1501,8 @@ class WhatsAppBot {
     _safeCloseSocket() {
         const sock = this.sock;
         this.sock = null;
+        this._cachedBannerMedia = null;
+        this._cachedBannerMediaAt = 0;
         if (!sock) return;
         try { sock.ev?.removeAllListeners?.(); } catch {}
         try { sock.ws?.on?.('error', () => {}); } catch {}
@@ -1561,7 +1738,7 @@ class WhatsAppBot {
                             if (this._lastTriedVersion?.[2]) {
                                 this._rejectedWaRevs.add(Number(this._lastTriedVersion[2]));
                             }
-                            try { if (fs.existsSync(this.waVersionPath)) fs.unlinkSync(this.waVersionPath); } catch {}
+                            this._saveWaVersionState({ version: null });
                         }
                         this._safeCloseSocket();
                         this._clearAuthDirSafely();
@@ -1603,7 +1780,7 @@ class WhatsAppBot {
                         this._rejectedWaRevs.add(Number(this._lastTriedVersion[2]));
                     }
                     try {
-                        if (fs.existsSync(this.waVersionPath)) fs.unlinkSync(this.waVersionPath);
+                        this._saveWaVersionState({ version: null });
                         if (fs.existsSync(this.authDir)) {
                             for (const f of fs.readdirSync(this.authDir)) {
                                 if (f.startsWith('session-') && f.endsWith('.json')) {
@@ -1719,6 +1896,10 @@ class WhatsAppBot {
                 }
                 this.broadcastStatus();
                 this._flushPendingExpiryNotices().catch(() => {});
+                this._hasReceivedMsgInCurrentConn = false;
+                this._markedCurrentRevGood = 0;
+                this._startConnectionWatchdogs(myGen);
+                this._warmCheckoutBannerMedia().catch(() => {});
             }
         });
 
@@ -1759,12 +1940,26 @@ class WhatsAppBot {
         this.sock.ev.on('messages.upsert', async m => {
             if (myGen !== this._connectionGen) return;
             if (this.isPaused) return;
-            if (m.type !== 'notify') return;
+            const isNotify = m.type === 'notify';
+            const isRecentAppend = m.type === 'append';
+            if (!isNotify && !isRecentAppend) return;
             for (const msg of m.messages) {
                 if (!msg.message) continue;
                 const remoteJid = msg.key?.remoteJid;
                 if (remoteJid && (remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast' || remoteJid.endsWith('@newsletter'))) {
                     continue;
+                }
+                if (isRecentAppend) {
+                    // Safe offline catchup: only replay unprocessed messages sent within the last 5 minutes (300s)
+                    const rawTs = this._toNumericLong(msg.messageTimestamp);
+                    const msgTsSec = rawTs > 1e12 ? Math.floor(rawTs / 1000) : rawTs;
+                    const nowSec = Math.floor(Date.now() / 1000);
+                    if (!msgTsSec || (nowSec - msgTsSec) > 300) {
+                        continue;
+                    }
+                    if (msg.key?.id && this.processedMessages.has(msg.key.id)) {
+                        continue;
+                    }
                 }
                 const isSelfChat = this._isSelfChatJid(remoteJid);
                 if (msg.key.fromMe) {
@@ -1777,6 +1972,8 @@ class WhatsAppBot {
                         continue;
                     }
                 }
+                this._hasReceivedMsgInCurrentConn = true;
+                this._markCurrentWaVersionAsGood(myGen);
                 await this.handleMessage(msg);
             }
         });
@@ -3618,7 +3815,7 @@ class WhatsAppBot {
         if (actualMsg?.viewOnceMessageV2) actualMsg = actualMsg.viewOnceMessageV2.message;
         if (actualMsg?.documentWithCaptionMessage) actualMsg = actualMsg.documentWithCaptionMessage.message;
 
-        // DEDUPLICATION: WhatsApp Multi-Device can deliver the same message twice (Standard JID & LID)
+        // DEDUPLICATION: WhatsApp Multi-Device can deliver the same message twice (Standard JID & LID) or during append catchup
         if (msg.key?.id) {
             if (this.processedMessages.has(msg.key.id)) {
                 console.log(`[WA] Duplicate message ${msg.key.id} ignored`);
@@ -3629,6 +3826,7 @@ class WhatsAppBot {
                 const firstItem = this.processedMessages.values().next().value;
                 this.processedMessages.delete(firstItem);
             }
+            this._scheduleSaveProcessedIds();
         }
 
         const isSelfChat = this._isSelfChatJid(sender);
@@ -5182,19 +5380,32 @@ class WhatsAppBot {
 
     _normalizeCostConfig(cfg) {
         if (!cfg || typeof cfg !== 'object') return null;
+        const basePrice = Number(cfg.base_price ?? cfg.price_per_page ?? cfg.basePricePerPage ?? 0) || 0;
         const rawTiers = Array.isArray(cfg.bulk_tiers)
             ? cfg.bulk_tiers
             : (Array.isArray(cfg.tiers) ? cfg.tiers : []);
         const tiers = rawTiers
             .filter(t => t && typeof t === 'object')
             .map(t => {
+                const rawMin = t.minQuantity ?? t.min_pages ?? null;
                 const rawMax = t.maxQuantity ?? t.max_pages ?? null;
+                const explicitPrice = Number(t.pricePerPage ?? t.price_per_page ?? 0);
+                const discountRate = Number(t.discount) || 0;
+                let resolvedPrice = 0;
+                if (Number.isFinite(explicitPrice) && explicitPrice > 0) {
+                    resolvedPrice = this._roundCurrency(explicitPrice);
+                } else if (basePrice > 0 && discountRate > 0 && discountRate < 1) {
+                    resolvedPrice = this._roundCurrency(basePrice * (1 - Math.min(0.8, discountRate)));
+                }
                 return {
                     id: t.id,
                     name: t.name,
-                    minQuantity: Number(t.minQuantity ?? t.min_pages ?? 0) || 0,
+                    minQuantity: rawMin !== null && rawMin !== undefined && rawMin !== '' ? Number(rawMin) : 0,
                     maxQuantity: rawMax !== null && rawMax !== undefined && rawMax !== '' ? Number(rawMax) : null,
-                    pricePerPage: Number(t.pricePerPage ?? t.price_per_page ?? 0)
+                    min_copies: t.min_copies,
+                    max_copies: t.max_copies,
+                    pricePerPage: resolvedPrice,
+                    discount: discountRate
                 };
             })
             .filter(t => Number.isFinite(t.pricePerPage) && t.pricePerPage > 0);
@@ -5202,7 +5413,6 @@ class WhatsAppBot {
         const colorMode = rawColor.toLowerCase() === 'color' ? 'Color' : 'BW';
         const rawType = String(cfg.print_type || cfg.printType || 'Single');
         const printType = rawType.toLowerCase() === 'double' ? 'Double' : 'Single';
-        const basePrice = Number(cfg.base_price ?? cfg.price_per_page ?? cfg.basePricePerPage ?? 0) || 0;
         const adv = cfg.advancedPricing || cfg.advanced_pricing || null;
         return {
             ...cfg,
@@ -5218,6 +5428,32 @@ class WhatsAppBot {
             tiers,
             advancedPricing: adv && typeof adv === 'object' ? adv : undefined
         };
+    }
+
+    _roundCurrency(val) {
+        return Math.round((Number(val) + Number.EPSILON) * 100) / 100;
+    }
+
+    _getBulkCommissionPerPage(basePrice, tierPricePerPage) {
+        const base = Number(basePrice) || 0;
+        const tier = Number(tierPricePerPage) || 0;
+        if (base <= 0 || tier <= 0 || tier >= base) return 0;
+
+        const dropPct = (base - tier) / base;
+        let commission = 0;
+        if (dropPct <= 0.15) commission = 0.05;
+        else if (dropPct <= 0.30) commission = 0.10;
+        else if (dropPct <= 0.45) commission = 0.15;
+        else if (dropPct <= 0.60) commission = 0.20;
+        else commission = 0.25;
+
+        // Guard high-ticket Color bulk rates (>= ₹4/page) against 2.5% PG fee erosion
+        if (tier >= 4) {
+            const pgFloor = Math.round(tier * 0.04 * 20) / 20;
+            commission = Math.max(commission, pgFloor);
+        }
+
+        return this._roundCurrency(Math.min(commission, Math.max(0, base - tier)));
     }
 
     _calculateOrderCost(job) {
@@ -5242,7 +5478,12 @@ class WhatsAppBot {
             return {
                 matched: false,
                 finalCost: 0,
+                shopCost: 0,
+                commissionCost: 0,
+                commissionPerPage: 0,
                 pricePerPage: 0,
+                basePrice: 0,
+                appliedTier: null,
                 totalSheetPages,
                 paperSize,
                 colorMode,
@@ -5266,7 +5507,12 @@ class WhatsAppBot {
             return {
                 matched: false,
                 finalCost: 0,
+                shopCost: 0,
+                commissionCost: 0,
+                commissionPerPage: 0,
                 pricePerPage: 0,
+                basePrice: 0,
+                appliedTier: null,
                 totalSheetPages,
                 paperSize,
                 colorMode,
@@ -5279,8 +5525,10 @@ class WhatsAppBot {
             ? matchingConfig.advancedPricing
             : (sameSizeColor.find(c => c.advancedPricing?.mode === 'separate')?.advancedPricing || null);
 
-        let pricePerPage = Number(matchingConfig.base_price || 0);
+        const basePrice = Math.max(0, Number(matchingConfig.base_price || 0));
+        let pricePerPage = basePrice;
         let appliedSeparateNup = false;
+        let appliedTier = null;
 
         if (advConfig && advConfig.mode === 'separate') {
             if (pagesPerSheet > 1) {
@@ -5297,24 +5545,42 @@ class WhatsAppBot {
             }
         }
 
-        // Apply matching bulk pricing tier unless a dedicated N-up separate rate was explicitly chosen
+        // Apply matching bulk pricing tier (only when rate is genuinely discounted below shop basePrice)
         if (!appliedSeparateNup && Array.isArray(matchingConfig.bulk_tiers) && matchingConfig.bulk_tiers.length > 0) {
-            const sorted = [...matchingConfig.bulk_tiers].sort((a, b) => (b.minQuantity || 0) - (a.minQuantity || 0));
-            for (const tier of sorted) {
-                const minQty = Number(tier.minQuantity || 0);
-                const maxQty = tier.maxQuantity !== null && tier.maxQuantity !== undefined ? Number(tier.maxQuantity) : null;
-                if (totalSheetPages >= minQty && (maxQty === null || totalSheetPages <= maxQty)) {
-                    pricePerPage = Number(tier.pricePerPage || pricePerPage);
-                    break;
-                }
+            const discountingTiers = matchingConfig.bulk_tiers.filter(t =>
+                Number(t.pricePerPage) > 0 && Number(t.pricePerPage) < basePrice
+            );
+            const pageTier = discountingTiers
+                .filter(t => Number(t.minQuantity) > 0 && totalSheetPages >= Number(t.minQuantity))
+                .filter(t => t.maxQuantity === null || t.maxQuantity === undefined || totalSheetPages <= Number(t.maxQuantity))
+                .sort((a, b) => Number(b.minQuantity) - Number(a.minQuantity))[0];
+
+            const copyTier = discountingTiers
+                .filter(t => (!t.minQuantity || Number(t.minQuantity) <= 0) && Number.isFinite(Number(t.min_copies)) && copies >= Number(t.min_copies))
+                .filter(t => !t.max_copies || copies <= Number(t.max_copies))
+                .sort((a, b) => Number(b.min_copies) - Number(a.min_copies))[0];
+
+            const matchedTier = pageTier || copyTier;
+            if (matchedTier) {
+                pricePerPage = Number(matchedTier.pricePerPage);
+                appliedTier = matchedTier;
             }
         }
 
-        const finalCost = Number((pricePerPage * totalSheetPages).toFixed(2));
+        const shopCost = this._roundCurrency(pricePerPage * totalSheetPages);
+        const commissionPerPage = appliedTier ? this._getBulkCommissionPerPage(basePrice, pricePerPage) : 0;
+        const commissionCost = this._roundCurrency(commissionPerPage * totalSheetPages);
+        const finalCost = this._roundCurrency(shopCost + commissionCost);
+
         return {
             matched: true,
             finalCost,
+            shopCost,
+            commissionCost,
+            commissionPerPage,
             pricePerPage,
+            basePrice,
+            appliedTier,
             totalSheetPages,
             paperSize,
             colorMode,
@@ -5336,6 +5602,43 @@ class WhatsAppBot {
         } catch {
             return null;
         }
+    }
+
+    async _warmCheckoutBannerMedia(force = false) {
+        const buffers = this._getCheckoutBannerBuffers();
+        if (!buffers?.banner || typeof prepareWAMessageMedia !== 'function' || typeof this.sock?.waUploadToServer !== 'function') {
+            return null;
+        }
+        const MEDIA_TTL_MS = 4 * 60 * 60 * 1000;
+        if (!force && this._cachedBannerMedia && (Date.now() - this._cachedBannerMediaAt < MEDIA_TTL_MS)) {
+            return this._cachedBannerMedia;
+        }
+        try {
+            const uploadPromise = prepareWAMessageMedia(
+                {
+                    image: buffers.banner,
+                    jpegThumbnail: buffers.thumb || undefined,
+                    width: 1200,
+                    height: 628
+                },
+                {
+                    upload: this.sock.waUploadToServer,
+                    mediaTypeOverride: 'thumbnail-link'
+                }
+            );
+            const prepared = await Promise.race([
+                uploadPromise,
+                new Promise((resolve) => setTimeout(() => resolve(null), 8000))
+            ]);
+            if (prepared?.imageMessage) {
+                this._cachedBannerMedia = prepared.imageMessage;
+                this._cachedBannerMediaAt = Date.now();
+                return this._cachedBannerMedia;
+            }
+        } catch (err) {
+            console.warn('[WA-PAY] Banner media warm-up skipped:', err?.message || err);
+        }
+        return null;
     }
 
     async _buildPaymentBannerLinkPreview(rUrl, displayId, finalCost, lang = 'en_mr') {
@@ -5362,7 +5665,7 @@ class WhatsAppBot {
                 );
                 const prepared = await Promise.race([
                     uploadPromise,
-                    new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+                    new Promise((resolve) => setTimeout(() => resolve(null), 6000))
                 ]);
                 if (prepared?.imageMessage) {
                     highQualityThumbnail = prepared.imageMessage;
@@ -5378,11 +5681,9 @@ class WhatsAppBot {
             'canonical-url': rUrl,
             'matched-text': rUrl,
             title: lang === 'hi'
-                ? `Rs ${finalCost.toFixed(2)} पेमेंट करें · PhonePe / UPI (${displayId})`
-                : `Pay Rs ${finalCost.toFixed(2)} via PhonePe / UPI · ${displayId}`,
-            description: lang === 'hi'
-                ? 'PrintGet सत्यापित चेकआउट • पेमेंट के तुरंत बाद प्रिंट शुरू'
-                : 'PrintGet Verified Checkout • Encrypted payment & live print status',
+                ? `Pay Rs ${finalCost.toFixed(2)} · PhonePe`
+                : `Pay Rs ${finalCost.toFixed(2)} via PhonePe`,
+            description: `PrintGet · ${displayId}`,
             jpegThumbnail: buffers.thumb || undefined,
             ...(highQualityThumbnail ? { highQualityThumbnail } : {})
         };
@@ -5484,8 +5785,8 @@ class WhatsAppBot {
         const filesCountFinal = job._mergedFilesCount || job.filesCount || 1;
 
         const msg = isHindi
-            ? `✓ *ऑर्डर कन्फर्म*   ·   ${displayId}\n\n${editNote}*ऑर्डर विवरण*\n• फ़ाइलें: ${filesCountFinal}\n• कुल पेज: ${totalSheetPages}\n• कुल राशि: *Rs ${finalCost.toFixed(2)}*\n\nपेमेंट होते ही आपका प्रिंट शुरू हो जाएगा और आप पेमेंट पेज पर लाइव स्टेटस देख सकते हैं।\n\n*सुरक्षित पेमेंट (PhonePe / UPI)*\n${rUrl}`
-            : `✓ *Order Confirmed*   ·   ${displayId}\n\n${editNote}*Order Details*\n• Files: ${filesCountFinal}\n• Pages: ${totalSheetPages}\n• Total Cost: *Rs ${finalCost.toFixed(2)}*\n\nAfter payment, your printing will start and you can track your live print status on the payment page.\n\nपेमेंट पूर्ण होताच तुमची प्रिंटिंग सुरू होईल आणि पेमेंट पेजवर लाईव्ह स्टेटस पाहता येईल.\n\n*Verified Checkout (PhonePe / UPI)*\n${rUrl}`;
+            ? `✓ *ऑर्डर कन्फर्म*   ·   ${displayId}\n\n${editNote}*ऑर्डर विवरण*\n• फ़ाइलें: ${filesCountFinal}\n• कुल पेज: ${totalSheetPages}\n• कुल राशि: *Rs ${finalCost.toFixed(2)}*\n\nपेमेंट होते ही आपका प्रिंट शुरू हो जाएगा और आप पेमेंट पेज पर लाइव स्टेटस देख सकते हैं।`
+            : `✓ *Order Confirmed*   ·   ${displayId}\n\n${editNote}*Order Details*\n• Files: ${filesCountFinal}\n• Pages: ${totalSheetPages}\n• Total Cost: *Rs ${finalCost.toFixed(2)}*\n\nAfter payment, your printing will start and you can track your live print status on the payment page.\n\nपेमेंट पूर्ण होताच तुमची प्रिंटिंग सुरू होईल आणि पेमेंट पेजवर लाईव्ह स्टेटस पाहता येईल.`;
 
         const linkPreview = await this._buildPaymentBannerLinkPreview(rUrl, displayId, finalCost, job.lang || 'en_mr');
 
@@ -5875,12 +6176,13 @@ class WhatsAppBot {
         return { started: true };
     }
 
-    /** Gracefully flushes jobs/bot state & closes socket without wiping paired session auth on app quit. */
+    /** Gracefully flushes jobs/bot/dedup state & closes socket without wiping paired session auth on app quit. */
     prepareForQuit() {
         try {
             this._connectionGen++;
             this._clearConnectionTimers();
             this._safeCloseSocket();
+            this._saveProcessedMessageIds();
             this.saveJobs();
             this.saveBotState();
             this.saveShopConfig();
