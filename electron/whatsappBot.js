@@ -2172,6 +2172,7 @@ class WhatsAppBot {
             const data = this._readJsonWithBackup(this.jobsFilePath);
             if (data) {
                 let cleanedStaleDownloads = false;
+                let cleanedStalePrinting = false;
                 for (const [k, v] of Object.entries(data)) {
                     // Clean up interrupted downloads from a previous closed/crashed session
                     if (v && (v.status === 'DOWNLOADING' || (v.isDownloading && (!v.filePath || !fs.existsSync(v.filePath))))) {
@@ -2181,10 +2182,16 @@ class WhatsAppBot {
                         }
                         v.isDownloading = false;
                     }
+                    // No previous session print subprocess can still be alive on startup; restore stale PRINTING jobs cleanly
+                    if (v && v.status === 'PRINTING') {
+                        v.status = v.printedAt ? 'COMPLETED' : 'PAID';
+                        v.updatedAt = Date.now();
+                        cleanedStalePrinting = true;
+                    }
                     this.jobs.set(k, v);
                 }
                 console.log(`[WA] Loaded ${this.jobs.size} WA jobs from disk`);
-                if (this._pruneJobsInMemory() || cleanedStaleDownloads) {
+                if (this._pruneJobsInMemory() || cleanedStaleDownloads || cleanedStalePrinting) {
                     this.saveJobs();
                 }
             }
@@ -2209,6 +2216,17 @@ class WhatsAppBot {
             job.status = 'PRINTING';
             job.updatedAt = Date.now();
             this.broadcastJobs();
+        }
+    }
+
+    markJobPending(jobId) {
+        if (this.jobs.has(jobId)) {
+            const job = this.jobs.get(jobId);
+            if (job.status === 'PRINTING') {
+                job.status = job.printedAt ? 'COMPLETED' : 'PAID';
+                job.updatedAt = Date.now();
+                this.broadcastJobs();
+            }
         }
     }
 

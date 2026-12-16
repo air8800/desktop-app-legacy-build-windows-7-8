@@ -48,11 +48,12 @@ interface JobListProps {
 
 // Elapsed Timer component - shows counting up from a start time
 const ElapsedTimer: React.FC<{ startTime: number }> = ({ startTime }) => {
-  const [elapsed, setElapsed] = useState(0);
+  const [elapsed, setElapsed] = useState(() => Math.max(0, Math.floor((Date.now() - startTime) / 1000)));
 
   useEffect(() => {
+    setElapsed(Math.max(0, Math.floor((Date.now() - startTime) / 1000)));
     const interval = setInterval(() => {
-      setElapsed(Math.floor((Date.now() - startTime) / 1000));
+      setElapsed(Math.max(0, Math.floor((Date.now() - startTime) / 1000)));
     }, 1000);
     return () => clearInterval(interval);
   }, [startTime]);
@@ -132,9 +133,33 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
   const [printPhases, setPrintPhases] = useState<Map<string, PrintPhase>>(new Map());
   const setPhase = (jobId: string, phase: PrintPhase | null) => {
     setPrintPhases(prev => {
+      if (!phase && !prev.has(jobId)) return prev;
       const next = new Map(prev);
       if (phase) next.set(jobId, phase);
       else next.delete(jobId);
+      return next;
+    });
+  };
+
+  // Clears all local active-printing state safely (avoids stale-closure skips inside finally/cancel)
+  const clearLocalPrintTracking = (jobId: string) => {
+    setPhase(jobId, null);
+    setPrintingJobs(prev => {
+      if (!prev.has(jobId)) return prev;
+      const next = new Set(prev);
+      next.delete(jobId);
+      return next;
+    });
+    setPrintingStartTimes(prev => {
+      if (!prev.has(jobId)) return prev;
+      const next = new Map(prev);
+      next.delete(jobId);
+      return next;
+    });
+    setActivePrinterByJobId(prev => {
+      if (!prev.has(jobId)) return prev;
+      const next = new Map(prev);
+      next.delete(jobId);
       return next;
     });
   };
@@ -680,17 +705,12 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
   }, []);
 
 
-  // Safety: If any currently printing job becomes 'completed' (and we aren't tracking it as printing locally), clear its timer
+  // Safety: If any locally tracked job becomes 'completed' or 'cancelled' after finishing externally, clear its timer
   useEffect(() => {
     printingStartTimes.forEach((_, jobId) => {
       const job = jobs.find(j => j.id === jobId);
-      // Only clear if the job is marked completed AND it's not currently being tracked as printing locally
-      if (job && job.job_status === 'completed' && !printingJobs.has(jobId)) {
-        setPrintingStartTimes(prev => {
-          const newMap = new Map(prev);
-          newMap.delete(jobId);
-          return newMap;
-        });
+      if (job && (job.job_status === 'completed' || job.job_status === 'cancelled') && !printingJobs.has(jobId)) {
+        clearLocalPrintTracking(jobId);
       }
     });
   }, [jobs, printingStartTimes, printingJobs]);
@@ -1009,7 +1029,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           {
             margin: marginSetting,
             selectedPages: !job.processed_file_path && job.selected_pages?.length ? job.selected_pages : null,
-            fallbackFileUrl: localFilePath || job.file_url
+            fallbackFileUrl: filePath || job.file_url
           }
         );
 
@@ -1069,11 +1089,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       });
       window.dispatchEvent(event);
     } finally {
-      setPrintingJobs(prev => {
-        const newSet = new Set(prev);
-        newSet.delete(job.id);
-        return newSet;
-      });
+      clearLocalPrintTracking(job.id);
     }
   };
 
@@ -1132,18 +1148,21 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     });
 
     // Track print start for queue UI
+    const wasCompleted = job.job_status === 'completed';
     const printStartTime = Date.now();
     setPrintingStartTimes(prev => new Map(prev).set(job.id, printStartTime));
 
     // Optimistically update local printing state to prevent race conditions
     setPrintingJobs(prev => new Set(prev).add(job.id));
 
-    // Update Supabase & WhatsApp bot to 'printing' status
-    try {
-      (window.electron as any)?.markJobPrinting?.(job.id).catch(() => {});
-      await updatePrintJob(job.id, { job_status: 'printing', updated_at: new Date().toISOString() });
-    } catch (e) {
-      console.warn('Failed to update job status to printing:', e);
+    // Update Supabase & WhatsApp bot to 'printing' for first-time jobs only (keep completed status intact on reprints)
+    if (!wasCompleted) {
+      try {
+        (window.electron as any)?.markJobPrinting?.(job.id).catch(() => {});
+        await updatePrintJob(job.id, { job_status: 'printing', updated_at: new Date().toISOString() });
+      } catch (e) {
+        console.warn('Failed to update job status to printing:', e);
+      }
     }
 
     try {
@@ -1285,8 +1304,9 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     } catch (error) {
       console.error('❌ Print job failed:', error);
 
-      // Revert status back to pending if not cancelled so the job doesn't stay stuck in 'printing'
-      if (!cancelledJobIdsRef.current.has(job.id)) {
+      // Revert status back to pending if not cancelled so a failed first print doesn't stay stuck in 'printing'
+      if (!wasCompleted && !cancelledJobIdsRef.current.has(job.id)) {
+        (window.electron as any)?.markJobPending?.(job.id).catch(() => {});
         updatePrintJob(job.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
       }
 
@@ -1301,23 +1321,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       });
       window.dispatchEvent(event);
     } finally {
-      setPrintingJobs(prev => {
-        const newSet = new Set(prev);
-        newSet.delete(job.id);
-        return newSet;
-      });
-      // Clear print tracking
-      setPrintingStartTimes(prev => {
-        const newMap = new Map(prev);
-        newMap.delete(job.id);
-        return newMap;
-      });
-      setActivePrinterByJobId(prev => {
-        if (!prev.has(job.id)) return prev;
-        const next = new Map(prev);
-        next.delete(job.id);
-        return next;
-      });
+      clearLocalPrintTracking(job.id);
       setShowPrinterSelection(null);
     }
   };
@@ -1655,6 +1659,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       });
 
       // Track print start & active printer for queue UI
+      const wasCompleted = job.job_status === 'completed';
       const startTime = Date.now();
       setPrintingStartTimes(prev => new Map(prev).set(job.id, startTime));
       setPrintingJobs(prev => new Set(prev).add(job.id));
@@ -1678,10 +1683,13 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         });
       }
 
-      // Update Supabase to 'printing' non-blockingly so UI moves immediately even during slow network
-      void updatePrintJob(job.id, { job_status: 'printing', updated_at: new Date().toISOString() }).catch((e) => {
-        console.warn('Failed to update job status to printing:', e);
-      });
+      // Only mark DB/bot as 'printing' on first-time prints (reprints stay completed in DB while local UI tracks them in queue)
+      if (!wasCompleted) {
+        (window.electron as any)?.markJobPrinting?.(job.id).catch(() => {});
+        void updatePrintJob(job.id, { job_status: 'printing', updated_at: new Date().toISOString() }).catch((e) => {
+          console.warn('Failed to update job status to printing:', e);
+        });
+      }
 
       try {
         console.log('🖨️ JobList handlePrintFromPreview called with print options:', printOptions);
@@ -1823,7 +1831,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           }));
         } else {
           console.error('❌ Print job failed:', result.error);
-          if (job.job_status !== 'completed' && !cancelledJobIdsRef.current.has(job.id)) {
+          if (!wasCompleted && !cancelledJobIdsRef.current.has(job.id)) {
+            (window.electron as any)?.markJobPending?.(job.id).catch(() => {});
             updatePrintJob(job.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
           }
           window.dispatchEvent(new CustomEvent('show-notification', {
@@ -1835,7 +1844,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         }
       } catch (error) {
         console.error('❌ Print error in handlePrintFromPreview:', error);
-        if (job.job_status !== 'completed' && !cancelledJobIdsRef.current.has(job.id)) {
+        if (!wasCompleted && !cancelledJobIdsRef.current.has(job.id)) {
+          (window.electron as any)?.markJobPending?.(job.id).catch(() => {});
           updatePrintJob(job.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
         }
         window.dispatchEvent(new CustomEvent('show-notification', {
@@ -1845,25 +1855,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           }
         }));
       } finally {
-        setPhase(job.id, null);
-        if (printingStartTimes.has(job.id)) {
-          setPrintingStartTimes(prev => {
-            const newMap = new Map(prev);
-            newMap.delete(job.id);
-            return newMap;
-          });
-        }
-        setPrintingJobs(prev => {
-          const newSet = new Set(prev);
-          newSet.delete(job.id);
-          return newSet;
-        });
-        setActivePrinterByJobId(prev => {
-          if (!prev.has(job.id)) return prev;
-          const next = new Map(prev);
-          next.delete(job.id);
-          return next;
-        });
+        clearLocalPrintTracking(job.id);
       }
     };
   };
@@ -2023,14 +2015,16 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       });
     }
 
-    void (async () => {
-      try {
-        (window.electron as any)?.markJobPrinting?.(originalJob.id).catch(() => {});
-        await updatePrintJob(originalJob.id, { job_status: 'printing', updated_at: new Date().toISOString() });
-      } catch (e) {
-        console.warn('Failed to update job status to printing:', e);
-      }
-    })();
+    if (!isReprint) {
+      void (async () => {
+        try {
+          (window.electron as any)?.markJobPrinting?.(originalJob.id).catch(() => {});
+          await updatePrintJob(originalJob.id, { job_status: 'printing', updated_at: new Date().toISOString() });
+        } catch (e) {
+          console.warn('Failed to update job status to printing:', e);
+        }
+      })();
+    }
 
     // Yield 1 paint frame so the card moves to Printing Now visually before heavy IPC/PDF work starts
     await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
@@ -2169,7 +2163,8 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       const msg = error instanceof Error ? error.message : 'Unknown error';
       if (msg !== 'cancelled') {
         console.error('Quick print failed:', error);
-        if (originalJob.job_status !== 'completed') {
+        if (!isReprint) {
+          (window.electron as any)?.markJobPending?.(originalJob.id).catch(() => {});
           updatePrintJob(originalJob.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
         }
         window.dispatchEvent(new CustomEvent('show-notification', {
@@ -2177,23 +2172,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         }));
       }
     } finally {
-      setPhase(originalJob.id, null);
-      setPrintingJobs(prev => {
-        const newSet = new Set(prev);
-        newSet.delete(originalJob.id);
-        return newSet;
-      });
-      setPrintingStartTimes(prev => {
-        const newMap = new Map(prev);
-        newMap.delete(originalJob.id);
-        return newMap;
-      });
-      setActivePrinterByJobId(prev => {
-        if (!prev.has(originalJob.id)) return prev;
-        const next = new Map(prev);
-        next.delete(originalJob.id);
-        return next;
-      });
+      clearLocalPrintTracking(originalJob.id);
     }
   };
 
@@ -2311,35 +2290,21 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       }
 
       // Clear printing state if this job was printing
+      (window.electron as any)?.markJobPending?.(selectedJob.id).catch(() => {});
       (window.electron as any)?.whatsappRemoveJob?.(selectedJob.id, { cancelOnly: true }).catch(() => {});
-      if (printingStartTimes.has(selectedJob.id)) {
-        setPrintingStartTimes(prev => {
-          const newMap = new Map(prev);
-          newMap.delete(selectedJob.id);
-          return newMap;
-        });
-      }
-      setPrintingJobs(prev => {
-        const newSet = new Set(prev);
-        newSet.delete(selectedJob.id);
-        return newSet;
-      });
-      setActivePrinterByJobId(prev => {
-        if (!prev.has(selectedJob.id)) return prev;
-        const next = new Map(prev);
-        next.delete(selectedJob.id);
-        return next;
-      });
-      setPhase(selectedJob.id, null);
+      clearLocalPrintTracking(selectedJob.id);
 
       // Add to cancelled jobs set for UI update
       setCancelledJobIds(prev => new Set(prev).add(selectedJob.id));
+
+      const cancelledAtIso = new Date().toISOString();
+      onJobUpdated?.(selectedJob.id, { job_status: 'cancelled', updated_at: cancelledAtIso });
 
       // Update the job in the local state
       const updatedJob = {
         ...selectedJob,
         job_status: 'cancelled' as const,
-        updated_at: new Date().toISOString()
+        updated_at: cancelledAtIso
       };
 
       setSelectedJob(updatedJob);

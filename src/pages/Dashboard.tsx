@@ -37,6 +37,7 @@ const Dashboard: React.FC = () => {
   const syncedWaJobsRef = useRef<Set<string>>(new Set());
   const waToSupabaseIdMapRef = useRef<Map<string, string>>(new Map());
   const paymentSentRef = useRef<Map<string, string>>(new Map());
+  const recoveredStalePrintingRef = useRef<Map<string, number>>(new Map());
 
 
   // Refs for cleanup
@@ -696,10 +697,11 @@ const Dashboard: React.FC = () => {
         if (latestJobs) {
           console.log('📊 Found new jobs via polling:', latestJobs.length);
           window.electron?.whatsappSyncPaidJobs?.(latestJobs).catch(() => {});
+          const reconciledLatest = await reconcileStalePrintingJobs(latestJobs, false);
 
           setJobs(prevJobs => {
             // Find truly new jobs (not in prev list)
-            const newJobs = latestJobs.filter(latestJob =>
+            const newJobs = reconciledLatest.filter(latestJob =>
               !prevJobs.some(prevJob => prevJob.id === latestJob.id)
             );
 
@@ -712,7 +714,7 @@ const Dashboard: React.FC = () => {
 
             // Merge: update existing jobs with fresh Supabase data, preserve local fields
             const printHistory = JSON.parse(localStorage.getItem('printHistory') || '{}');
-            const merged = latestJobs.map(latestJob => {
+            const merged = reconciledLatest.map(latestJob => {
               const existing = prevJobs.find(p => p.id === latestJob.id);
               const merged = { ...latestJob };
               if (existing) {
@@ -924,6 +926,56 @@ const Dashboard: React.FC = () => {
 
   const hasLoadedOnceRef = useRef(false);
 
+  const reconcileStalePrintingJobs = async (rawJobs: PrintJob[], isInitialLoad: boolean): Promise<PrintJob[]> => {
+    let activePrintSet = new Set<string>();
+    try {
+      const activeRes = await (window.electron as any)?.getActivePrintJobs?.();
+      if (activeRes?.success && Array.isArray(activeRes.jobIds)) {
+        activePrintSet = new Set(activeRes.jobIds);
+      }
+    } catch {
+      // ignore if IPC unavailable
+    }
+
+    const STALE_PRINTING_THRESHOLD_MS = 10 * 60 * 1000;
+    const now = Date.now();
+    const toRecover: PrintJob[] = [];
+
+    const adjusted = rawJobs.map((job) => {
+      if (job.job_status !== 'printing') return job;
+      if (activePrintSet.has(job.id)) return job;
+      const lastAttempt = recoveredStalePrintingRef.current.get(job.id);
+      if (lastAttempt && now - lastAttempt < 30000) return job;
+
+      const updatedMs = new Date(job.updated_at || job.created_at || 0).getTime();
+      const ageMs = Number.isFinite(updatedMs) ? now - updatedMs : STALE_PRINTING_THRESHOLD_MS + 1;
+      if (!isInitialLoad && ageMs < STALE_PRINTING_THRESHOLD_MS) {
+        return job;
+      }
+
+      toRecover.push(job);
+      recoveredStalePrintingRef.current.set(job.id, now);
+      return { ...job, job_status: 'pending' as const, updated_at: new Date().toISOString() };
+    });
+
+    if (toRecover.length > 0) {
+      for (const staleJob of toRecover) {
+        console.warn(`🧹 Recovering stale 'printing' status back to 'pending' for job ${staleJob.id}`);
+        jobPrinterMapRef.current.delete(staleJob.id);
+        (window.electron as any)?.markJobPending?.(staleJob.id).catch(() => {});
+        void updatePrintJob(staleJob.id, {
+          job_status: 'pending',
+          updated_at: new Date().toISOString()
+        }).catch(() => {});
+      }
+      try {
+        localStorage.setItem('jobPrinterMap', JSON.stringify(Array.from(jobPrinterMapRef.current.entries())));
+      } catch {}
+    }
+
+    return adjusted;
+  };
+
   const loadJobs = async (background = false) => {
     const showBlockingLoader = !background && !hasLoadedOnceRef.current && !isRefreshing && jobsRef.current.length === 0;
     if (showBlockingLoader) {
@@ -999,7 +1051,7 @@ const Dashboard: React.FC = () => {
 
       if (jobsData) {
         // Map Supabase type to App type
-        const rawData = jobsData.map((job: any) => {
+        const mappedData = jobsData.map((job: any) => {
           let totalPages = job.total_pages;
 
           // If total_pages is missing, try to parse from recipe
@@ -1019,6 +1071,8 @@ const Dashboard: React.FC = () => {
             nup_orientation: job.nup_orientation || 'portrait'
           };
         }) as PrintJob[];
+
+        const rawData = await reconcileStalePrintingJobs(mappedData, !hasLoadedOnceRef.current);
 
         // Use functional update to access the LATEST state and preserve local fields
         setJobs(prevJobs => {

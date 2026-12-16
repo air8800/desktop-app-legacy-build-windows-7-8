@@ -107,6 +107,10 @@ let recipeProcessor;
 try { recipeProcessor = require('./recipeProcessor'); console.log('✅ recipeProcessor loaded'); }
 catch (e) { console.error('❌ recipeProcessor failed:', e.message); }
 
+let pdfWorkerClient;
+try { pdfWorkerClient = require('./pdfWorkerClient'); console.log('✅ pdfWorkerClient loaded'); }
+catch (e) { console.error('❌ pdfWorkerClient failed:', e.message); }
+
 let downloadManager;
 try { downloadManager = require('./downloadManager'); console.log('✅ downloadManager loaded'); }
 catch (e) { console.error('❌ downloadManager failed:', e.message); }
@@ -404,6 +408,9 @@ ipcMain.handle('whatsapp-clear-jobs', async () => {
 });
 
 ipcMain.handle('whatsapp-remove-job', async (_event, jobId, options) => {
+  if (jobId) {
+    activeSessionPrintJobIds.delete(jobId);
+  }
   if (whatsappBot && jobId) {
       const opts = options || {};
       return whatsappBot.removeJob(jobId, {
@@ -846,10 +853,13 @@ app.whenReady().then(() => {
     } catch {}
   }
 
-  // Ensure WhatsApp paired session and jobs are cleanly saved on quit without wiping auth
+  // Ensure WhatsApp paired session, background PDF worker, and jobs are cleanly saved/stopped on quit
   app.on('before-quit', () => {
     try {
       whatsappBot?.prepareForQuit?.();
+    } catch {}
+    try {
+      pdfWorkerClient?.shutdown?.();
     } catch {}
   });
 
@@ -946,22 +956,24 @@ ipcMain.handle('process-pdf-with-recipe', async (event, pdfUrl, recipe) => {
   try {
     console.log('🔄 Processing PDF with recipe:', { pdfUrl, hasRecipe: !!recipe });
 
-    if (!recipeProcessor) {
+    if (!recipeProcessor && !pdfWorkerClient) {
       throw new Error('Recipe processor not loaded');
     }
 
-    const result = await recipeProcessor.processRemotePdfWithRecipe(pdfUrl, recipe);
+    const result = pdfWorkerClient
+      ? await pdfWorkerClient.processRecipePdf(pdfUrl, recipe)
+      : await recipeProcessor.processRemotePdfWithRecipe(pdfUrl, recipe);
 
     if (result.success) {
       console.log('✅ PDF processed successfully:', result.processedPath);
 
-      const processedStat = fs.statSync(result.processedPath);
+      const processedStat = await fs.promises.stat(result.processedPath);
       const localProtocolUrl = `local-pdf://read?path=${encodeURIComponent(result.processedPath)}&v=${Date.now()}`;
 
       // Only inline small PDFs as base64 data URLs; large PDFs stream via local-pdf:// to prevent IPC/RAM spikes
       let processedUrl = localProtocolUrl;
       if (processedStat.size <= 10 * 1024 * 1024) {
-        const pdfBuffer = fs.readFileSync(result.processedPath);
+        const pdfBuffer = await fs.promises.readFile(result.processedPath);
         processedUrl = `data:application/pdf;base64,${pdfBuffer.toString('base64')}`;
       } else {
         console.log(`📄 Using streaming local-pdf:// URL for large processed PDF (${Math.round(processedStat.size / 1024 / 1024)}MB)`);
@@ -1244,7 +1256,7 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
         $defVal = if ($p.IsDefault) { '1' } else { '0' }
         $colVal = if ($supportsColor) { '1' } else { '0' }
         $sizesJoined = ($sizes -join ',')
-        Write-Output ("PRINTER" + $tab + (ToB64 $p.Name) + $tab + $statusVal + $tab + $defVal + $tab + (ToB64 $p.PortName) + $tab + (ToB64 $sizesJoined) + $tab + $colVal)
+        Write-Output ("PRINTER" + $tab + (ToB64 $p.Name) + $tab + $statusVal + $tab + $defVal + $tab + (ToB64 $p.PortName) + $tab + (ToB64 $sizesJoined) + $tab + $colVal + $tab + (ToB64 $p.DriverName))
     }
 } else {
     $wmiPrinters = Get-WmiObject -Class Win32_Printer -ErrorAction SilentlyContinue
@@ -1259,12 +1271,12 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
         $statusVal = if ($isReady) { 1 } else { 0 }
         $defVal = if ($p.Default) { '1' } else { '0' }
         $colVal = if ($supportsColor) { '1' } else { '0' }
-        Write-Output ("PRINTER" + $tab + (ToB64 $p.Name) + $tab + $statusVal + $tab + $defVal + $tab + (ToB64 $p.PortName) + $tab + "" + $tab + $colVal)
+        Write-Output ("PRINTER" + $tab + (ToB64 $p.Name) + $tab + $statusVal + $tab + $defVal + $tab + (ToB64 $p.PortName) + $tab + "" + $tab + $colVal + $tab + (ToB64 $p.DriverName))
     }
 }
 `;
         const encodedCommand = Buffer.from(psScript, 'utf16le').toString('base64');
-        const { stdout } = await execPromise(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedCommand}`, { timeout: 15000 });
+        const { stdout } = await execPromise(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedCommand}`, { timeout: 25000 });
         if (stdout) {
           const fromB64 = (s) => (s ? Buffer.from(s, 'base64').toString('utf8') : '');
           const lines = stdout.split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith('PRINTER\t'));
@@ -1276,10 +1288,16 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
             const portName = fromB64(parts[4]);
             const rawSizes = fromB64(parts[5]);
             const supportsColor = parts[6] === '1';
+            const driverName = fromB64(parts[7]);
+            const isVirtual = nativePrintEngine?.isVirtualPrinter
+              ? nativePrintEngine.isVirtualPrinter(name, driverName, portName)
+              : (isVirtualByPort(portName) || isVirtualByName(driverName) || isVirtualByName(name));
             return {
               name,
+              driverName,
+              portName,
               status: statusNum === 1 ? 'Ready' : 'Not Ready',
-              isVirtual: isVirtualByPort(portName) || isVirtualByName(name),
+              isVirtual,
               default: isDefault,
               supportedPaperSizes: rawSizes ? rawSizes.split(',').filter(Boolean) : [],
               supportsColor
@@ -1341,6 +1359,10 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
           : getAvailablePaperSizes().map(size => size.key)
       };
     });
+
+    try {
+      nativePrintEngine?.setPrinterMetadataCache?.(printersWithPaperSizes);
+    } catch {}
 
     return { success: true, printers: printersWithPaperSizes };
   } catch (error) {
@@ -1746,8 +1768,13 @@ ipcMain.handle('cleanup-print-files', async () => {
 // JOB MANAGEMENT FUNCTIONS
 // ============================================================================
 
+const activeSessionPrintJobIds = new Set();
+
 ipcMain.handle('mark-job-printing', async (_event, jobId) => {
   try {
+    if (jobId) {
+      activeSessionPrintJobIds.add(jobId);
+    }
     if (whatsappBot && jobId) {
       whatsappBot.markJobPrinting(jobId);
     }
@@ -1758,8 +1785,30 @@ ipcMain.handle('mark-job-printing', async (_event, jobId) => {
   }
 });
 
+ipcMain.handle('mark-job-pending', async (_event, jobId) => {
+  try {
+    if (jobId) {
+      activeSessionPrintJobIds.delete(jobId);
+    }
+    if (whatsappBot && jobId) {
+      whatsappBot.markJobPending(jobId);
+    }
+    return { success: true, jobId };
+  } catch (error) {
+    console.error('Error reverting job to pending:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('get-active-print-jobs', async () => {
+  return { success: true, jobIds: Array.from(activeSessionPrintJobIds) };
+});
+
 ipcMain.handle('mark-job-printed', async (event, jobId) => {
   try {
+    if (jobId) {
+      activeSessionPrintJobIds.delete(jobId);
+    }
     console.log('✅ Job marked as printed:', jobId);
     if (downloadManager) {
       downloadManager.markAsPrinted(jobId);

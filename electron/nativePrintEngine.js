@@ -1,38 +1,45 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { exec } = require('child_process');
+const { exec, execFile, spawn } = require('child_process');
 const util = require('util');
 const execPromise = util.promisify(exec);
-const { PDFDocument, degrees } = require('pdf-lib');
-const { applyOrderIdentificationToPdfBytes, applyOrderIdentificationToDoc } = require('./orderIdentificationMark');
+const execFilePromise = util.promisify(execFile);
+const { PDFDocument } = require('pdf-lib');
+const pdfWorkerClient = require('./pdfWorkerClient');
 const {
-  PAPER_SIZES: CONFIG_PAPER_SIZES,
+  TEMP_DIR,
+  PAPER_SIZES,
+  resolveMarginFactor,
+  compilePrintPdf,
+  processPdf,
+  createNupLayout,
+  resizePdfToPaperSize,
+} = require('./pdfCompiler');
+const {
   normalizePaperSizeKey,
   getPaperDimensionsInPoints,
 } = require('./paperSizeConfig');
-
-const TEMP_DIR = path.join(os.tmpdir(), 'xerox-print-jobs');
 
 if (!fs.existsSync(TEMP_DIR)) {
   fs.mkdirSync(TEMP_DIR, { recursive: true });
 }
 
-// Margin factor mapping matching PdfPreview screen settings
-const resolveMarginFactor = (margin, defaultFactor = 1.0) => {
-  if (margin === 'off') return 1.0;
-  if (margin === 'low') return 0.97;
-  if (margin === 'normal') return 0.92;
-  if (typeof margin === 'number' && Number.isFinite(margin)) {
-    return Math.max(0.5, Math.min(1.0, margin));
-  }
-  return defaultFactor;
+// ============================================================================
+// OS & PRINT BINARY HELPERS
+// ============================================================================
+
+const isWindows7OrOlder = () => {
+  if (process.platform !== 'win32') return false;
+  const parts = String(os.release() || '').split('.').map(Number);
+  const major = parts[0] || 0;
+  const minor = parts[1] || 0;
+  return major < 6 || (major === 6 && minor <= 1);
 };
 
-// SumatraPDF path helpers
-// Automatically selects the correct binary for the OS architecture:
-//   - 64-bit Windows → SumatraPDF.exe     (x64 build)
-//   - 32-bit Windows → SumatraPDF-3.6.1-32.exe  (x86 build, runs via WOW64 on 64-bit too)
+// Automatically selects the correct SumatraPDF binary for the OS architecture:
+//   - 64-bit Windows -> SumatraPDF.exe
+//   - 32-bit Windows -> SumatraPDF-3.6.1-32.exe
 const getSumatraPath = (isDev) => {
   const is32bit = process.arch === 'ia32';
   const sumatraExe = is32bit ? 'SumatraPDF-3.6.1-32.exe' : 'SumatraPDF.exe';
@@ -46,28 +53,24 @@ const getSumatraPath = (isDev) => {
 };
 
 const isSumatraAvailable = (isDev) => {
-  const sumatraPath = getSumatraPath(isDev);
-  return fs.existsSync(sumatraPath);
+  return fs.existsSync(getSumatraPath(isDev));
 };
 
-// PDFtoPrinter.exe path helpers (for silent vector-preserving printing)
 const getPDFtoPrinterPath = (isDev) => {
   if (isDev) {
     return path.join(__dirname, '..', 'extraResources', 'PDFtoPrinter.exe');
-  } else {
-    return path.join(process.resourcesPath, 'extraResources', 'PDFtoPrinter.exe');
   }
+  return path.join(process.resourcesPath, 'extraResources', 'PDFtoPrinter.exe');
 };
 
 const isPDFtoPrinterAvailable = (isDev) => {
-  const pdfToPrinterPath = getPDFtoPrinterPath(isDev);
-  return fs.existsSync(pdfToPrinterPath);
+  return fs.existsSync(getPDFtoPrinterPath(isDev));
 };
 
 // ============================================================================
 // PRINT JOB LOCKING
 // - PDFtoPrinter.exe uses a single-instance wrapper mutex internally, so only
-//   its ~1-3s handoff to the Windows Spooler is serialized globally.
+//   its brief handoff to the Windows Spooler is serialized globally.
 // - SumatraPDF runs independently per process, so each printer gets its own
 //   per-printer queue lock -> 4 different printers submit concurrently.
 // ============================================================================
@@ -114,70 +117,445 @@ const killStalePDFtoPrinter = async () => {
     console.log('🔪 Cleared stuck PDFtoPrinter process on retry');
     await new Promise(resolve => setTimeout(resolve, 600));
   } catch {
-    // No process to kill — that's fine
+    // No process to kill
   }
 };
 
+/**
+ * Spawns a print binary directly without shell wrapping and kills its specific PID
+ * tree cleanly on timeout so orphaned GUI helpers never keep handles open or hang.
+ */
+const runPrintBinary = (binaryPath, args, timeoutMs = 120000) => {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timedOut = false;
+    let stdout = '';
+    let stderr = '';
+
+    const child = spawn(binaryPath, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    if (child.stdout) {
+      child.stdout.on('data', (chunk) => {
+        if (stdout.length < 4096) stdout += String(chunk);
+      });
+    }
+    if (child.stderr) {
+      child.stderr.on('data', (chunk) => {
+        if (stderr.length < 4096) stderr += String(chunk);
+      });
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      if (child.pid) {
+        exec(`taskkill /PID ${child.pid} /T /F 2>nul`, { timeout: 5000 }, () => {});
+      } else {
+        try { child.kill('SIGKILL'); } catch {}
+      }
+    }, timeoutMs);
+
+    child.on('error', (spawnErr) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      spawnErr.timedOut = false;
+      spawnErr.code = spawnErr.code || -1;
+      reject(spawnErr);
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (timedOut) {
+        const timeoutErr = new Error(`Print binary timed out after ${Math.round(timeoutMs / 1000)}s`);
+        timeoutErr.timedOut = true;
+        timeoutErr.code = code;
+        timeoutErr.stdout = stdout;
+        timeoutErr.stderr = stderr;
+        reject(timeoutErr);
+        return;
+      }
+      if (code === 0 || code === null) {
+        resolve({ code: code ?? 0, stdout, stderr });
+      } else {
+        const exitErr = new Error(`Print binary exited with code ${code}${stderr ? `: ${stderr.trim()}` : ''}`);
+        exitErr.timedOut = false;
+        exitErr.code = code;
+        exitErr.stdout = stdout;
+        exitErr.stderr = stderr;
+        reject(exitErr);
+      }
+    });
+  });
+};
+
+// ============================================================================
+// VIRTUAL PRINTER & DRIVER / DEVMODE DETECTION
+// Checks DriverName + PortName + Name so renamed virtual printers like
+// "asim" (Microsoft Print To PDF on PORTPROMPT:) or "toshal" (OneNote on nul:)
+// are always identified accurately without slow PowerShell calls.
+// ============================================================================
 const VIRTUAL_PRINTER_KEYWORDS = [
   'pdf', 'xps', 'fax', 'onenote', 'microsoft print', 'microsoft xps',
-  'foxit', 'cutepdf', 'dopdf', 'bullzip', 'nitro', 'primopdf',
-  'pdf24', 'pdfcreator', 'adobe pdf', 'send to', 'print to'
+  'microsoft virtual print', 'foxit', 'cutepdf', 'dopdf', 'bullzip',
+  'nitro', 'primopdf', 'pdf24', 'pdfcreator', 'adobe pdf', 'send to',
+  'print to', 'win2pdf', 'pdf-xchange', 'evernote', 'snagit', 'ghostscript',
+  'image writer', 'shared fax'
 ];
 
-const isVirtualPrinterName = (printerName) => {
-  const lower = String(printerName || '').toLowerCase();
+const VIRTUAL_PORT_MARKERS = [
+  'PORTPROMPT', 'FILE', 'NUL', 'XPSPORT', 'SHRFAX', 'FOXIT', 'PDFFILE',
+  'PDFCMON', 'PXCL', 'CUTEPDF', 'DOPDF', 'BULLZIP', 'PDF:', 'ONENOTE',
+  'EVERNOTE', 'WIN2PDF', 'SEND TO'
+];
+
+const PHYSICAL_PORT_PREFIXES = [
+  'USB', 'LPT', 'COM', 'WSD-', 'IP_', 'IP ', 'TCP', 'DOT4_', 'HPLJ', 'CNBJNP', 'BRN', 'EP'
+];
+
+const isVirtualPort = (portName) => {
+  if (!portName || typeof portName !== 'string') return false;
+  const up = portName.toUpperCase().trim();
+  if (!up) return false;
+  if (/^TS\d+/i.test(up)) return true; // RDP redirected printer port
+  if (up === 'FILE:' || up === 'FILE' || up === 'NUL:' || up === 'NUL') return true;
+  if (VIRTUAL_PORT_MARKERS.some((m) => up.includes(m))) return true;
+  return false;
+};
+
+const isPhysicalPort = (portName) => {
+  if (!portName || typeof portName !== 'string') return false;
+  const up = portName.toUpperCase().trim();
+  if (!up) return false;
+  if (up.startsWith('\\\\')) return true;
+  if (/^\d{1,3}(\.\d{1,3}){3}/.test(up)) return true;
+  return PHYSICAL_PORT_PREFIXES.some((p) => up.startsWith(p));
+};
+
+const isVirtualDriverName = (driverName) => {
+  const lower = String(driverName || '').toLowerCase();
+  if (!lower) return false;
   return VIRTUAL_PRINTER_KEYWORDS.some((kw) => lower.includes(kw));
 };
 
-// Print with PDFtoPrinter.exe (silent, vector-preserving via Windows GDI)
-// Sends PDF directly to printer via PDFtoPrinter.exe (pdf-lib handles all preprocessing)
+const isVirtualPrinterName = (printerName) => {
+  const lower = String(printerName || '').toLowerCase();
+  if (!lower) return false;
+  return VIRTUAL_PRINTER_KEYWORDS.some((kw) => lower.includes(kw));
+};
+
+const isVirtualPrinter = (printerName, driverName = '', portName = '') => {
+  if (isVirtualPort(portName)) return true;
+  if (isVirtualDriverName(driverName)) return true;
+  if (isVirtualPrinterName(printerName)) return true;
+  return false;
+};
+
+// In-memory cache populated by main.js get-printers + live reg queries
+const printerMetadataCache = new Map(); // lowerName -> { name, driverName, portName, isVirtual, defaultPaperCode, updatedAt }
+const canSetPrintConfigCache = new Map(); // lowerName -> boolean
+
+const setPrinterMetadataCache = (printers = []) => {
+  if (!Array.isArray(printers)) return;
+  const now = Date.now();
+  for (const p of printers) {
+    if (!p || !p.name) continue;
+    const key = String(p.name).toLowerCase();
+    const existing = printerMetadataCache.get(key) || {};
+    const driverName = p.driverName || existing.driverName || '';
+    const portName = p.portName || existing.portName || '';
+    const virtualFlag =
+      typeof p.isVirtual === 'boolean'
+        ? p.isVirtual
+        : isVirtualPrinter(p.name, driverName, portName);
+    printerMetadataCache.set(key, {
+      name: p.name,
+      driverName,
+      portName,
+      isVirtual: virtualFlag,
+      defaultPaperCode: p.defaultPaperCode ?? existing.defaultPaperCode ?? null,
+      updatedAt: now
+    });
+  }
+};
+
+/**
+ * Fast (~50-200ms) Windows Registry inspection for printer driver, port, and GDI DEVMODE paper size.
+ * Works identically on Windows 7, 8, 10, and 11 without launching PowerShell.
+ */
+const readPrinterRegistryInfo = async (printerName) => {
+  if (process.platform !== 'win32' || !printerName) {
+    return { driverName: '', portName: '', defaultPaperCode: null, userPaperCode: null, effectivePaperCode: null };
+  }
+
+  let driverName = '';
+  let portName = '';
+  let defaultPaperCode = null;
+  let userPaperCode = null;
+
+  const parseDevModePaperCode = (hexStr) => {
+    if (!hexStr || hexStr.length < 168) return null;
+    try {
+      const buf = Buffer.from(hexStr, 'hex');
+      const code = buf.readInt16LE(78); // DEVMODEW.dmPaperSize offset
+      return code > 0 ? code : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const safeRegQuery = async (args) => {
+    try {
+      const { stdout } = await execFilePromise('reg', args, {
+        encoding: 'utf8',
+        timeout: 3000,
+        windowsHide: true
+      });
+      return stdout || '';
+    } catch {
+      return '';
+    }
+  };
+
+  const [hklmOut, hkcuOut] = await Promise.all([
+    safeRegQuery(['query', `HKLM\\SYSTEM\\CurrentControlSet\\Control\\Print\\Printers\\${printerName}`]),
+    safeRegQuery(['query', 'HKCU\\Printers\\DevModePerUser', '/v', printerName])
+  ]);
+
+  if (hklmOut) {
+    const dmMatch = hklmOut.match(/^\s*Printer Driver\s+REG_SZ\s+(.+)$/m);
+    const portMatch = hklmOut.match(/^\s*Port\s+REG_SZ\s+(.+)$/m);
+    const devModeMatch = hklmOut.match(/^\s*Default DevMode\s+REG_BINARY\s+([0-9A-Fa-f]+)$/m);
+    if (dmMatch) driverName = dmMatch[1].trim();
+    if (portMatch) portName = portMatch[1].trim();
+    if (devModeMatch) defaultPaperCode = parseDevModePaperCode(devModeMatch[1]);
+  }
+
+  if (hkcuOut) {
+    const userMatch = hkcuOut.match(/^\s*[^\r\n]+\s+REG_BINARY\s+([0-9A-Fa-f]+)$/m);
+    if (userMatch) userPaperCode = parseDevModePaperCode(userMatch[1]);
+  }
+
+  const effectivePaperCode = userPaperCode ?? defaultPaperCode ?? null;
+  return { driverName, portName, defaultPaperCode, userPaperCode, effectivePaperCode };
+};
+
+const queryPrinterWmiFallback = async (printerName) => {
+  if (process.platform !== 'win32' || !printerName) return null;
+  try {
+    const escaped = String(printerName).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const psScript = `
+$tab = [char]9
+function ToB64([string]$s) { if ([string]::IsNullOrEmpty($s)) { return "" }; return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s)) }
+$p = Get-WmiObject -Class Win32_Printer -Filter "Name='${escaped}'" -ErrorAction SilentlyContinue
+$c = Get-WmiObject -Class Win32_PrinterConfiguration -Filter "Name='${escaped}'" -ErrorAction SilentlyContinue
+$drv = if ($p) { [string]$p.DriverName } else { "" }
+$prt = if ($p) { [string]$p.PortName } else { "" }
+$pw = if ($c) { [int]$c.PaperWidth } else { 0 }
+$pl = if ($c) { [int]$c.PaperLength } else { 0 }
+$psName = if ($c) { [string]$c.PaperSize } else { "" }
+Write-Output ("WMIINFO" + $tab + (ToB64 $drv) + $tab + (ToB64 $prt) + $tab + $pw + $tab + $pl + $tab + (ToB64 $psName))
+`;
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    const { stdout } = await execPromise(
+      `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`,
+      { timeout: 15000 }
+    );
+    const line = String(stdout || '').split(/\r?\n/).find((l) => l.startsWith('WMIINFO\t'));
+    if (!line) return null;
+    const parts = line.split('\t');
+    const fromB64 = (s) => (s ? Buffer.from(s, 'base64').toString('utf8') : '');
+    const driverName = fromB64(parts[1]);
+    const portName = fromB64(parts[2]);
+    const paperWidthMm = Number(parts[3] || 0) / 10;
+    const paperLengthMm = Number(parts[4] || 0) / 10;
+    const paperSizeLabel = fromB64(parts[5]);
+
+    let paperCode = null;
+    if (paperWidthMm > 0 && paperLengthMm > 0) {
+      if (Math.abs(paperWidthMm - 210) <= 3 && Math.abs(paperLengthMm - 297) <= 3) paperCode = 9; // A4
+      else if (Math.abs(paperWidthMm - 215.9) <= 3 && Math.abs(paperLengthMm - 279.4) <= 3) paperCode = 1; // Letter
+      else if (Math.abs(paperWidthMm - 215.9) <= 3 && Math.abs(paperLengthMm - 355.6) <= 3) paperCode = 5; // Legal
+      else if (Math.abs(paperWidthMm - 297) <= 4 && Math.abs(paperLengthMm - 420) <= 4) paperCode = 8; // A3
+      else if (Math.abs(paperWidthMm - 148) <= 3 && Math.abs(paperLengthMm - 210) <= 3) paperCode = 11; // A5
+      else if (Math.abs(paperWidthMm - 184.15) <= 4 && Math.abs(paperLengthMm - 266.7) <= 4) paperCode = 7; // Executive
+    }
+    return { driverName, portName, defaultPaperCode: paperCode, paperSizeLabel };
+  } catch {
+    return null;
+  }
+};
+
+const getPrinterRuntimeInfo = async (printerName) => {
+  const key = String(printerName || '').toLowerCase();
+  const cached = printerMetadataCache.get(key) || {};
+  const regInfo = await readPrinterRegistryInfo(printerName);
+
+  let driverName = regInfo.driverName || cached.driverName || '';
+  let portName = regInfo.portName || cached.portName || '';
+  let effectivePaperCode = regInfo.effectivePaperCode ?? cached.defaultPaperCode ?? null;
+  let userPaperCode = regInfo.userPaperCode ?? null;
+
+  // Rare fallback: per-user UWP/network printer missing both HKLM reg and startup cache
+  if ((!driverName && !portName && !cached.driverName && !cached.portName) || (effectivePaperCode == null && isWindows7OrOlder())) {
+    const wmi = await queryPrinterWmiFallback(printerName);
+    if (wmi) {
+      driverName = driverName || wmi.driverName || '';
+      portName = portName || wmi.portName || '';
+      if (effectivePaperCode == null) effectivePaperCode = wmi.defaultPaperCode;
+    }
+  }
+
+  const virtualFlag =
+    Boolean(cached.isVirtual && isPhysicalPort(portName) === false) ||
+    isVirtualPrinter(printerName, driverName, portName);
+
+  const info = {
+    name: printerName,
+    driverName,
+    portName,
+    isVirtual: virtualFlag,
+    defaultPaperCode: regInfo.defaultPaperCode ?? cached.defaultPaperCode ?? null,
+    userPaperCode,
+    effectivePaperCode,
+    updatedAt: Date.now()
+  };
+  printerMetadataCache.set(key, info);
+  return info;
+};
+
+/**
+ * Ensures Windows printer driver's paper size matches dimInfo BEFORE choosing engine.
+ * - Avoids running Set-PrintConfiguration when GDI DEVMODE already matches (0 ms overhead).
+ * - Detects Windows 7 (no Set-PrintConfiguration) or Access Denied (Microsoft Print To PDF)
+ *   or user DEVMODE override mismatches upfront so caller routes directly to SumatraPDF once.
+ */
+const ensurePrinterPaperSize = async (printerName, dimInfo, runtimeInfo) => {
+  const targetCode = dimInfo?.windowsCode;
+  if (!targetCode || !dimInfo?.isPdfToPrinterStandardSize) {
+    return { applied: false, paperMatchesTarget: false, reason: 'extended-or-custom-size' };
+  }
+
+  const key = String(printerName || '').toLowerCase();
+  const currentCode = runtimeInfo?.effectivePaperCode ?? null;
+
+  // Fast path: GDI DEVMODE already matches target paper code!
+  if (currentCode === targetCode) {
+    return { applied: true, paperMatchesTarget: true, reason: 'driver-already-matches' };
+  }
+
+  // Windows 7 / Server 2008 R2 does not have PrintManagement (Set-PrintConfiguration)
+  if (isWindows7OrOlder()) {
+    return {
+      applied: false,
+      paperMatchesTarget: false,
+      reason: `win7-driver-paper-mismatch (current=${currentCode ?? 'unknown'}, target=${targetCode})`
+    };
+  }
+
+  // Known restricted driver (e.g. Microsoft Print To PDF denying Set-PrintConfiguration)
+  if (canSetPrintConfigCache.get(key) === false) {
+    return {
+      applied: false,
+      paperMatchesTarget: false,
+      reason: 'driver-previously-denied-paper-config'
+    };
+  }
+
+  try {
+    const escapedPrinter = String(printerName).replace(/'/g, "''");
+    const psCommand = `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; if (-not (Get-Command Set-PrintConfiguration -ErrorAction SilentlyContinue)) { throw 'MISSING_CMDLET' }; Set-PrintConfiguration -PrinterName '${escapedPrinter}' -PaperSize ${targetCode} -ErrorAction Stop"`;
+    await execPromise(psCommand, { timeout: 15000 });
+    canSetPrintConfigCache.set(key, true);
+
+    // Re-read HKLM/HKCU DevMode to verify user DevModePerUser doesn't still pin a conflicting size!
+    const afterReg = await readPrinterRegistryInfo(printerName);
+    if (afterReg.userPaperCode != null && afterReg.userPaperCode !== targetCode) {
+      console.warn(`⚠️ User DevModePerUser on ${printerName} remains ${afterReg.userPaperCode} (wanted ${targetCode}); routing via per-job DEVMODE`);
+      return {
+        applied: false,
+        paperMatchesTarget: false,
+        reason: `user-devmode-override (${afterReg.userPaperCode} != ${targetCode})`
+      };
+    }
+
+    console.log(`✅ Printer paper size set: ${dimInfo.key} (${targetCode}) on ${printerName}`);
+    return { applied: true, paperMatchesTarget: true, reason: 'set-print-configuration-ok' };
+  } catch (error) {
+    const msg = String(error?.message || '');
+    if (/Access was denied|PermissionDenied|MISSING_CMDLET|not recognized/i.test(msg)) {
+      canSetPrintConfigCache.set(key, false);
+    }
+    console.warn(`⚠️ Set-PrintConfiguration failed on ${printerName}: ${msg}`);
+    return {
+      applied: false,
+      paperMatchesTarget: false,
+      reason: msg
+    };
+  }
+};
+
+// Keep backwards compatibility if called directly elsewhere
+const setPrinterPaperSize = async (printerName, paperSize) => {
+  const dimInfo = getPaperDimensionsInPoints(paperSize);
+  const runtimeInfo = await getPrinterRuntimeInfo(printerName);
+  return await ensurePrinterPaperSize(printerName, dimInfo, runtimeInfo);
+};
+
+// ============================================================================
+// PRINT BINARIES: PDFtoPrinter.exe (Vector) + SumatraPDF.exe (DEVMODE Helper)
+// ============================================================================
+
 const printWithPDFtoPrinter = async (filePath, printerName, options = {}, isDev = true) => {
   const {
     copies = 1,
     paperSize = 'A4',
     colorMode = 'Color',
-    nupOrientation = 'portrait'
+    nupOrientation = 'portrait',
+    skipPaperConfig = false,
+    isVirtual
   } = options;
 
   const pdfToPrinterPath = getPDFtoPrinterPath(isDev);
-  const virtualPrinter = isVirtualPrinterName(printerName);
-
   if (!fs.existsSync(pdfToPrinterPath)) {
     throw new Error(`PDFtoPrinter.exe not found at: ${pdfToPrinterPath}`);
+  }
+
+  let virtualPrinter = typeof isVirtual === 'boolean' ? isVirtual : null;
+  if (virtualPrinter === null) {
+    const runtimeInfo = await getPrinterRuntimeInfo(printerName);
+    virtualPrinter = runtimeInfo.isVirtual;
+    if (!skipPaperConfig) {
+      await ensurePrinterPaperSize(printerName, getPaperDimensionsInPoints(paperSize), runtimeInfo);
+    }
+  } else if (!skipPaperConfig) {
+    await setPrinterPaperSize(printerName, paperSize);
   }
 
   console.log('🖨️ Using PDFtoPrinter.exe for vector-preserving print...');
   console.log('📄 Settings:', { paperSize, colorMode, copies, nupOrientation, virtualPrinter });
 
-  const printFilePath = filePath;
-
-  // Set printer paper size on Windows 8+ (physical & virtual drivers, graceful no-op on Windows 7)
-  try {
-    await setPrinterPaperSize(printerName, paperSize);
-  } catch (psError) {
-    console.warn('⚠️ Could not set printer paper size:', psError.message);
-  }
-
-  // PDFtoPrinter.exe syntax: PDFtoPrinter.exe "filename" ["printername"]
-  const command = `"${pdfToPrinterPath}" "${printFilePath}" "${printerName}"`;
-  console.log('🖨️ Executing PDFtoPrinter command:', command);
-
-  // Acquire submission lock to serialize PDFtoPrinter calls without blocking Sumatra jobs
   const lock = acquirePrintLock();
   await lock.waitForTurn;
 
   try {
     const MAX_RETRIES = virtualPrinter ? 1 : 3;
+    const timeoutMs = virtualPrinter ? 300000 : 120000;
     let lastError;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {
-        await execPromise(command, { timeout: virtualPrinter ? 120000 : 60000 });
+        await runPrintBinary(pdfToPrinterPath, [filePath, printerName], timeoutMs);
         lastError = null;
         break;
       } catch (execError) {
         lastError = execError;
-        // Exit code 11 = "PDFtoPrinter is already at work"
-        if (!virtualPrinter && execError.code === 11 && attempt < MAX_RETRIES) {
+        // Exit code 11 = "PDFtoPrinter is already at work" (only retry on non-timeout physical printers)
+        if (!virtualPrinter && !execError.timedOut && execError.code === 11 && attempt < MAX_RETRIES) {
           const delay = attempt * 1500;
           console.warn(`⚠️ PDFtoPrinter busy (attempt ${attempt}/${MAX_RETRIES}), clearing stale instance and retrying in ${delay / 1000}s...`);
           await killStalePDFtoPrinter();
@@ -194,7 +572,7 @@ const printWithPDFtoPrinter = async (filePath, printerName, options = {}, isDev 
     return {
       success: true,
       engine: 'PDFtoPrinter',
-      command,
+      command: `"${pdfToPrinterPath}" "${filePath}" "${printerName}"`,
       message: `Print job sent to ${printerName} via PDFtoPrinter (Vector): ${copies} copies, ${paperSize}, ${colorMode}`
     };
   } catch (error) {
@@ -204,483 +582,6 @@ const printWithPDFtoPrinter = async (filePath, printerName, options = {}, isDev 
     lock.release();
   }
 };
-
-/**
- * Set printer paper size on Windows 8+ when Set-PrintConfiguration exists.
- * Skips silently on Windows 7 (where PrintManagement module doesn't exist).
- */
-const setPrinterPaperSize = async (printerName, paperSize) => {
-  const dimInfo = getPaperDimensionsInPoints(paperSize);
-  const winPaperSize = dimInfo.windowsCode;
-  if (!winPaperSize) {
-    console.warn(`⚠️ No numeric Windows DMPAPER code for: ${paperSize}, skipping Set-PrintConfiguration`);
-    return;
-  }
-
-  try {
-    const escapedPrinter = printerName.replace(/'/g, "''");
-    const psCommand = `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "if (Get-Command Set-PrintConfiguration -ErrorAction SilentlyContinue) { $cfg = Get-PrintConfiguration -PrinterName '${escapedPrinter}' -ErrorAction SilentlyContinue; if (-not $cfg -or ([int]$cfg.PaperSize -ne ${winPaperSize} -and [string]$cfg.PaperSize -ne '${dimInfo.windowsName}')) { Set-PrintConfiguration -PrinterName '${escapedPrinter}' -PaperSize ${winPaperSize} -ErrorAction Stop } }"`;
-    await execPromise(psCommand, { timeout: 10000 });
-    console.log(`✅ Printer paper size set: ${dimInfo.key} (${winPaperSize}) on ${printerName}`);
-  } catch (error) {
-    console.warn(`⚠️ Set-PrintConfiguration skipped/failed (non-critical): ${error.message}`);
-  }
-};
-
-const PAPER_SIZES = {
-  'A2': { width: 1190.55, height: 1683.78 },
-  'A3': { width: 841.89, height: 1190.55 },
-  'A4': { width: 595.28, height: 841.89 },
-  'A5': { width: 419.53, height: 595.28 },
-  'A6': { width: 297.64, height: 419.53 },
-  'B4': { width: 728.50, height: 1031.81 },
-  'B5': { width: 515.91, height: 728.50 },
-  'Letter': { width: 612, height: 792 },
-  'Legal': { width: 612, height: 1008 },
-  'Executive': { width: 522, height: 756 },
-  'Statement': { width: 396, height: 612 },
-  'Tabloid': { width: 792, height: 1224 }
-};
-
-const createNupLayout = async (
-  pdfBytes,
-  nupPages,
-  targetPaperSize = 'A4',
-  nupOrientation = 'portrait',
-  contentScale = 1.0,
-  contentRotation = 0,
-  marginFactor = 0.92,
-  orderMark = null
-) => {
-  try {
-    console.log(`📊 Creating ${nupPages}-up layout with pdf-lib (${nupOrientation}, marginFactor=${marginFactor})...`);
-
-    if (nupPages === 1) {
-      return pdfBytes;
-    }
-
-    const sourcePdf = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-    const newPdf = await PDFDocument.create();
-
-    const sourcePages = sourcePdf.getPages();
-    const pageCount = sourcePages.length;
-
-    const dimInfo = getPaperDimensionsInPoints(targetPaperSize);
-    const basePaperSize = { width: dimInfo.width, height: dimInfo.height };
-
-    const isLandscape = nupOrientation === 'landscape';
-    const targetSize = isLandscape
-      ? { width: basePaperSize.height, height: basePaperSize.width }
-      : { width: basePaperSize.width, height: basePaperSize.height };
-
-    let cols, rows;
-    switch (nupPages) {
-      case 2:
-        if (isLandscape) {
-          cols = 2; rows = 1;
-        } else {
-          cols = 1; rows = 2;
-        }
-        break;
-      case 4:
-        cols = 2; rows = 2;
-        break;
-      case 6:
-        if (isLandscape) {
-          cols = 3; rows = 2;
-        } else {
-          cols = 2; rows = 3;
-        }
-        break;
-      case 9:
-        cols = 3; rows = 3;
-        break;
-      default:
-        cols = 2; rows = 2;
-    }
-
-    // Match PdfPreview calculateNupLayout (36pt outer margin, 18pt cell gap; scaled down safely on tiny custom cards)
-    const shortSide = Math.min(targetSize.width, targetSize.height);
-    const outerMargin = shortSide < 300 ? Math.round(shortSide * 0.06) : 36;
-    const cellGap = shortSide < 300 ? Math.round(shortSide * 0.03) : 18;
-    const cellWidth = (targetSize.width - (2 * outerMargin) - ((cols - 1) * cellGap)) / cols;
-    const cellHeight = (targetSize.height - (2 * outerMargin) - ((rows - 1) * cellGap)) / rows;
-
-    // Batch-embed ALL pages ONCE before loop to prevent duplicate font/image bloat
-    const embeddedPages = await newPdf.embedPages(sourcePages);
-
-    for (let i = 0; i < pageCount; i += nupPages) {
-      const newPage = newPdf.addPage([targetSize.width, targetSize.height]);
-
-      for (let j = 0; j < nupPages && (i + j) < pageCount; j++) {
-        const sourcePageIndex = i + j;
-        const sourcePage = sourcePages[sourcePageIndex];
-        const embeddedPage = embeddedPages[sourcePageIndex];
-
-        const col = j % cols;
-        const row = Math.floor(j / cols);
-
-        const x = outerMargin + col * (cellWidth + cellGap);
-        const y = targetSize.height - outerMargin - ((row + 1) * cellHeight) - (row * cellGap);
-
-        const sourceDims = embeddedPage.scale(1);
-        let effectiveWidth = sourceDims.width;
-        let effectiveHeight = sourceDims.height;
-
-        let pageRotation = (sourcePage.getRotation().angle + contentRotation) % 360;
-        if (pageRotation === 90 || pageRotation === 270) {
-          [effectiveWidth, effectiveHeight] = [effectiveHeight, effectiveWidth];
-        }
-
-        const scaleX = cellWidth / effectiveWidth;
-        const scaleY = cellHeight / effectiveHeight;
-        const scale = Math.min(scaleX, scaleY) * marginFactor * contentScale;
-
-        const scaledWidth = sourceDims.width * scale;
-        const scaledHeight = sourceDims.height * scale;
-
-        let offsetX, offsetY;
-        if (pageRotation === 90) {
-          offsetX = (cellWidth + scaledHeight) / 2;
-          offsetY = (cellHeight - scaledWidth) / 2;
-        } else if (pageRotation === 270) {
-          offsetX = (cellWidth - scaledHeight) / 2;
-          offsetY = (cellHeight + scaledWidth) / 2;
-        } else if (pageRotation === 180) {
-          offsetX = (cellWidth + scaledWidth) / 2;
-          offsetY = (cellHeight + scaledHeight) / 2;
-        } else {
-          offsetX = (cellWidth - scaledWidth) / 2;
-          offsetY = (cellHeight - scaledHeight) / 2;
-        }
-
-        newPage.drawPage(embeddedPage, {
-          x: x + offsetX,
-          y: y + offsetY,
-          width: scaledWidth,
-          height: scaledHeight,
-          rotate: degrees(pageRotation)
-        });
-      }
-
-      // Rotate landscape sheets 270 deg so they print cleanly on portrait tray paper
-      if (isLandscape) {
-        newPage.setRotation(degrees(270));
-      }
-
-      // Yield briefly per sheet so main process stays responsive during heavy N-up assembly
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-
-    if (orderMark && orderMark.enabled !== false && orderMark.orderIdentification !== 'NONE') {
-      await applyOrderIdentificationToDoc(newPdf, orderMark, targetPaperSize);
-    }
-
-    const newPdfBytes = await newPdf.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
-    console.log(`✅ N-up layout created: ${Math.ceil(pageCount / nupPages)} sheets (${nupOrientation}, size=${(newPdfBytes.length / 1024 / 1024).toFixed(2)} MB)`);
-    return newPdfBytes;
-
-  } catch (error) {
-    console.error('❌ N-up layout creation failed:', error);
-    return pdfBytes;
-  }
-};
-
-const resizePdfToPaperSize = async (
-  pdfBytes,
-  targetPaperSize = 'A4',
-  nupPages = 1,
-  contentScale = 1.0,
-  contentRotation = 0,
-  marginFactor = 1.0,
-  orderMark = null
-) => {
-  try {
-    const dimInfo = getPaperDimensionsInPoints(targetPaperSize);
-    const finalTargetSize = { width: dimInfo.width, height: dimInfo.height };
-    console.log(`📄 Resizing PDF to ${dimInfo.key} (${finalTargetSize.width}x${finalTargetSize.height}pt, marginFactor=${marginFactor}, nupPages=${nupPages})...`);
-
-    const startTime = Date.now();
-    console.log(`📦 Input file size: ${(pdfBytes.length / 1024 / 1024).toFixed(2)} MB`);
-
-    const sourcePdf = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-    const newPdf = await PDFDocument.create();
-
-    const sourcePages = sourcePdf.getPages();
-
-    // Check if ANY page actually needs resizing, rotation correction, or margin inset
-    let needsProcessing = false;
-    const hasMargin = Math.abs(marginFactor - 1.0) > 0.001;
-    for (let i = 0; i < sourcePages.length; i++) {
-      const sourcePage = sourcePages[i];
-      const pageRotation = sourcePage.getRotation().angle;
-      const box = typeof sourcePage.getCropBox === 'function' ? sourcePage.getCropBox() : sourcePage.getMediaBox();
-      let sourceWidth = box.width;
-      let sourceHeight = box.height;
-      if (pageRotation === 90 || pageRotation === 270) {
-        [sourceWidth, sourceHeight] = [sourceHeight, sourceWidth];
-      }
-
-      const widthDiff = Math.abs(sourceWidth - finalTargetSize.width);
-      const heightDiff = Math.abs(sourceHeight - finalTargetSize.height);
-
-      if (widthDiff > 1 || heightDiff > 1 || pageRotation !== 0 || contentScale !== 1.0 || contentRotation !== 0 || hasMargin) {
-        needsProcessing = true;
-        break;
-      }
-    }
-
-    if (!needsProcessing) {
-      console.log('✨ PDF matches target paper size, margin, and rotation perfectly. Skipping resize processing.');
-      return pdfBytes;
-    }
-
-    // Batch embed all pages to PREVENT resource duplication (bloat fix)
-    const embeddedPages = await newPdf.embedPages(sourcePages);
-
-    for (let i = 0; i < sourcePages.length; i++) {
-      const sourcePage = sourcePages[i];
-      const embeddedPage = embeddedPages[i];
-
-      let pageRotation = sourcePage.getRotation().angle;
-      const embeddedDims = embeddedPage.scale(1);
-      let sourceWidth = embeddedDims.width;
-      let sourceHeight = embeddedDims.height;
-
-      if (pageRotation === 90 || pageRotation === 270) {
-        [sourceWidth, sourceHeight] = [sourceHeight, sourceWidth];
-      }
-
-      const sourceIsLandscape = sourceWidth > sourceHeight;
-      const targetIsPortrait = finalTargetSize.width < finalTargetSize.height;
-
-      const finalTargetWidth = finalTargetSize.width;
-      const finalTargetHeight = finalTargetSize.height;
-
-      if (contentRotation === 0) {
-        if (sourceIsLandscape && targetIsPortrait) {
-          console.log('🔄 Visual Landscape on Portrait Paper: Auto-rotating content 90° (to 270°) to fit.');
-          if (pageRotation === 0 || pageRotation === 180) {
-            pageRotation = 270;
-          }
-        }
-      } else {
-        pageRotation = (pageRotation + contentRotation) % 360;
-      }
-
-      const newPage = newPdf.addPage([finalTargetWidth, finalTargetHeight]);
-
-      let effectiveWidth = embeddedDims.width;
-      let effectiveHeight = embeddedDims.height;
-
-      if (pageRotation === 90 || pageRotation === 270) {
-        [effectiveWidth, effectiveHeight] = [effectiveHeight, effectiveWidth];
-      }
-
-      const scaleX = finalTargetWidth / effectiveWidth;
-      const scaleY = finalTargetHeight / effectiveHeight;
-      const scale = Math.min(scaleX, scaleY) * marginFactor * contentScale;
-
-      const scaledWidth = embeddedDims.width * scale;
-      const scaledHeight = embeddedDims.height * scale;
-
-      let x, y;
-      if (pageRotation === 90) {
-        x = (finalTargetWidth + scaledHeight) / 2;
-        y = (finalTargetHeight - scaledWidth) / 2;
-      } else if (pageRotation === 270) {
-        x = (finalTargetWidth - scaledHeight) / 2;
-        y = (finalTargetHeight + scaledWidth) / 2;
-      } else if (pageRotation === 180) {
-        x = (finalTargetWidth + scaledWidth) / 2;
-        y = (finalTargetHeight + scaledHeight) / 2;
-      } else {
-        x = (finalTargetWidth - scaledWidth) / 2;
-        y = (finalTargetHeight - scaledHeight) / 2;
-      }
-
-      newPage.drawPage(embeddedPage, {
-        x: x,
-        y: y,
-        width: scaledWidth,
-        height: scaledHeight,
-        rotate: degrees(pageRotation)
-      });
-
-      if (i % 4 === 3) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-    }
-
-    if (orderMark && orderMark.enabled !== false && orderMark.orderIdentification !== 'NONE') {
-      await applyOrderIdentificationToDoc(newPdf, orderMark, targetPaperSize);
-    }
-
-    const newPdfBytes = await newPdf.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
-    console.log(`📦 Output file size: ${(newPdfBytes.length / 1024 / 1024).toFixed(2)} MB (${(Date.now() - startTime) / 1000}s) → ${dimInfo.key}`);
-    return newPdfBytes;
-
-  } catch (error) {
-    console.error('❌ PDF resize failed:', error);
-    return pdfBytes;
-  }
-};
-
-const duplicatePdfPages = async (pdfBytes, copies) => {
-  if (copies <= 1) return { pdfBytes, duplicated: true };
-  if (pdfBytes.length > 30 * 1024 * 1024) {
-    console.log(`⚠️ Skipping in-memory page duplication for large PDF (${(pdfBytes.length / 1024 / 1024).toFixed(1)} MB)`);
-    return { pdfBytes, duplicated: false };
-  }
-  try {
-    const sourcePdf = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-    const sourcePages = sourcePdf.getPages();
-    if (sourcePages.length * copies > 150) {
-      console.log(`⚠️ Skipping in-memory page duplication (${sourcePages.length} pages * ${copies} copies = ${sourcePages.length * copies} > 150)`);
-      return { pdfBytes, duplicated: false };
-    }
-
-    console.log(`📄 Duplicating PDF pages (${copies} copies) for single-copy spooler...`);
-    const newPdf = await PDFDocument.create();
-
-    const copiedPages = await newPdf.copyPages(sourcePdf, sourcePages.map((_, i) => i));
-
-    for (let i = 0; i < copies; i++) {
-      copiedPages.forEach((page) => newPdf.addPage(page));
-    }
-
-    const newPdfBytes = await newPdf.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
-    console.log(`✅ PDF pages duplicated (compressed). New size: ${(newPdfBytes.length / 1024 / 1024).toFixed(2)} MB`);
-    return { pdfBytes: newPdfBytes, duplicated: true };
-  } catch (error) {
-    console.error('❌ PDF page duplication failed:', error);
-    return { pdfBytes, duplicated: false };
-  }
-};
-
-const processPdf = async (inputPath, options = {}) => {
-  try {
-    const {
-      paperSize = 'A4',
-      nupPages = 1,
-      nupOrientation = 'portrait',
-      colorMode = 'BW',
-      orderMark = null,
-      copies = 1,
-      contentScale = 1.0,
-      contentRotation = 0,
-      margin = undefined,
-      skipDuplication = false,
-      selectedPages = null,
-    } = options;
-
-    const marginFactor = resolveMarginFactor(margin, nupPages > 1 ? 0.92 : 1.0);
-    console.log('🔄 Processing PDF with pdf-lib:', {
-      paperSize, nupPages, nupOrientation, colorMode, copies, margin, marginFactor, skipDuplication
-    });
-
-    const originalBuffer = await fs.promises.readFile(inputPath);
-    let pdfBytes = originalBuffer;
-    let preDuplicated = skipDuplication ? false : true;
-    let modified = false;
-
-    // Apply selected_pages filter if provided and not yet stripped
-    if (Array.isArray(selectedPages) && selectedPages.length > 0) {
-      try {
-        const filterDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-        const total = filterDoc.getPageCount();
-        const keepSet = new Set(selectedPages.map(Number).filter((p) => Number.isInteger(p) && p >= 1 && p <= total));
-        if (keepSet.size > 0 && keepSet.size < total) {
-          for (let idx = total - 1; idx >= 0; idx--) {
-            if (!keepSet.has(idx + 1)) {
-              filterDoc.removePage(idx);
-            }
-          }
-          pdfBytes = await filterDoc.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
-          modified = true;
-        }
-      } catch (selErr) {
-        console.warn('⚠️ Failed to apply selectedPages filter:', selErr.message);
-      }
-    }
-
-    const shouldStampOrderMark = Boolean(
-      orderMark &&
-      orderMark.enabled !== false &&
-      orderMark.orderIdentification !== 'NONE'
-    );
-    let stampedInTransformPass = false;
-
-    if (nupPages > 1) {
-      const nupResult = await createNupLayout(pdfBytes, nupPages, paperSize, nupOrientation, contentScale, contentRotation, marginFactor, shouldStampOrderMark ? orderMark : null);
-      if (nupResult !== pdfBytes) {
-        modified = true;
-        if (shouldStampOrderMark) stampedInTransformPass = true;
-      }
-      pdfBytes = nupResult;
-    } else {
-      const resizedResult = await resizePdfToPaperSize(pdfBytes, paperSize, nupPages, contentScale, contentRotation, marginFactor, shouldStampOrderMark ? orderMark : null);
-      if (resizedResult !== pdfBytes) {
-        modified = true;
-        if (shouldStampOrderMark) stampedInTransformPass = true;
-      }
-      pdfBytes = resizedResult;
-    }
-    await new Promise((resolve) => setImmediate(resolve));
-
-    if (copies > 1 && !skipDuplication) {
-      const dupResult = await duplicatePdfPages(pdfBytes, copies);
-      if (dupResult.duplicated) modified = true;
-      pdfBytes = dupResult.pdfBytes;
-      preDuplicated = dupResult.duplicated;
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-
-    if (shouldStampOrderMark && !stampedInTransformPass) {
-      const stampedResult = await applyOrderIdentificationToPdfBytes(pdfBytes, orderMark, paperSize);
-      if (stampedResult !== pdfBytes) modified = true;
-      pdfBytes = stampedResult;
-      console.log('🏷️ Order identification applied:', orderMark);
-    } else if (shouldStampOrderMark && stampedInTransformPass) {
-      console.log('🏷️ Order identification applied inline (single-pass compile)');
-    } else {
-      console.log('🏷️ Order identification skipped (disabled / NONE)');
-    }
-
-    // Fast path: when no PDF transformation or stamping was needed, print the original file directly!
-    if (!modified) {
-      console.log('⚡ Skipping redundant temp PDF rewrite (printing original vector PDF directly)');
-      return {
-        success: true,
-        outputPath: inputPath,
-        originalPath: inputPath,
-        preDuplicated: false
-      };
-    }
-
-    const timestamp = Date.now();
-    const outputPath = path.join(TEMP_DIR, `processed_${timestamp}.pdf`);
-    await fs.promises.writeFile(outputPath, pdfBytes);
-
-    console.log('✅ PDF processing complete:', outputPath);
-    return {
-      success: true,
-      outputPath,
-      originalPath: inputPath,
-      preDuplicated
-    };
-
-  } catch (error) {
-    console.error('❌ PDF processing failed:', error);
-    return {
-      success: false,
-      error: error.message,
-      outputPath: inputPath,
-      preDuplicated: false
-    };
-  }
-};
-
 
 const printWithSumatra = async (filePath, printerName, options = {}, isDev = true) => {
   const lock = acquirePrinterLock(printerName);
@@ -692,48 +593,47 @@ const printWithSumatra = async (filePath, printerName, options = {}, isDev = tru
       copies = 1,
       colorMode = 'BW',
       printType = 'Single',
-      nupOrientation = 'portrait'
+      nupOrientation = 'portrait',
+      isVirtual
     } = options;
 
     const sumatraPath = getSumatraPath(isDev);
-
     if (!fs.existsSync(sumatraPath)) {
       throw new Error(`SumatraPDF not found at: ${sumatraPath}. Please place SumatraPDF.exe in extraResources folder.`);
     }
 
+    const virtualPrinter = typeof isVirtual === 'boolean'
+      ? isVirtual
+      : (await getPrinterRuntimeInfo(printerName)).isVirtual;
+
     const dimInfo = getPaperDimensionsInPoints(paperSize);
     const settingsParts = [];
     settingsParts.push(`${Math.max(1, Number(copies) || 1)}x`);
-    settingsParts.push(`paper=${dimInfo.sumatraPaperArg}`);
-    // Fit scales to printable bounds safely
+    if (!dimInfo.isCustom && dimInfo.sumatraPaperArg) {
+      settingsParts.push(`paper=${dimInfo.sumatraPaperArg}`);
+    }
     settingsParts.push('fit');
-    // DISABLED: monochrome flag causes SumatraPDF to force monochrome bitmap processing;
-    // B&W vs Color is handled cleanly via dedicated Windows printer queues / driver preferences.
-    // settingsParts.push(colorMode === 'Color' ? 'color' : 'monochrome');
     settingsParts.push(String(printType).toLowerCase() === 'double' ? 'duplexlong' : 'simplex');
-
     if (nupOrientation === 'landscape') {
       settingsParts.push('landscape');
     }
 
     const printSettings = settingsParts.join(',');
+    const args = ['-print-to', printerName, '-print-settings', printSettings, '-silent', filePath];
+    const timeoutMs = virtualPrinter ? 300000 : 120000;
 
-    const command = `"${sumatraPath}" -print-to "${printerName}" -print-settings "${printSettings}" -silent "${filePath}"`;
-    const virtualPrinter = isVirtualPrinterName(printerName);
+    console.log('🖨️ Executing SumatraPDF command (per-printer parallel):', `"${sumatraPath}" ${args.join(' ')}`);
 
-    console.log('🖨️ Executing SumatraPDF command (per-printer parallel):', command);
-
-    await execPromise(command, { timeout: virtualPrinter ? 120000 : 60000 });
+    await runPrintBinary(sumatraPath, args, timeoutMs);
 
     console.log('✅ SumatraPDF print job sent successfully');
 
     return {
       success: true,
       engine: 'SumatraPDF',
-      command,
+      command: `"${sumatraPath}" -print-to "${printerName}" -print-settings "${printSettings}" -silent "${filePath}"`,
       message: `Print job sent to ${printerName} via SumatraPDF: ${dimInfo.key}, ${copies} copies, ${colorMode}, ${printType}`
     };
-
   } catch (error) {
     console.error('❌ SumatraPDF printing failed:', error);
     throw error;
@@ -742,7 +642,26 @@ const printWithSumatra = async (filePath, printerName, options = {}, isDev = tru
   }
 };
 
+// ============================================================================
+// MAIN NATIVE PRINT PIPELINE
+// 1. Resolve virtual status & driver paper compatibility quickly (cached/reg).
+// 2. Compile & inspect PDF ONCE inside background worker FIFO queue (0 UI lag).
+// 3. Submit cleanly via ONE engine (PDFtoPrinter vector OR SumatraPDF DEVMODE)
+//    with ZERO double printing.
+// ============================================================================
 const printPdfNatively = async (filePath, printerName, options = {}, isDev = true) => {
+  let compiledTempPath = null;
+  const cleanupTemp = () => {
+    if (compiledTempPath && compiledTempPath !== filePath && fs.existsSync(compiledTempPath)) {
+      const targetToRemove = compiledTempPath;
+      setTimeout(() => {
+        try {
+          if (fs.existsSync(targetToRemove)) fs.unlinkSync(targetToRemove);
+        } catch {}
+      }, 15000);
+    }
+  };
+
   try {
     const {
       paperSize = 'A4',
@@ -762,6 +681,19 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
     const isDoubleSided = String(printType).toLowerCase() === 'double';
     const copyCount = Math.max(1, Number(copies) || 1);
 
+    const hasPdfToPrinter = isPDFtoPrinterAvailable(isDev);
+    const hasSumatra = isSumatraAvailable(isDev);
+
+    if (!hasPdfToPrinter && !hasSumatra) {
+      throw new Error('No print engine found. Please add PDFtoPrinter.exe or SumatraPDF.exe to extraResources/');
+    }
+
+    // Step 1: Detect virtual printer (by Port/Driver/Name) & confirm paper size before compiling
+    const runtimeInfo = await getPrinterRuntimeInfo(printerName);
+    const virtualPrinter = runtimeInfo.isVirtual;
+    const paperCheck = await ensurePrinterPaperSize(printerName, dimInfo, runtimeInfo);
+    const needsSumatraForPaperChange = !paperCheck.paperMatchesTarget;
+
     console.log('🖨️ Native Print Engine - Starting print job:', {
       filePath,
       printerName,
@@ -771,104 +703,69 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
       printType,
       nupPages,
       nupOrientation,
-      margin
+      margin,
+      virtualPrinter,
+      driverName: runtimeInfo.driverName,
+      portName: runtimeInfo.portName,
+      paperCheck
     });
 
-    const hasPdfToPrinter = isPDFtoPrinterAvailable(isDev);
-    const hasSumatra = isSumatraAvailable(isDev);
-
-    if (!hasPdfToPrinter && !hasSumatra) {
-      throw new Error('No print engine found. Please add PDFtoPrinter.exe or SumatraPDF.exe to extraResources/');
-    }
-
-    let printFilePath = filePath;
-
-    // Detect page orientation & page count from PDF BEFORE processing
-    let detectedLandscape = false;
-    let sourcePageCount = 1;
-    let rawFileSize = 0;
-    try {
-      const pdfBytes = fs.readFileSync(filePath);
-      rawFileSize = pdfBytes.length;
-      const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-      sourcePageCount = pdfDoc.getPageCount();
-      if (sourcePageCount > 0) {
-        const firstPage = pdfDoc.getPage(0);
-        const box = typeof firstPage.getCropBox === 'function' ? firstPage.getCropBox() : firstPage.getMediaBox();
-        const rotation = firstPage.getRotation().angle;
-
-        let effectiveWidth = box.width;
-        let effectiveHeight = box.height;
-        if (rotation === 90 || rotation === 270) {
-          [effectiveWidth, effectiveHeight] = [effectiveHeight, effectiveWidth];
-        }
-
-        detectedLandscape = effectiveWidth > effectiveHeight;
-      }
-      console.log(`📐 PDF detected: ${sourcePageCount}p, ${detectedLandscape ? 'LANDSCAPE' : 'PORTRAIT'}, ${(rawFileSize / 1024 / 1024).toFixed(2)} MB`);
-    } catch (detectError) {
-      console.warn('⚠️ Could not detect page orientation:', detectError.message);
-    }
-
-    // Respect user/preview N-up orientation cleanly; if 2+ pages per sheet and portrait was default fallback, keep passed value
-    const nupLayoutOrientation = nupPages > 1
-      ? (nupOrientation || (detectedLandscape ? 'landscape' : 'landscape'))
-      : (detectedLandscape ? 'landscape' : nupOrientation);
-
-    // Smart Hybrid Engine routing:
-    // - PDFtoPrinter.exe (Primary Vector): smallest vector spools for single-sided standard paper (1-copy / safely pre-duplicated)
-    // - SumatraPDF.exe (Hybrid Parallel): handles Double-Sided (duplex), Extended/Custom paper sizes,
-    //   and oversized multi-copy jobs cleanly with zero PDF copy duplication.
-    const virtualPrinter = isVirtualPrinterName(printerName);
-    const exceedsPreDupCap = copyCount > 1 && (rawFileSize > 30 * 1024 * 1024 || sourcePageCount * copyCount > 150);
-    const needsSumatraFeatures =
-      preferEngine === 'sumatra' ||
-      isDoubleSided ||
-      !dimInfo.isPdfToPrinterStandardSize ||
-      (isDoubleSided && copyCount > 1) ||
-      exceedsPreDupCap;
-
-    const useSumatraPrimary = hasSumatra && (needsSumatraFeatures || !hasPdfToPrinter);
-
-    // If SumatraPDF handles the job directly, pass copies natively (skip RAM duplication completely!)
-    const processResult = await processPdf(filePath, {
+    // Step 2: Single-read + single-pass compile in background worker queue
+    const compileResult = await pdfWorkerClient.compilePrintPdf(filePath, {
       paperSize: normalizedPaperSize,
       nupPages,
-      nupOrientation: nupLayoutOrientation,
+      nupOrientation,
       colorMode,
       orderMark,
       copies: copyCount,
       margin,
-      skipDuplication: useSumatraPrimary || virtualPrinter,
-      selectedPages
+      selectedPages,
+      routingContext: {
+        hasSumatra,
+        hasPdfToPrinter,
+        isVirtual: virtualPrinter,
+        isDoubleSided,
+        isPdfToPrinterStandardSize: dimInfo.isPdfToPrinterStandardSize,
+        preferEngine,
+        needsSumatraForPaperChange
+      }
     });
 
-    if (processResult.success) {
-      printFilePath = processResult.outputPath;
-      console.log('📄 Using processed PDF:', printFilePath);
+    const printFilePath = compileResult?.success && compileResult.outputPath ? compileResult.outputPath : filePath;
+    compiledTempPath = printFilePath !== filePath ? printFilePath : null;
+    const remainingCopies = (compileResult?.success && compileResult.preDuplicated) ? 1 : copyCount;
+    const useSumatraPrimary = Boolean(compileResult?.routing?.useSumatraPrimary);
+
+    if (compileResult?.metadata) {
+      console.log(
+        `📐 PDF inspected (1-read worker): ${compileResult.metadata.sourcePageCount}p, ` +
+        `${compileResult.metadata.detectedLandscape ? 'LANDSCAPE' : 'PORTRAIT'}, ` +
+        `${(compileResult.metadata.rawFileSize / 1024 / 1024).toFixed(2)} MB`
+      );
     }
-    const remainingCopies = (processResult.success && processResult.preDuplicated) ? 1 : copyCount;
 
-    const cleanupTemp = () => {
-      if (printFilePath !== filePath && fs.existsSync(printFilePath)) {
-        setTimeout(() => {
-          try {
-            if (fs.existsSync(printFilePath)) fs.unlinkSync(printFilePath);
-          } catch (e) { }
-        }, 10000);
-      }
-    };
+    // If virtual printer receives multi-copy without pre-duplication and Sumatra is available,
+    // use Sumatra's native ${copies}x in a SINGLE dialog instead of looping Save As dialogs.
+    const routeVirtualMultiCopyToSumatra = virtualPrinter && remainingCopies > 1 && hasSumatra;
+    const shouldUseSumatra = useSumatraPrimary || routeVirtualMultiCopyToSumatra;
 
-    // Path A: SumatraPDF when duplex / custom paper / native multi-copy / fallback required
-    if (useSumatraPrimary) {
-      console.log(`🚀 Using SumatraPDF (${isDoubleSided ? 'Duplex' : !dimInfo.isPdfToPrinterStandardSize ? 'Custom/Extended Size' : 'Multi-copy/Fallback'})...`);
+    if (shouldUseSumatra && hasSumatra) {
+      const reason = isDoubleSided
+        ? 'Duplex'
+        : !dimInfo.isPdfToPrinterStandardSize
+          ? 'Extended/Custom Size'
+          : needsSumatraForPaperChange
+            ? 'Paper Size Switch (DEVMODE)'
+            : 'Multi-copy / Prefer Sumatra';
+      console.log(`🚀 Using SumatraPDF upfront (${reason})...`);
       try {
         await printWithSumatra(printFilePath, printerName, {
           copies: remainingCopies,
           paperSize: normalizedPaperSize,
           colorMode,
           printType,
-          nupOrientation: 'portrait'
+          nupOrientation: 'portrait',
+          isVirtual: virtualPrinter
         }, isDev);
 
         cleanupTemp();
@@ -881,35 +778,16 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
           colorMode
         };
       } catch (sumatraError) {
-        // Never launch a second engine for virtual PDF/OneNote printers (avoids duplicate Save As dialogs!)
-        if (!hasPdfToPrinter || virtualPrinter) throw sumatraError;
-        console.warn('⚠️ SumatraPDF failed, falling back to PDFtoPrinter:', sumatraError.message);
+        // Never double-print on virtual printers or after a process timeout (spooler may have job)
+        if (!hasPdfToPrinter || virtualPrinter || sumatraError.timedOut) {
+          throw sumatraError;
+        }
+        console.warn('⚠️ SumatraPDF failed before spooling, falling back to PDFtoPrinter:', sumatraError.message);
       }
     }
 
-    // Path B: PDFtoPrinter.exe (Primary Vector Sender for single-sided standard jobs)
     if (hasPdfToPrinter) {
-      // On multi-copy or virtual printer (never spawn N separate Save As dialogs!), send once cleanly via Sumatra if multi-copy
-      if (remainingCopies > 1 && hasSumatra) {
-        await printWithSumatra(printFilePath, printerName, {
-          copies: remainingCopies,
-          paperSize: normalizedPaperSize,
-          colorMode,
-          printType,
-          nupOrientation: 'portrait'
-        }, isDev);
-        cleanupTemp();
-        return {
-          success: true,
-          engine: 'SumatraPDF',
-          message: `Print job sent to ${printerName} via SumatraPDF: ${copyCount} copies, ${dimInfo.key}`,
-          paperSize: dimInfo.key,
-          copies: copyCount,
-          colorMode
-        };
-      }
-
-      console.log('🚀 Using PDFtoPrinter (primary — vector-preserving)...');
+      console.log('🚀 Using PDFtoPrinter (Vector)...');
       try {
         const dispatchLoops = virtualPrinter ? 1 : remainingCopies;
         for (let copyIdx = 0; copyIdx < dispatchLoops; copyIdx++) {
@@ -917,11 +795,12 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
             copies: copyCount,
             paperSize: normalizedPaperSize,
             colorMode,
-            nupOrientation: 'portrait'
+            nupOrientation: 'portrait',
+            skipPaperConfig: true,
+            isVirtual: virtualPrinter
           }, isDev);
         }
 
-        console.log('✅ PDFtoPrinter print succeeded!');
         cleanupTemp();
         return {
           success: true,
@@ -932,17 +811,18 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
           colorMode
         };
       } catch (pdfToPrinterError) {
-        // Do not launch a second engine on virtual PDF/OneNote printers (prevents duplicate Save dialogs)
-        if (!hasSumatra || virtualPrinter) {
+        // NEVER trigger a second print engine on virtual printers or after a timeout!
+        if (!hasSumatra || virtualPrinter || pdfToPrinterError.timedOut) {
           throw pdfToPrinterError;
         }
-        console.warn('⚠️ PDFtoPrinter failed. Falling back to SumatraPDF:', pdfToPrinterError.message);
+        console.warn('⚠️ PDFtoPrinter failed cleanly before spooling, falling back once to SumatraPDF:', pdfToPrinterError.message);
         await printWithSumatra(printFilePath, printerName, {
           copies: remainingCopies,
           paperSize: normalizedPaperSize,
           colorMode,
           printType,
-          nupOrientation: 'portrait'
+          nupOrientation: 'portrait',
+          isVirtual: virtualPrinter
         }, isDev);
 
         cleanupTemp();
@@ -958,8 +838,8 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
     }
 
     throw new Error('No working print engine found.');
-
   } catch (error) {
+    cleanupTemp();
     console.error('❌ Native Print Engine failed:', error);
     return {
       success: false,
@@ -975,13 +855,11 @@ const cleanupTempFiles = () => {
       const files = fs.readdirSync(TEMP_DIR);
       const now = Date.now();
       const maxAge = 60 * 60 * 1000;
-
       let cleanedCount = 0;
 
       for (const file of files) {
         const filePath = path.join(TEMP_DIR, file);
         const stats = fs.statSync(filePath);
-
         if (now - stats.mtime.getTime() > maxAge) {
           fs.unlinkSync(filePath);
           cleanedCount++;
@@ -991,7 +869,6 @@ const cleanupTempFiles = () => {
       console.log(`🧹 Cleaned up ${cleanedCount} old temp files`);
       return { success: true, cleanedCount };
     }
-
     return { success: true, cleanedCount: 0 };
   } catch (error) {
     console.error('❌ Cleanup failed:', error);
@@ -1009,8 +886,11 @@ module.exports = {
   cleanupTempFiles,
   PAPER_SIZES,
   resolveMarginFactor,
-  // PDFtoPrinter functions (primary — vector-preserving GDI wrapper)
   getPDFtoPrinterPath,
   isPDFtoPrinterAvailable,
-  printWithPDFtoPrinter
+  printWithPDFtoPrinter,
+  setPrinterMetadataCache,
+  getPrinterRuntimeInfo,
+  isVirtualPrinter,
+  compilePrintPdf
 };

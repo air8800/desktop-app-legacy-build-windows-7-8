@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld(
     // Job management
     markJobPrinted: (jobId) => ipcRenderer.invoke("mark-job-printed", jobId),
     markJobPrinting: (jobId) => ipcRenderer.invoke("mark-job-printing", jobId),
+    markJobPending: (jobId) => ipcRenderer.invoke("mark-job-pending", jobId),
+    getActivePrintJobs: () => ipcRenderer.invoke("get-active-print-jobs"),
 
     // Paper size functions
     getAvailablePaperSizes: () => ipcRenderer.invoke("get-available-paper-sizes"),

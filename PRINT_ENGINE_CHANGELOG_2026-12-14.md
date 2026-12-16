@@ -115,3 +115,17 @@ Instead of building and hardware-verifying a brand-new compiled C++ engine befor
   3. **Margins (`Off` vs `Normal`) & Web Crop (`fitCropToPage`):** Print calibrated PDF & cropped PDF to verify physical borders match Preview.
   4. **Windows 7 Printer Scan & Test Print:** Open Printers tab on Windows 7 and run **Test Print** to confirm physical printers appear and print the blue calibration sheet.
   5. **4-Printer Parallel & Spooler Busy Pill:** Send 4 jobs to 4 printers back-to-back and watch live queue busy pills and error alerts (`Offline` / `Paper Out`).
+
+---
+
+## 6. Follow-Up Stabilization Patch (2026-12-16, v1.1.77)
+
+* **Fixed Duplicate Printing & Timeout Falls:**
+  * Virtual printer detection in `nativePrintEngine.js` and `main.js` (`get-printers`) now inspects Windows **DriverName** + **PortName** (`HKLM\SYSTEM\CurrentControlSet\Control\Print\Printers`, `PORTPROMPT:`, `FILE:`, `NUL:`, `Microsoft Print To PDF`, OneNote drivers, etc.) in addition to display name, catching renamed virtual printers (such as `asim`, `toshal`, `test`).
+  * Print binaries now run via `spawn` (`windowsHide: true`) with targeted PID tree termination (`taskkill /PID ... /T /F`) on timeout, and fallback to the secondary print engine is strictly skipped on virtual printers and after timeouts so one job never triggers two print runs.
+* **Fast Upfront Paper-Size Routing (Win 7 through Win 11):**
+  * Checks live GDI `DevModePerUser` / `Default DevMode` in Windows Registry (~50–200ms vs 15s PowerShell cold-starts) and verifies `Set-PrintConfiguration` on Windows 8+. When a driver rejects paper changes or cannot change paper size on Windows 7, the job routes directly to `SumatraPDF` once upfront using per-job `DEVMODE` (`paper=...`) instead of failing/printing on wrong paper first.
+* **Background PDF Worker Queue & Read-Once Compile (`pdfCompiler.js`, `pdfWorker.js`, `pdfWorkerClient.js`):**
+  * Consolidates PDF inspection, page filtering, N-up/resize layout, inline copy duplication, and order slip/ID stamping into a single read + single load + single save inside a dedicated background worker queue (Electron `UtilityProcess` / Node `worker_threads` fallback), preventing Electron Main Process freezes during printing, reprinting, and 4-printer parallel dispatches.
+* **Cleared Stuck Printing Timers & Stale States (`JobList.tsx`, `Dashboard.tsx`, `whatsappBot.js`, `main.js`):**
+  * Fixed stale React closures in `handlePrintFromPreview` and `confirmCancelJob` cleanup, kept `job_status: 'completed'` untouched in Supabase during reprints while showing local `Printing Now` state, and added startup/session reconciliation (`getActivePrintJobs`, `markJobPending`, `wa-jobs.json` `PRINTING` cleanup) so aborted or crashed orders never remain stuck in `Printing Now`.

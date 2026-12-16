@@ -168,7 +168,7 @@ async function processPdfWithRecipe(pdfBytes, recipe) {
             try { recipe = JSON.parse(recipe); } catch (e) { }
         }
 
-        const doc = await PDFDocument.load(pdfBytes);
+        const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
         const pageCount = doc.getPageCount();
 
         // Process only pages with edits
@@ -233,6 +233,9 @@ async function processPdfWithRecipe(pdfBytes, recipe) {
                     }
                 };
                 applyPageTransforms(page, recipePage, doc);
+                if (i % 8 === 7) {
+                    await new Promise((resolve) => setImmediate(resolve));
+                }
             }
         }
 
