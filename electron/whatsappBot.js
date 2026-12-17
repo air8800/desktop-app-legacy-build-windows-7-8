@@ -1592,6 +1592,9 @@ class WhatsAppBot {
                 printQRInTerminal: false,
                 logger: createSilentPinoLogger(),
                 connectTimeoutMs: QR_CONNECT_TIMEOUT_MS,
+                // Keep each pairing code alive long enough to scan from chat.
+                // Default Baileys lifetime is 60s then 20s, which expires before a scan lands.
+                qrTimeout: 180000,
                 defaultQueryTimeoutMs: 60000,
                 keepAliveIntervalMs: 30000,
                 syncFullHistory: false,
