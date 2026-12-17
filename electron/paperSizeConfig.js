@@ -226,7 +226,7 @@ const getPaperDimensionsInPoints = (paperSize) => {
   const isCustom = Boolean(entry.isCustom) || !PAPER_SIZES[normalized];
   const standardWinCode = PDFTOPRINTER_STANDARD_WINDOWS_CODES[normalized] || null;
   const sumatraPaperArg = entry.isCustom
-    ? `${widthMm}mm x ${heightMm}mm`
+    ? (entry.windowsName || entry.name || normalized)
     : (entry.windowsName || normalized);
 
   return {
@@ -337,8 +337,9 @@ const addCustomPaperSize = (customSize) => {
   if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
     return;
   }
-  PAPER_SIZES[customSize.key] = {
+  PAPER_SIZES[key] = {
     ...customSize,
+    key,
     width,
     height,
     unit: customSize.unit === 'in' ? 'in' : 'mm',
@@ -350,6 +351,10 @@ const addCustomPaperSize = (customSize) => {
   };
 };
 
+const getCustomPaperSizes = () => {
+  return Object.values(PAPER_SIZES).filter((entry) => Boolean(entry && entry.isCustom));
+};
+
 module.exports = {
   PAPER_SIZES,
   normalizePaperSizeKey,
@@ -359,5 +364,6 @@ module.exports = {
   isSupportedPaperSize,
   getAvailablePaperSizes,
   formatPaperSizeForPrinter,
-  addCustomPaperSize
+  addCustomPaperSize,
+  getCustomPaperSizes
 };

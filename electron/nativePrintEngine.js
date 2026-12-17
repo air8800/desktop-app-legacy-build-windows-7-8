@@ -1,12 +1,14 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { exec, execFile, spawn } = require('child_process');
 const util = require('util');
 const execPromise = util.promisify(exec);
 const execFilePromise = util.promisify(execFile);
 const { PDFDocument } = require('pdf-lib');
 const pdfWorkerClient = require('./pdfWorkerClient');
+const { createStandaloneSlipPdfBytes } = require('./orderIdentificationMark');
 const {
   TEMP_DIR,
   PAPER_SIZES,
@@ -19,6 +21,7 @@ const {
 const {
   normalizePaperSizeKey,
   getPaperDimensionsInPoints,
+  getCustomPaperSizes,
 } = require('./paperSizeConfig');
 
 if (!fs.existsSync(TEMP_DIR)) {
@@ -76,6 +79,9 @@ const isPDFtoPrinterAvailable = (isDev) => {
 // ============================================================================
 let pdfToPrinterLockPromise = Promise.resolve();
 const sumatraPrinterLocks = new Map();
+let activePrintCount = 0;
+
+const getActivePrintCount = () => activePrintCount;
 
 const acquirePrintLock = () => {
   let releaseLock;
@@ -180,12 +186,18 @@ const runPrintBinary = (binaryPath, args, timeoutMs = 120000) => {
         reject(timeoutErr);
         return;
       }
-      if (code === 0 || code === null) {
-        resolve({ code: code ?? 0, stdout, stderr });
+      if (code === 0) {
+        resolve({ code: 0, stdout, stderr });
       } else {
-        const exitErr = new Error(`Print binary exited with code ${code}${stderr ? `: ${stderr.trim()}` : ''}`);
+        const isKilledOrBlocked = code === null || code < 0 || code >= 0xC0000000;
+        const exitErr = new Error(
+          isKilledOrBlocked
+            ? `Windows Security or Antivirus may have blocked the print helper (${path.basename(binaryPath)}) before it could finish (exit=${code ?? 'killed'}). Please temporarily pause antivirus or add an exclusion for PrintGet, then tap Reprint.`
+            : `Print binary exited with code ${code}${stderr ? `: ${stderr.trim()}` : ''}`
+        );
         exitErr.timedOut = false;
         exitErr.code = code;
+        exitErr.isAntivirusBlocked = isKilledOrBlocked;
         exitErr.stdout = stdout;
         exitErr.stderr = stderr;
         reject(exitErr);
@@ -420,6 +432,7 @@ const getPrinterRuntimeInfo = async (printerName) => {
     driverName,
     portName,
     isVirtual: virtualFlag,
+    supportsColor: typeof cached.supportsColor === 'boolean' ? cached.supportsColor : undefined,
     defaultPaperCode: regInfo.defaultPaperCode ?? cached.defaultPaperCode ?? null,
     userPaperCode,
     effectivePaperCode,
@@ -594,6 +607,7 @@ const printWithSumatra = async (filePath, printerName, options = {}, isDev = tru
       colorMode = 'BW',
       printType = 'Single',
       nupOrientation = 'portrait',
+      hasPreAppliedMargins = false,
       isVirtual
     } = options;
 
@@ -609,10 +623,11 @@ const printWithSumatra = async (filePath, printerName, options = {}, isDev = tru
     const dimInfo = getPaperDimensionsInPoints(paperSize);
     const settingsParts = [];
     settingsParts.push(`${Math.max(1, Number(copies) || 1)}x`);
-    if (!dimInfo.isCustom && dimInfo.sumatraPaperArg) {
+    if (dimInfo.sumatraPaperArg) {
       settingsParts.push(`paper=${dimInfo.sumatraPaperArg}`);
     }
-    settingsParts.push('fit');
+    settingsParts.push(hasPreAppliedMargins ? 'noscale' : 'shrink');
+    settingsParts.push(String(colorMode).toLowerCase().includes('color') ? 'color' : 'monochrome');
     settingsParts.push(String(printType).toLowerCase() === 'double' ? 'duplexlong' : 'simplex');
     if (nupOrientation === 'landscape') {
       settingsParts.push('landscape');
@@ -651,6 +666,7 @@ const printWithSumatra = async (filePath, printerName, options = {}, isDev = tru
 // ============================================================================
 const printPdfNatively = async (filePath, printerName, options = {}, isDev = true) => {
   let compiledTempPath = null;
+  activePrintCount += 1;
   const cleanupTemp = () => {
     if (compiledTempPath && compiledTempPath !== filePath && fs.existsSync(compiledTempPath)) {
       const targetToRemove = compiledTempPath;
@@ -673,7 +689,8 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
       orderMark = null,
       margin = undefined,
       selectedPages = null,
-      preferEngine = null
+      preferEngine = null,
+      allowRawFallback = false
     } = options;
 
     const normalizedPaperSize = normalizePaperSizeKey(paperSize);
@@ -720,21 +737,68 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
       copies: copyCount,
       margin,
       selectedPages,
+      customPaperSizes: getCustomPaperSizes(),
       routingContext: {
         hasSumatra,
         hasPdfToPrinter,
         isVirtual: virtualPrinter,
         isDoubleSided,
+        supportsColor: runtimeInfo.supportsColor,
         isPdfToPrinterStandardSize: dimInfo.isPdfToPrinterStandardSize,
         preferEngine,
         needsSumatraForPaperChange
       }
     });
 
+    if (!compileResult?.success && !allowRawFallback) {
+      const err = new Error(
+        compileResult?.error || 'PDF preparation failed — halted before printing so wrong margins/crops are never printed.'
+      );
+      err.allowManualOverride = true;
+      throw err;
+    }
+
     const printFilePath = compileResult?.success && compileResult.outputPath ? compileResult.outputPath : filePath;
     compiledTempPath = printFilePath !== filePath ? printFilePath : null;
     const remainingCopies = (compileResult?.success && compileResult.preDuplicated) ? 1 : copyCount;
     const useSumatraPrimary = Boolean(compileResult?.routing?.useSumatraPrimary);
+    const hasPreAppliedMargins = Boolean(compileResult?.metadata?.compiledWithMargins);
+    const targetSheetOrientation = dimInfo.width > dimInfo.height ? 'landscape' : 'portrait';
+
+    // When printing multiple copies with SEPARATE_SLIP, dispatch ONE single-sided cover slip first
+    if (compileResult?.printSeparateSlipOnce && orderMark) {
+      let slipTempPath = null;
+      try {
+        const slipBytes = await createStandaloneSlipPdfBytes(orderMark, normalizedPaperSize);
+        slipTempPath = path.join(TEMP_DIR, `slip_${Date.now()}_${crypto.randomUUID().slice(0, 8)}.pdf`);
+        await fs.promises.writeFile(slipTempPath, slipBytes);
+        if (hasSumatra) {
+          await printWithSumatra(slipTempPath, printerName, {
+            copies: 1,
+            paperSize: normalizedPaperSize,
+            colorMode: 'BW',
+            printType: 'Single',
+            nupOrientation: targetSheetOrientation,
+            hasPreAppliedMargins: false,
+            isVirtual: virtualPrinter
+          }, isDev);
+        } else if (hasPdfToPrinter) {
+          await printWithPDFtoPrinter(slipTempPath, printerName, {
+            copies: 1,
+            paperSize: normalizedPaperSize,
+            colorMode: 'BW',
+            nupOrientation: targetSheetOrientation,
+            skipPaperConfig: true,
+            isVirtual: virtualPrinter
+          }, isDev);
+        }
+      } finally {
+        if (slipTempPath && fs.existsSync(slipTempPath)) {
+          const rmPath = slipTempPath;
+          setTimeout(() => { try { if (fs.existsSync(rmPath)) fs.unlinkSync(rmPath); } catch {} }, 15000);
+        }
+      }
+    }
 
     if (compileResult?.metadata) {
       console.log(
@@ -764,7 +828,8 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
           paperSize: normalizedPaperSize,
           colorMode,
           printType,
-          nupOrientation: 'portrait',
+          nupOrientation: targetSheetOrientation,
+          hasPreAppliedMargins,
           isVirtual: virtualPrinter
         }, isDev);
 
@@ -795,7 +860,7 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
             copies: copyCount,
             paperSize: normalizedPaperSize,
             colorMode,
-            nupOrientation: 'portrait',
+            nupOrientation: targetSheetOrientation,
             skipPaperConfig: true,
             isVirtual: virtualPrinter
           }, isDev);
@@ -821,7 +886,8 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
           paperSize: normalizedPaperSize,
           colorMode,
           printType,
-          nupOrientation: 'portrait',
+          nupOrientation: targetSheetOrientation,
+          hasPreAppliedMargins,
           isVirtual: virtualPrinter
         }, isDev);
 
@@ -844,8 +910,12 @@ const printPdfNatively = async (filePath, printerName, options = {}, isDev = tru
     return {
       success: false,
       error: error.message,
+      isAntivirusBlocked: Boolean(error?.isAntivirusBlocked),
+      allowManualOverride: Boolean(error?.allowManualOverride),
       message: `Print failed: ${error.message}`
     };
+  } finally {
+    activePrintCount = Math.max(0, activePrintCount - 1);
   }
 };
 
@@ -892,5 +962,6 @@ module.exports = {
   setPrinterMetadataCache,
   getPrinterRuntimeInfo,
   isVirtualPrinter,
+  getActivePrintCount,
   compilePrintPdf
 };

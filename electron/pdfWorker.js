@@ -1,5 +1,6 @@
 const { compilePrintPdf } = require('./pdfCompiler');
 const { processRemotePdfWithRecipe } = require('./recipeProcessor');
+const { addCustomPaperSize } = require('./paperSizeConfig');
 
 let port = null;
 if (process.parentPort) {
@@ -27,6 +28,9 @@ const handleRequest = async (msg) => {
   try {
     let result;
     if (task === 'compilePrintPdf') {
+      if (Array.isArray(payload?.options?.customPaperSizes)) {
+        payload.options.customPaperSizes.forEach(addCustomPaperSize);
+      }
       result = await compilePrintPdf(payload.inputPath, payload.options || {});
     } else if (task === 'processRecipePdf') {
       result = await processRemotePdfWithRecipe(payload.pdfSource, payload.recipe);

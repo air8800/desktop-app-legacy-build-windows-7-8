@@ -79,6 +79,13 @@ async function readRootPagesCountBounded(filePath, fileSize) {
     const tailRead = await fh.read(tailBuf, 0, tailLen, fileSize - tailLen);
     const tailStr = tailBuf.subarray(0, tailRead.bytesRead).toString('latin1');
 
+    // Reject encrypted/password-protected trailers immediately on huge PDFs
+    if (/\/Encrypt\s+\d+\s+\d+\s+R\b|\/Encrypt\s*<</.test(tailStr)) {
+      const encErr = new Error('PDF_ENCRYPTED: This PDF is password-protected or locked.');
+      encErr.code = 'PDF_ENCRYPTED';
+      throw encErr;
+    }
+
     // Incremental updates append newer trailers at the end, so pick the LAST /Root reference
     const rootRe = /\/Root\s+(\d+)\s+(\d+)\s+R\b/g;
     let rootMatch = null;
@@ -107,18 +114,32 @@ async function readRootPagesCountBounded(filePath, fileSize) {
   }
 }
 
+async function loadUnlockedPdfDoc(bytes) {
+  const { PDFDocument } = require('pdf-lib');
+  try {
+    return await PDFDocument.load(bytes);
+  } catch (err) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('encrypt') || msg.includes('password')) {
+      const encErr = new Error('PDF_ENCRYPTED: This PDF is password-protected or locked.');
+      encErr.code = 'PDF_ENCRYPTED';
+      throw encErr;
+    }
+    throw err;
+  }
+}
+
 /**
  * Counts pages in a PDF safely without exhausting RAM or double-counting
- * incremental revisions on huge files (>25 MB).
+ * incremental revisions on huge files (>25 MB). Strictly rejects password-locked PDFs.
  */
 async function countPdfPagesFast(filePath, { reportedPagesHint = 0, largeThresholdBytes = DEFAULT_LARGE_PDF_THRESHOLD } = {}) {
   const stat = await fs.promises.stat(filePath);
   const statSize = stat.size || 0;
 
   if (statSize <= largeThresholdBytes) {
-    const { PDFDocument } = require('pdf-lib');
     const bytes = await fs.promises.readFile(filePath);
-    const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const doc = await loadUnlockedPdfDoc(bytes);
     return doc.getPageCount();
   }
 
@@ -132,13 +153,27 @@ async function countPdfPagesFast(filePath, { reportedPagesHint = 0, largeThresho
     return reportedPagesHint;
   }
 
-  const { PDFDocument } = require('pdf-lib');
   const bytes = await fs.promises.readFile(filePath);
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const doc = await loadUnlockedPdfDoc(bytes);
   return doc.getPageCount();
+}
+
+async function inspectPdfFast(filePath, options = {}) {
+  try {
+    const pageCount = await countPdfPagesFast(filePath, options);
+    return { pageCount, isEncrypted: false, error: null };
+  } catch (err) {
+    const isEncrypted = err?.code === 'PDF_ENCRYPTED' || /encrypt|password/i.test(String(err?.message || ''));
+    return {
+      pageCount: 0,
+      isEncrypted,
+      error: isEncrypted ? 'This PDF is password-protected or locked.' : (err?.message || 'Failed to read PDF')
+    };
+  }
 }
 
 module.exports = {
   countPdfPagesFast,
+  inspectPdfFast,
   readRootPagesCountBounded
 };

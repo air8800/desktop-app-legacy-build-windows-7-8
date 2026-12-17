@@ -29,6 +29,7 @@ import {
   isImportantOrOfficialDocument,
   loadPrintOrderIdSetting,
 } from '../utils/orderIdentification';
+import { loadUniversalMargin } from '../utils/printPreferences';
 
 interface PdfPreviewProps {
   fileUrl: string;
@@ -158,7 +159,9 @@ const PdfPreview: React.FC<PdfPreviewProps> = ({
   const [initialCropBeforeEdit, setInitialCropBeforeEdit] = useState<CropRect | null>(null);
   const [cropOverlayInitialCrop, setCropOverlayInitialCrop] = useState<CropRect | null>(null);
   const cropOverlayCurrentCropRef = useRef<CropRect | null>(null);
-  const [marginSetting, setMarginSetting] = useState<'off' | 'low' | 'normal'>(jobData?.margin || 'normal');
+  const [marginSetting, setMarginSetting] = useState<'off' | 'low' | 'normal'>(
+    () => jobData?.margin || loadUniversalMargin()
+  );
 
   // Live GPU preview state for smooth 60fps content scaling & zero-clipping single-page bitmap bounds
   const [draftContentScale, setDraftContentScale] = useState<number | null>(null);

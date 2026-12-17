@@ -127,6 +127,58 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
   const [cancellingJobs, setCancellingJobs] = useState<Set<string>>(new Set());
   const [processingJobs, setProcessingJobs] = useState<Set<string>>(new Set());
+  const [jobPrintErrors, setJobPrintErrors] = useState<Map<string, {
+    message: string;
+    isAntivirusBlocked?: boolean;
+    allowManualOverride?: boolean;
+    onRetryRaw?: () => void;
+  }>>(new Map());
+  const [openBundleInfoJobId, setOpenBundleInfoJobId] = useState<string | null>(null);
+
+  const clearJobPrintError = (jobId: string) => {
+    setJobPrintErrors(prev => {
+      if (!prev.has(jobId)) return prev;
+      const next = new Map(prev);
+      next.delete(jobId);
+      return next;
+    });
+  };
+
+  const recordJobPrintError = (jobId: string, errInfo: {
+    message: string;
+    isAntivirusBlocked?: boolean;
+    allowManualOverride?: boolean;
+    onRetryRaw?: () => void;
+  }) => {
+    setJobPrintErrors(prev => {
+      const next = new Map(prev);
+      next.set(jobId, errInfo);
+      return next;
+    });
+  };
+
+  const getBundledFiles = (job: PrintJob): Array<{ fileName: string; filePath: string; totalPages?: number; fileSizeMB?: string }> => {
+    const raw = (job.recipe as any)?.bundledFiles;
+    return Array.isArray(raw) ? raw.filter((f: any) => f && f.filePath) : [];
+  };
+
+  const resolveJobLocalFilePath = (job: PrintJob): string | undefined => {
+    const dlState = downloadStates.get(job.id);
+    let localPath =
+      downloadedFilePaths?.get(job.id) ||
+      (dlState?.status === 'completed' ? dlState.filePath : undefined) ||
+      dlState?.filePath ||
+      (job as any).file_path ||
+      (job as any).filePath;
+    if (!localPath && job.file_url?.startsWith('local-pdf:')) {
+      try {
+        const parsed = new URL(job.file_url);
+        const p = parsed.searchParams.get('path');
+        if (p) localPath = p;
+      } catch {}
+    }
+    return localPath;
+  };
   // Single-click "Print Now" phase tracking. Drives the button label so the
   // user sees Downloading -> Applying edits -> Printing without any popup.
   type PrintPhase = 'downloading' | 'applying_edits' | 'printing';
@@ -409,10 +461,56 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
               )}
 
               <div className="flex-1 min-w-0 space-y-2.5">
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <h3 className="font-medium text-[15.5px] leading-relaxed tracking-[0.015em] text-gray-900 dark:text-white truncate">
                     {truncateFilename(job.filename, 46)}
                   </h3>
+                  {(() => {
+                    const bundledFiles = getBundledFiles(job);
+                    if (bundledFiles.length <= 1) return null;
+                    const infoOpen = openBundleInfoJobId === job.id;
+                    return (
+                      <div className="relative inline-flex items-center">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-900/40 dark:text-indigo-300 dark:border-indigo-700">
+                          {bundledFiles.length} PDFs Combined
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenBundleInfoJobId(prev => prev === job.id ? null : job.id);
+                            }}
+                            className="inline-flex items-center justify-center rounded-full hover:bg-indigo-100 dark:hover:bg-indigo-800 p-0.5 transition-colors"
+                            title="Why are these PDFs kept separate?"
+                            aria-label="Combined PDF bundle info"
+                          >
+                            <Info className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-300" />
+                          </button>
+                        </span>
+                        {infoOpen && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute left-0 top-full mt-2 z-50 w-72 rounded-xl bg-white dark:bg-gray-800 border border-indigo-200 dark:border-indigo-700 shadow-xl p-3 text-left"
+                          >
+                            <div className="flex items-start justify-between gap-2 mb-1">
+                              <p className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                                Combined Order (RAM-Safe Mode)
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setOpenBundleInfoJobId(null)}
+                                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                            <p className="text-[11px] leading-relaxed text-gray-600 dark:text-gray-300">
+                              These PDFs were not merged into one giant file because merging large PDFs requires heavy RAM. Shared &quot;Apply to All Pages&quot; edits will apply to every file, and clicking Print sends all PDFs in this order together to the same printer.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {!(job.shop_id === 'whatsapp-local' || job.file_url?.startsWith('local-pdf:') || job.file_url?.startsWith('__whatsapp') || (job as any).is_downloading) && (
                     <DownloadIndicator
                       status={(downloadStates.get(job.id)?.status as any || 'idle')}
@@ -563,7 +661,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                   ) : (
                     <Printer className="h-4 w-4 mr-2" />
                   )}
-                  {isJobDownloading ? 'Waiting for File...' : 'Print Now'}
+                  {getBundledFiles(job).length > 1 ? `Print All (${getBundledFiles(job).length})` : isJobDownloading ? 'Waiting for File...' : 'Print Now'}
                 </button>
               ) : job.job_status === 'completed' && !isCancelled ? (
                 <button
@@ -601,6 +699,80 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
                     style={{ width: `${Math.max(4, pct)}%` }}
                   />
                 </div>
+              </div>
+            );
+          })()}
+
+          {(() => {
+            const bundledFiles = getBundledFiles(job);
+            if (bundledFiles.length <= 1) return null;
+            return (
+              <div className="bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-100 dark:border-indigo-900/40 rounded-xl px-3.5 py-2.5 space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                  Files included in this combined order ({bundledFiles.length})
+                </p>
+                <div className="space-y-1">
+                  {bundledFiles.map((bf, idx) => (
+                    <div key={`${job.id}-bf-${idx}`} className="flex items-center justify-between gap-2 text-xs text-gray-700 dark:text-gray-200 bg-white/80 dark:bg-gray-800/70 px-2.5 py-1.5 rounded-lg border border-indigo-100/70 dark:border-gray-700">
+                      <span className="truncate font-medium">
+                        {idx + 1}. {bf.fileName}
+                        {bf.totalPages ? ` (${bf.totalPages}p)` : ''}
+                        {bf.fileSizeMB ? ` · ${bf.fileSizeMB} MB` : ''}
+                      </span>
+                      {bf.filePath && bf.fileName?.toLowerCase().endsWith('.pdf') && (
+                        <button
+                          type="button"
+                          onClick={() => handlePreviewPdf(job, bf.filePath)}
+                          className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-300 hover:underline shrink-0"
+                        >
+                          Preview
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
+          {(() => {
+            const errInfo = jobPrintErrors.get(job.id);
+            if (!errInfo) return null;
+            return (
+              <div className="bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-800/60 rounded-xl px-4 py-3 space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                    <div className="text-xs text-red-800 dark:text-red-200 space-y-1">
+                      <p className="font-bold">
+                        {errInfo.isAntivirusBlocked ? 'Print Helper Blocked by Antivirus / Windows Security' : 'Print Halted to Prevent Misprint'}
+                      </p>
+                      <p className="leading-relaxed">{errInfo.message}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => clearJobPrintError(job.id)}
+                    className="text-red-400 hover:text-red-600 shrink-0"
+                    aria-label="Dismiss print error"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                {errInfo.allowManualOverride && errInfo.onRetryRaw && (
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearJobPrintError(job.id);
+                        errInfo.onRetryRaw?.();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors"
+                    >
+                      Print Original Anyway
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })()}
@@ -1003,6 +1175,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     }
 
     setPrintingJobs(prev => new Set(prev).add(job.id));
+    clearJobPrintError(job.id);
     setPrintOutput('');
     setShowPrintOutput(true);
 
@@ -1133,6 +1306,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     }
 
     setPrintingJobs(prev => new Set(prev).add(job.id));
+    clearJobPrintError(job.id);
     setPrintOutput('');
     setShowPrintOutput(true);
 
@@ -1209,22 +1383,17 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       // Check if it's a PDF file
       const isPdf = job.filename.toLowerCase().endsWith('.pdf');
 
-      // Check for locally cached file (WhatsApp or downloaded web job)
-      const downloadState = downloadStates.get(job.id);
-      let localFilePath =
-        downloadedFilePaths?.get(job.id) ||
-        (downloadState?.status === 'completed' ? downloadState.filePath : undefined) ||
-        downloadState?.filePath ||
-        (job as any).file_path ||
-        (job as any).filePath;
-      if (!localFilePath && job.file_url?.startsWith('local-pdf:')) {
+      // Resolve locally cached or already processed file path consistently
+      let localFilePath = resolveJobLocalFilePath(job);
+      if (!localFilePath && window.electron?.downloadGetPath) {
         try {
-          const parsed = new URL(job.file_url);
-          const p = parsed.searchParams.get('path');
-          if (p) localFilePath = p;
+          const r = await window.electron.downloadGetPath(job.id);
+          if (r.success && r.filePath) localFilePath = r.filePath;
         } catch {}
       }
-      const fileToUse = localFilePath || job.file_url;
+      const fileToUse = printOptions?.allowRawFallback
+        ? (localFilePath || job.file_url)
+        : (job.processed_file_path || localFilePath || job.file_url);
 
       if (localFilePath) {
         console.log('📁 Using cached local file for print:', localFilePath);
@@ -1236,28 +1405,47 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           ? (job.nup_orientation || 'landscape')
           : (selectedNupOrientation || job.nup_orientation || 'portrait');
 
-        // For PDFs, use the downloadAndPrintFile function with silent hybrid vector/duplex printing
-        const result = await window.electron.downloadAndPrintFile(
-          fileToUse,
-          job.filename,
-          printerName,
-          selectedCopies || job.copies,
-          selectedPaperSize || job.paper_size,
-          selectedColorMode || job.color_mode,
-          selectedPrintType || job.print_type,
-          effNupPages,
-          effNupOrientation,
-          buildOrderMarkPayload(job),
-          {
-            margin: marginSetting,
-            selectedPages: !job.processed_file_path && job.selected_pages?.length ? job.selected_pages : null,
-            fallbackFileUrl: localFilePath || job.file_url
-          }
-        );
+        const bundledFiles = getBundledFiles(job);
+        const dispatchTargets = bundledFiles.length > 1
+          ? bundledFiles.map(bf => ({ filePath: bf.filePath, fileName: bf.fileName }))
+          : [{ filePath: fileToUse, fileName: job.filename }];
 
-        if (!result.success) {
-          throw new Error(result.error || 'PDF printing failed');
+        let lastResult: any = null;
+        for (let bIdx = 0; bIdx < dispatchTargets.length; bIdx++) {
+          const target = dispatchTargets[bIdx];
+          const baseMark = buildOrderMarkPayload(job);
+          const effectiveMark = bIdx > 0 && baseMark?.orderIdentification === 'SEPARATE_SLIP'
+            ? { ...baseMark, orderIdentification: 'ON_PAGE' as const }
+            : baseMark;
+
+          const result = await window.electron.downloadAndPrintFile(
+            target.filePath,
+            target.fileName,
+            printerName,
+            selectedCopies || job.copies,
+            selectedPaperSize || job.paper_size,
+            selectedColorMode || job.color_mode,
+            selectedPrintType || job.print_type,
+            effNupPages,
+            effNupOrientation,
+            effectiveMark,
+            {
+              margin: marginSetting,
+              selectedPages: dispatchTargets.length === 1 && !job.processed_file_path && job.selected_pages?.length ? job.selected_pages : null,
+              fallbackFileUrl: bIdx === 0 ? (localFilePath || job.file_url) : target.filePath,
+              allowRawFallback: Boolean(printOptions?.allowRawFallback)
+            }
+          );
+
+          if (!result.success) {
+            const err: any = new Error(result.error || `PDF printing failed (${target.fileName})`);
+            err.isAntivirusBlocked = Boolean((result as any).isAntivirusBlocked);
+            err.allowManualOverride = Boolean((result as any).allowManualOverride);
+            throw err;
+          }
+          lastResult = result;
         }
+        const result = lastResult || { success: true, engine: printEngineLabel };
 
         setSpoolPollUntilMs(Date.now() + 45000);
         refreshPrinterQueues();
@@ -1315,13 +1503,22 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
         updatePrintJob(job.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
       }
 
-      setPrintOutput(prev => prev + `ERROR: ${error instanceof Error ? error.message : 'Unknown error'}\n\nPlease try again or use a different printer.`);
+      const msg = error instanceof Error ? error.message : 'Unknown error';
+      recordJobPrintError(job.id, {
+        message: msg,
+        isAntivirusBlocked: Boolean((error as any)?.isAntivirusBlocked),
+        allowManualOverride: Boolean((error as any)?.allowManualOverride),
+        onRetryRaw: (error as any)?.allowManualOverride
+          ? () => handlePrintJob(job, { ...printOptions, allowRawFallback: true })
+          : undefined
+      });
+      setPrintOutput(prev => prev + `ERROR: ${msg}\n\nPlease inspect alert on the order card.`);
 
       // Show error notification
       const event = new CustomEvent('show-notification', {
         detail: {
           type: 'error',
-          message: `Print failed: ${error instanceof Error ? error.message : 'Unknown error'}`
+          message: `Print failed: ${msg}`
         }
       });
       window.dispatchEvent(event);
@@ -1399,12 +1596,12 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
   }, [downloadStates, previewJobId, showPdfPreview]);
 
   // Handle PDF preview - Optimized for INSTANT response using local cache
-  const handlePreviewPdf = async (job: PrintJob) => {
+  const handlePreviewPdf = async (job: PrintJob, overrideLocalPath?: string) => {
     const clickTime = performance.now();
     console.log(`⚡ [PERF] Button Clicked at ${clickTime.toFixed(2)}ms`);
 
     // 1. Basic Validation (Sync, Fast)
-    if (!job.filename.toLowerCase().endsWith('.pdf')) {
+    if (!job.filename.toLowerCase().endsWith('.pdf') && !overrideLocalPath) {
       const event = new CustomEvent('show-notification', {
         detail: {
           type: 'error',
@@ -1422,9 +1619,13 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     const hasProcessed = !!(job.has_edits && job.recipe && job.processed_file_url);
     const needsProcessing = !hasProcessed && !!(job.has_edits && job.recipe && window.electron?.processPdfWithRecipe);
 
-    // Check if file is already downloaded locally
+    // Check if file is already downloaded locally (or explicit bundled sub-file override)
+    if (overrideLocalPath) {
+      setShowPdfPreview(`local-pdf://read?path=${encodeURIComponent(overrideLocalPath)}`);
+      return;
+    }
     const downloadState = downloadStates.get(job.id);
-    const localFilePath = downloadedFilePaths?.get(job.id) || (downloadState?.status === 'completed' ? downloadState.filePath : undefined) || (job as any).file_path;
+    const localFilePath = resolveJobLocalFilePath(job);
     const isDownloading = downloadState?.status === 'downloading';
 
     // Trigger download if file isn't downloaded yet (skip for whatsapp files as they are handled locally)
@@ -1666,6 +1867,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
       // Track print start & active printer for queue UI
       const wasCompleted = job.job_status === 'completed';
       const startTime = Date.now();
+      clearJobPrintError(job.id);
       setPrintingStartTimes(prev => new Map(prev).set(job.id, startTime));
       setPrintingJobs(prev => new Set(prev).add(job.id));
       if (printOptions.printerName) {
@@ -1747,7 +1949,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           }
         }
 
-        let fileToPrint = scanCleanPath || (job.job_status === 'completed' ? localFilePath : undefined) || job.processed_file_path || localFilePath || job.file_url;
+        let fileToPrint = scanCleanPath || job.processed_file_path || localFilePath || job.file_url;
 
         // Handle excluded pages and custom transformations by generating a temporary processed PDF
         const hasExclusions = printOptions.excludedPages && printOptions.excludedPages.length > 0;
@@ -1768,52 +1970,83 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           checkTransform(printOptions.contentOffsetY, 0) ||
           checkTransform(printOptions.contentCrop, null);
 
-        if (hasExclusions || hasTransformations) {
-          setPhase(job.id, 'applying_edits');
-          const recipeSource = scanCleanPath || localFilePath || job.processed_file_path;
-          if (window.electron?.processPdfWithRecipe && recipeSource) {
-            try {
-              const recipe = {
-                excludedPages: printOptions.excludedPages,
-                contentScale: printOptions.contentScale,
-                contentRotation: printOptions.contentRotation,
-                contentOffsetX: printOptions.contentOffsetX,
-                contentOffsetY: printOptions.contentOffsetY,
-                contentCrop: printOptions.contentCrop
-              };
-              const processResult = await window.electron.processPdfWithRecipe(recipeSource, recipe);
-              if (processResult && processResult.success && processResult.processedPath) {
-                fileToPrint = processResult.processedPath;
-                console.log('✅ Applied exclusions, new file path:', fileToPrint);
-              } else {
-                console.warn('⚠️ Transformations processing failed:', processResult?.error);
-              }
-            } catch (e) {
-              console.error('❌ Error processing transformations:', e);
+        const bundledFiles = getBundledFiles(job);
+        const isBundledOrder = bundledFiles.length > 1;
+        const targets = isBundledOrder
+          ? bundledFiles.map(bf => ({ filePath: bf.filePath, fileName: bf.fileName }))
+          : [{ filePath: fileToPrint, fileName: job.filename }];
+
+        let lastResult: any = null;
+        for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+          const t = targets[tIdx];
+          let currentTargetPath = t.filePath;
+          const shouldApplyRecipe =
+            tIdx === 0 ? (hasExclusions || hasTransformations) : hasTransformations;
+
+          if (shouldApplyRecipe) {
+            setPhase(job.id, 'applying_edits');
+            const recipeSource = isBundledOrder
+              ? t.filePath
+              : (scanCleanPath || localFilePath || job.processed_file_path);
+            if (!window.electron?.processPdfWithRecipe || !recipeSource) {
+              const err: any = new Error('Could not access source PDF to apply edits safely. Halted before printing.');
+              err.allowManualOverride = true;
+              throw err;
+            }
+            const recipe = {
+              excludedPages: tIdx === 0 ? printOptions.excludedPages : undefined,
+              contentScale: printOptions.contentScale,
+              contentRotation: printOptions.contentRotation,
+              contentOffsetX: printOptions.contentOffsetX,
+              contentOffsetY: printOptions.contentOffsetY,
+              contentCrop: printOptions.contentCrop
+            };
+            const processResult = await window.electron.processPdfWithRecipe(recipeSource, recipe);
+            if (processResult && processResult.success && processResult.processedPath) {
+              currentTargetPath = processResult.processedPath;
+            } else {
+              const err: any = new Error(
+                processResult?.error || `Failed to apply edits to ${t.fileName}. Halted to prevent misprint.`
+              );
+              err.allowManualOverride = true;
+              throw err;
             }
           }
-        }
 
-        setPhase(job.id, 'printing');
-        console.log('🖨️ Printing file:', fileToPrint);
+          setPhase(job.id, 'printing');
+          const baseMark = buildOrderMarkPayload(job, printOptions.printOrderId);
+          const effectiveMark = tIdx > 0 && baseMark?.orderIdentification === 'SEPARATE_SLIP'
+            ? { ...baseMark, orderIdentification: 'ON_PAGE' as const }
+            : baseMark;
 
-        const result = await window.electron.downloadAndPrintFile(
-          fileToPrint,
-          job.filename,
-          printOptions.printerName,
-          printOptions.copies,
-          printOptions.paperSize,
-          printOptions.colorMode,
-          printOptions.printType,
-          printOptions.nupPages,
-          printOptions.nupOrientation,
-          buildOrderMarkPayload(job, printOptions.printOrderId),
-          {
-            margin: printOptions.margin || marginSetting,
-            selectedPages: !job.processed_file_path && !hasExclusions && job.selected_pages?.length ? job.selected_pages : null,
-            fallbackFileUrl: localFilePath || job.file_url
+          const result = await window.electron.downloadAndPrintFile(
+            currentTargetPath,
+            t.fileName,
+            printOptions.printerName,
+            printOptions.copies,
+            printOptions.paperSize,
+            printOptions.colorMode,
+            printOptions.printType,
+            printOptions.nupPages,
+            printOptions.nupOrientation,
+            effectiveMark,
+            {
+              margin: printOptions.margin || marginSetting,
+              selectedPages: !isBundledOrder && !job.processed_file_path && !hasExclusions && job.selected_pages?.length ? job.selected_pages : null,
+              fallbackFileUrl: tIdx === 0 ? (localFilePath || job.file_url) : t.filePath,
+              allowRawFallback: Boolean((printOptions as any).allowRawFallback)
+            }
+          );
+
+          if (!result.success) {
+            const err: any = new Error(result.error || `Print failed on ${printOptions.printerName} (${t.fileName})`);
+            err.isAntivirusBlocked = Boolean((result as any).isAntivirusBlocked);
+            err.allowManualOverride = Boolean((result as any).allowManualOverride);
+            throw err;
           }
-        );
+          lastResult = result;
+        }
+        const result = lastResult || { success: true };
 
         setSpoolPollUntilMs(Date.now() + 45000);
         refreshPrinterQueues();
@@ -1853,10 +2086,19 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           (window.electron as any)?.markJobPending?.(job.id).catch(() => {});
           updatePrintJob(job.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
         }
+        const errMsg = error instanceof Error ? error.message : 'Unknown error';
+        recordJobPrintError(job.id, {
+          message: errMsg,
+          isAntivirusBlocked: Boolean((error as any)?.isAntivirusBlocked),
+          allowManualOverride: Boolean((error as any)?.allowManualOverride),
+          onRetryRaw: (error as any)?.allowManualOverride
+            ? () => handlePrintFromPreview(job)({ ...printOptions, allowRawFallback: true } as any)
+            : undefined
+        });
         window.dispatchEvent(new CustomEvent('show-notification', {
           detail: {
             type: 'error',
-            message: `Print error on ${printOptions.printerName}: ${error instanceof Error ? error.message : 'Unknown error'}`
+            message: `Print error on ${printOptions.printerName}: ${errMsg}`
           }
         }));
       } finally {
@@ -2005,6 +2247,7 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
     });
 
     const printStartTime = Date.now();
+    clearJobPrintError(originalJob.id);
     setPrintingStartTimes(prev => new Map(prev).set(originalJob.id, printStartTime));
     setPrintingJobs(prev => new Set(prev).add(originalJob.id));
     setActivePrinterByJobId(prev => new Map(prev).set(originalJob.id, printerName!));
@@ -2087,65 +2330,101 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
 
       if (isCancelled()) throw new Error('cancelled');
 
-      // Phase 2 - Apply recipe (skipped if already processed or no edits)
-      let phase2ProcessedPath: string | undefined;
-      if (needsRecipe && filePathToUse && window.electron.processPdfWithRecipe) {
-        setPhase(originalJob.id, 'applying_edits');
-        try {
+      // Phase 2 - Apply recipe & print single or bundled PDFs cleanly (strictly halt on any failure!)
+      const bundledFiles = getBundledFiles(originalJob);
+      const isBundledOrder = bundledFiles.length > 1;
+      const targets = isBundledOrder
+        ? bundledFiles.map(bf => ({ filePath: bf.filePath, fileName: bf.fileName }))
+        : [{ filePath: filePathToUse || originalJob.file_url, fileName: originalJob.filename }];
+
+      for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+        const target = targets[tIdx];
+        if (isCancelled()) throw new Error('cancelled');
+
+        let phase2ProcessedPath: string | undefined;
+        if (!isBundledOrder && needsRecipe && target.filePath && window.electron.processPdfWithRecipe) {
+          setPhase(originalJob.id, 'applying_edits');
           const effectiveRecipe = recipe
             ? { ...recipe, selectedPages: (recipe as any).selectedPages || originalJob.selected_pages }
             : { selectedPages: originalJob.selected_pages };
-          const result = await window.electron.processPdfWithRecipe(filePathToUse, effectiveRecipe);
+          const result = await window.electron.processPdfWithRecipe(target.filePath, effectiveRecipe);
           if (result.success && result.processedPath) {
             phase2ProcessedPath = result.processedPath;
             originalJob.processed_file_path = result.processedPath;
             if (result.processedUrl) originalJob.processed_file_url = result.processedUrl;
           } else {
-            console.warn('Recipe processing failed, printing original:', result.error);
-            window.dispatchEvent(new CustomEvent('show-notification', {
-              detail: { type: 'info', message: 'Could not apply edits, printing original file.' }
-            }));
+            const err: any = new Error(
+              result?.error || `Failed to prepare customer edits for ${target.fileName}. Halted to prevent misprint.`
+            );
+            err.allowManualOverride = true;
+            throw err;
           }
-        } catch (e) {
-          console.warn('processPdfWithRecipe threw, printing original:', e);
+        } else if (isBundledOrder && hasRecipeEdits && target.filePath && window.electron.processPdfWithRecipe) {
+          // For multi-PDF bundles, apply only shared/global Apply-to-All transformations safely to each file
+          setPhase(originalJob.id, 'applying_edits');
+          const sharedRecipe = {
+            contentScale: (recipe as any)?.contentScale,
+            contentRotation: (recipe as any)?.contentRotation,
+            contentOffsetX: (recipe as any)?.contentOffsetX,
+            contentOffsetY: (recipe as any)?.contentOffsetY,
+            contentCrop: (recipe as any)?.contentCrop,
+          };
+          const hasSharedTransforms = Object.values(sharedRecipe).some(v => v !== undefined && v !== null);
+          if (hasSharedTransforms) {
+            const result = await window.electron.processPdfWithRecipe(target.filePath, sharedRecipe);
+            if (result.success && result.processedPath) {
+              phase2ProcessedPath = result.processedPath;
+            } else {
+              const err: any = new Error(
+                result?.error || `Failed to apply shared edits to ${target.fileName}. Halted to prevent misprint.`
+              );
+              err.allowManualOverride = true;
+              throw err;
+            }
+          }
+        }
+
+        if (isCancelled()) throw new Error('cancelled');
+
+        setPhase(originalJob.id, 'printing');
+        const fileToPrint =
+          phase2ProcessedPath ||
+          (!isBundledOrder ? originalJob.processed_file_path : undefined) ||
+          target.filePath ||
+          originalJob.file_url;
+
+        const baseMark = buildOrderMarkPayload(originalJob);
+        const effectiveMark = tIdx > 0 && baseMark?.orderIdentification === 'SEPARATE_SLIP'
+          ? { ...baseMark, orderIdentification: 'ON_PAGE' as const }
+          : baseMark;
+
+        const result = await window.electron.downloadAndPrintFile(
+          fileToPrint,
+          target.fileName,
+          printerName,
+          copies,
+          paperSize,
+          colorMode,
+          printType,
+          nupPages,
+          nupOrientation,
+          effectiveMark,
+          {
+            margin: effectiveMargin,
+            selectedPages: !isBundledOrder && !phase2ProcessedPath && !hasProcessed && hasSelectedSubset ? originalJob.selected_pages : null,
+            fallbackFileUrl: tIdx === 0 ? (filePathToUse || originalJob.file_url) : target.filePath
+          }
+        );
+
+        if (!result.success) {
+          const err: any = new Error(result.error || `Print failed (${target.fileName})`);
+          err.isAntivirusBlocked = Boolean((result as any).isAntivirusBlocked);
+          err.allowManualOverride = Boolean((result as any).allowManualOverride);
+          throw err;
         }
       }
 
-      if (isCancelled()) throw new Error('cancelled');
-
-      // Phase 3 - Print
-      setPhase(originalJob.id, 'printing');
-
-      const fileToPrint =
-        phase2ProcessedPath ||
-        originalJob.processed_file_path ||
-        filePathToUse ||
-        originalJob.file_url;
-
-      const isPdf = originalJob.filename.toLowerCase().endsWith('.pdf');
-      console.log('Quick Print: sending', {
-        file: fileToPrint, printer: printerName, copies, paperSize, colorMode, printType, nupPages, nupOrientation
-      });
-
-      const result = await window.electron.downloadAndPrintFile(
-        fileToPrint,
-        originalJob.filename,
-        printerName,
-        copies,
-        paperSize,
-        colorMode,
-        printType,
-        nupPages,
-        nupOrientation,
-        buildOrderMarkPayload(originalJob),
-        {
-          margin: effectiveMargin,
-          selectedPages: !phase2ProcessedPath && !hasProcessed && hasSelectedSubset ? originalJob.selected_pages : null,
-          fallbackFileUrl: filePathToUse || originalJob.file_url
-        }
-      );
-
-      if (!result.success) throw new Error(result.error || 'Print failed');
+      const isPdf = originalJob.filename.toLowerCase().endsWith('.pdf') || targets.some(t => t.fileName?.toLowerCase().endsWith('.pdf'));
 
       setSpoolPollUntilMs(Date.now() + 45000);
       refreshPrinterQueues();
@@ -2172,6 +2451,14 @@ const JobList: React.FC<JobListProps> = ({ jobs, onMarkPrinted, onPrintStarted, 
           (window.electron as any)?.markJobPending?.(originalJob.id).catch(() => {});
           updatePrintJob(originalJob.id, { job_status: 'pending', updated_at: new Date().toISOString() }).catch(() => {});
         }
+        recordJobPrintError(originalJob.id, {
+          message: msg,
+          isAntivirusBlocked: Boolean((error as any)?.isAntivirusBlocked),
+          allowManualOverride: Boolean((error as any)?.allowManualOverride),
+          onRetryRaw: (error as any)?.allowManualOverride
+            ? () => handlePrintJob(originalJob, { printerName, allowRawFallback: true })
+            : undefined
+        });
         window.dispatchEvent(new CustomEvent('show-notification', {
           detail: { type: 'error', message: `Print failed: ${msg}` }
         }));

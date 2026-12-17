@@ -19,6 +19,7 @@ const supabase = createClient(supabaseUrl, supabaseKey);
 const ABORTED_IDLE_MS = 45 * 60 * 1000;          // Expire abandoned half-configured chats after 45m of inactivity
 const UNPAID_ORDER_EXPIRY_MS = 2 * 60 * 60 * 1000; // Expire unpaid payment-link orders after 2 hours
 const FOLLOWUP_WINDOW_MS = 2 * 60 * 60 * 1000;   // 2-hour unified Paid/Unpaid follow-up window
+const LARGE_PDF_MERGE_LIMIT_BYTES = 25 * 1024 * 1024; // Keep multi-PDFs >25 MB separate on disk to save RAM
 const UNPRINTED_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // Fallback cleanup for legacy unprinted jobs after 30 days
 const PRINTED_GRACE_MS = 30 * 60 * 1000;         // Keep recently printed PDFs for at least 30m (spooler + quick reprints)
 const PRINTED_MAX_AGE_MS = 24 * 60 * 60 * 1000;  // Delete printed PDFs older than 24h
@@ -855,28 +856,62 @@ class WhatsAppBot {
         }
     }
 
-    /** Promotes staged pendingAppendPath files into a standalone new print job cleanly. */
+    /** Promotes staged pendingAppendPath or pendingBundledFiles into a standalone new print job cleanly. */
     _buildNewJobFromPendingAppend(sourceJob, { reuseSettings = false, status = 'CONFIGURING', pollStep = 0 } = {}) {
-        if (!sourceJob?.pendingAppendPath || !fs.existsSync(sourceJob.pendingAppendPath)) {
+        const pendingBundled = Array.isArray(sourceJob?.pendingBundledFiles) ? sourceJob.pendingBundledFiles.filter(f => f?.filePath && fs.existsSync(f.filePath)) : [];
+        if (pendingBundled.length === 0 && (!sourceJob?.pendingAppendPath || !fs.existsSync(sourceJob.pendingAppendPath))) {
             return null;
         }
         const newJobId = require('crypto').randomUUID();
-        const filesCount = sourceJob.pendingFilesCount || 1;
-        const totalPages = sourceJob.pendingPagesCount || 1;
-        const newFileName = filesCount === 1
-            ? 'New_Order_File.pdf'
-            : `${filesCount}_Files_Merged.pdf`;
-        const newFilePath = path.join(this.tempDir, `${newJobId}_${newFileName}`);
-
-        try {
-            fs.renameSync(sourceJob.pendingAppendPath, newFilePath);
-        } catch {
-            fs.copyFileSync(sourceJob.pendingAppendPath, newFilePath);
-            this._safeUnlink(sourceJob.pendingAppendPath, 'moved to new order');
-        }
-
+        const filesCount = pendingBundled.length > 0 ? pendingBundled.length : (sourceJob.pendingFilesCount || 1);
+        const totalPages = pendingBundled.length > 0
+            ? pendingBundled.reduce((s, f) => s + (Number(f.totalPages) || 1), 0)
+            : (sourceJob.pendingPagesCount || 1);
+        let newFileName;
+        let newFilePath;
+        let movedBundled = null;
         let sizeBytes = 0;
-        try { sizeBytes = fs.statSync(newFilePath).size || 0; } catch {}
+
+        if (pendingBundled.length > 0) {
+            movedBundled = [];
+            for (let i = 0; i < pendingBundled.length; i++) {
+                const bf = pendingBundled[i];
+                const safeBase = path.basename(bf.fileName || `Document_${i + 1}.pdf`).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60);
+                const destPath = path.join(this.tempDir, `${newJobId}_part${i}_${safeBase}`);
+                try {
+                    fs.renameSync(bf.filePath, destPath);
+                } catch {
+                    fs.copyFileSync(bf.filePath, destPath);
+                    this._safeUnlink(bf.filePath, 'moved bundle part');
+                }
+                const fSize = bf.fileSizeBytes || (fs.existsSync(destPath) ? fs.statSync(destPath).size : 0);
+                sizeBytes += fSize;
+                movedBundled.push({
+                    fileName: bf.fileName || safeBase,
+                    filePath: destPath,
+                    totalPages: Number(bf.totalPages) || 1,
+                    fileSizeBytes: fSize,
+                    fileSizeMB: (fSize / (1024 * 1024)).toFixed(1)
+                });
+            }
+            newFilePath = movedBundled[0].filePath;
+            newFileName = movedBundled.length > 1
+                ? `${movedBundled[0].fileName} (+${movedBundled.length - 1} Combined)`
+                : movedBundled[0].fileName;
+        } else {
+            newFileName = filesCount === 1
+                ? 'New_Order_File.pdf'
+                : `${filesCount}_Files_Merged.pdf`;
+            newFilePath = path.join(this.tempDir, `${newJobId}_${newFileName}`);
+
+            try {
+                fs.renameSync(sourceJob.pendingAppendPath, newFilePath);
+            } catch {
+                fs.copyFileSync(sourceJob.pendingAppendPath, newFilePath);
+                this._safeUnlink(sourceJob.pendingAppendPath, 'moved to new order');
+            }
+            try { sizeBytes = fs.statSync(newFilePath).size || 0; } catch {}
+        }
 
         const copiedSettings = reuseSettings && sourceJob.settings
             ? {
@@ -901,6 +936,7 @@ class WhatsAppBot {
             fileName: newFileName,
             originalFileNames: copiedFileNames,
             filePath: newFilePath,
+            ...(movedBundled && movedBundled.length > 1 ? { bundledFiles: movedBundled } : {}),
             status,
             isDownloading: false,
             downloadProgress: 100,
@@ -918,6 +954,7 @@ class WhatsAppBot {
         };
 
         delete sourceJob.pendingAppendPath;
+        delete sourceJob.pendingBundledFiles;
         delete sourceJob.pendingPagesCount;
         delete sourceJob.pendingFilesCount;
         delete sourceJob.pendingOriginalFileNames;
@@ -928,6 +965,75 @@ class WhatsAppBot {
         this.jobs.set(newJobId, newJob);
         this._recordJobInSharedFilesHistory(newJob);
         return newJob;
+    }
+
+    _isEncryptedPdfError(err) {
+        if (!err) return false;
+        return err.code === 'PDF_ENCRYPTED' || /encrypt|password/i.test(String(err.message || err));
+    }
+
+    async _loadUnlockedPdfDoc(fileBytes) {
+        const { PDFDocument } = require('pdf-lib');
+        try {
+            return await PDFDocument.load(fileBytes);
+        } catch (err) {
+            if (this._isEncryptedPdfError(err)) {
+                const encErr = new Error('PDF_ENCRYPTED: Password-protected PDF is not supported.');
+                encErr.code = 'PDF_ENCRYPTED';
+                throw encErr;
+            }
+            throw err;
+        }
+    }
+
+    async _sendLockedPdfRejection(senderJid, fileNames = [], lang = 'en_mr') {
+        const namesText = Array.isArray(fileNames) && fileNames.length > 0
+            ? fileNames.filter(Boolean).slice(0, 3).map(n => `"${n}"`).join(', ')
+            : 'your PDF file';
+        const msg = lang === 'hi'
+            ? `❌ *लॉक / पासवर्ड वाली PDF फ़ाइल स्वीकार नहीं की जाती*\n\n${namesText} पासवर्ड से लॉक है या पढ़ी नहीं जा सकी।\nकृपया अपनी तरफ से पासवर्ड हटाकर अनलॉक PDF दोबारा भेजें।`
+            : `❌ *Password-Protected PDF Not Supported*\n\n${namesText} is password-locked or unreadable.\nPlease remove the password lock on your device and send the unlocked PDF again.\n\n────────────\n\n❌ *पासवर्डने लॉक केलेली PDF स्वीकारली जात नाही*\n\n${namesText} ही फाईल पासवर्डने लॉक आहे किंवा वाचता आली नाही.\nकृपया तुमच्याकडून पासवर्ड काढून अनलॉक केलेली PDF पुन्हा पाठवा.`;
+        await this.sendMessageWithTyping(senderJid, { text: msg }, 800).catch(() => {});
+    }
+
+    async _saveFileIntoBundle(dirPath, jobId, fileObj, partIndex) {
+        const safeName = path.basename(fileObj.originalFileName || `Document_${partIndex + 1}.pdf`)
+            .replace(/[^a-zA-Z0-9._-]/g, '_')
+            .slice(0, 60);
+        const destPath = path.join(dirPath, `${jobId}_b${Date.now().toString(36)}_${partIndex}_${safeName}`);
+        try {
+            fs.renameSync(fileObj.tempFilePath, destPath);
+        } catch {
+            fs.copyFileSync(fileObj.tempFilePath, destPath);
+            this._safeUnlink(fileObj.tempFilePath, 'copied into bundle');
+        }
+        const totalPages = await this._countPdfPagesFast(destPath, fileObj.reportedPages || 0);
+        let fileSizeBytes = 0;
+        try { fileSizeBytes = fs.statSync(destPath).size || 0; } catch {}
+        return {
+            fileName: fileObj.originalFileName || safeName,
+            filePath: destPath,
+            totalPages: Math.max(1, Number(totalPages) || 1),
+            fileSizeBytes,
+            fileSizeMB: (fileSizeBytes / (1024 * 1024)).toFixed(1)
+        };
+    }
+
+    _buildSupabaseRecipeJson(job) {
+        if (!job) return null;
+        const obj = {};
+        if (job.waQuotes && Object.keys(job.waQuotes).length > 0) {
+            obj.waQuotes = job.waQuotes;
+        }
+        if (Array.isArray(job.bundledFiles) && job.bundledFiles.length > 1) {
+            obj.bundledFiles = job.bundledFiles.map(bf => ({
+                fileName: bf.fileName,
+                filePath: bf.filePath,
+                totalPages: bf.totalPages,
+                fileSizeMB: bf.fileSizeMB
+            }));
+        }
+        return Object.keys(obj).length > 0 ? JSON.stringify(obj) : null;
     }
 
     _getPendingBatchForSender(sender) {
@@ -1053,6 +1159,7 @@ class WhatsAppBot {
         if (!job) return Promise.resolve();
         const totalPages = job.totalPages || 1;
         if (this.shopConfig && this.shopConfig.shopId) {
+            const recipeJson = this._buildSupabaseRecipeJson(job);
             const payload = {
                 id: job.id,
                 shop_id: this.shopConfig.shopId,
@@ -1066,7 +1173,8 @@ class WhatsAppBot {
                 paper_size: job.settings?.size || 'A4',
                 color_mode: (job.settings?.color === 'Color' || job.settings?.color === 'color') ? 'Color' : 'BW',
                 print_type: (String(job.settings?.sides || '').toLowerCase().includes('double')) ? 'Double' : 'Single',
-                copies: parseInt(job.settings?.copies) || 1
+                copies: parseInt(job.settings?.copies) || 1,
+                ...(recipeJson ? { recipe: recipeJson } : {})
             };
             return this._enqueueSupabaseJobOp(job.id, () =>
                 supabase.from('print_jobs').upsert(payload).select('shop_order_number').single().then(({ data, error }) => {
@@ -2004,9 +2112,24 @@ class WhatsAppBot {
                                 const sender = key.remoteJid;
                                 if (!sender || sender.endsWith('@g.us') || sender === 'status@broadcast') continue;
 
+                                if (!this._recentPollVotes) this._recentPollVotes = new Map();
+                                const voteDedupeKey = `${key.id}::${selectedOption}`;
+                                const nowTs = Date.now();
+                                const lastVotedAt = this._recentPollVotes.get(voteDedupeKey) || 0;
+                                if (nowTs - lastVotedAt < 12000) {
+                                    console.log(`[WA-DEBUG] Ignoring duplicate poll update event for ${voteDedupeKey}`);
+                                    continue;
+                                }
+                                this._recentPollVotes.set(voteDedupeKey, nowTs);
+                                if (this._recentPollVotes.size > 200) {
+                                    for (const [k, ts] of this._recentPollVotes.entries()) {
+                                        if (nowTs - ts > 60000) this._recentPollVotes.delete(k);
+                                    }
+                                }
+
                                 // Use robust isSameSender matching instead of fragile includes()
                                 const allConfiguring = Array.from(this.jobs.values()).filter(j => 
-                                    (j.status === 'CONFIGURING' || j.status === 'WAITING_FILES' || j.status === 'READY' || j.status === 'APPEND_CONFIRMATION') && 
+                                    (j.status === 'CONFIGURING' || j.status === 'WAITING_FILES' || j.status === 'READY' || j.status === 'APPEND_CONFIRMATION' || j.status === 'APPEND_WAITING') && 
                                     this.isSameSender(j.senderJid, sender)
                                 );
                                 const job = allConfiguring.length > 0 ? allConfiguring[allConfiguring.length - 1] : null;
@@ -2117,6 +2240,16 @@ class WhatsAppBot {
             if (ignoreJobId && id === ignoreJobId) continue;
             if (job?.filePath) active.add(this._normalizePath(job.filePath));
             if (job?.pendingAppendPath) active.add(this._normalizePath(job.pendingAppendPath));
+            if (Array.isArray(job?.bundledFiles)) {
+                for (const bf of job.bundledFiles) {
+                    if (bf?.filePath) active.add(this._normalizePath(bf.filePath));
+                }
+            }
+            if (Array.isArray(job?.pendingBundledFiles)) {
+                for (const bf of job.pendingBundledFiles) {
+                    if (bf?.filePath) active.add(this._normalizePath(bf.filePath));
+                }
+            }
         }
         for (const batch of [...this.pendingBatches.values(), ...this.inFlightBatches.values()]) {
             for (const f of batch?.files || []) {
@@ -2151,7 +2284,22 @@ class WhatsAppBot {
         if (job.pendingAppendPath && !activePaths.has(this._normalizePath(job.pendingAppendPath))) {
             this._safeUnlink(job.pendingAppendPath, reason ? `${reason} pending` : 'pending append');
         }
+        if (Array.isArray(job.bundledFiles)) {
+            for (const bf of job.bundledFiles) {
+                if (bf?.filePath && !activePaths.has(this._normalizePath(bf.filePath))) {
+                    this._safeUnlink(bf.filePath, reason ? `${reason} bundle` : 'bundle');
+                }
+            }
+        }
+        if (Array.isArray(job.pendingBundledFiles)) {
+            for (const bf of job.pendingBundledFiles) {
+                if (bf?.filePath && !activePaths.has(this._normalizePath(bf.filePath))) {
+                    this._safeUnlink(bf.filePath, reason ? `${reason} pending bundle` : 'pending bundle');
+                }
+            }
+        }
         delete job.pendingAppendPath;
+        delete job.pendingBundledFiles;
     }
 
     _pruneJobsInMemory() {
@@ -3116,7 +3264,23 @@ class WhatsAppBot {
         if (changed) {
             for (const item of paidJobs) {
                 const updatedJob = item?.id ? this.jobs.get(item.id) : null;
-                if (updatedJob) this._recordJobInSharedFilesHistory(updatedJob, { silent: true });
+                if (updatedJob) {
+                    this._recordJobInSharedFilesHistory(updatedJob, { silent: true });
+                    let parsedRecipe = item.recipe;
+                    if (typeof parsedRecipe === 'string') {
+                        try { parsedRecipe = JSON.parse(parsedRecipe); } catch { parsedRecipe = null; }
+                    }
+                    const splitRem = parsedRecipe?.splitRemainder;
+                    if (splitRem && Number(splitRem.remainingAmount) > 0 && !updatedJob._splitRemainderNotified) {
+                        updatedJob._splitRemainderNotified = true;
+                        const remText = updatedJob.lang === 'hi'
+                            ? `✓ आपका पहला पेमेंट (Rs ${Number(item.total_cost || splitRem.paidAmount || 0).toFixed(2)}) प्राप्त हो गया है।\nबाकी जोड़ी गई फ़ाइलों के लिए कृपया Rs ${Number(splitRem.remainingAmount).toFixed(2)} अलग से पे करें या नया ऑर्डर पूरा करें।`
+                            : `✓ Your earlier payment (Rs ${Number(item.total_cost || splitRem.paidAmount || 0).toFixed(2)}) succeeded for the original file.\nTo print the remaining newly-added file(s), please pay Rs ${Number(splitRem.remainingAmount).toFixed(2)} separately at the counter or start a fresh order for them.\n\n────────────\n\nतुमचे आधीच्या फाईलचे पेमेंट (Rs ${Number(item.total_cost || splitRem.paidAmount || 0).toFixed(2)}) पूर्ण झाले आहे. नंतर जोडलेल्या फाईल्ससाठी कृपया उर्वरित Rs ${Number(splitRem.remainingAmount).toFixed(2)} वेगळे भरा.`;
+                        if (updatedJob.senderJid) {
+                            this.sendMessageWithTyping(updatedJob.senderJid, { text: remText }, 800).catch(() => {});
+                        }
+                    }
+                }
             }
             this.saveSharedFilesHistory();
             this.broadcastSharedFilesHistory();
@@ -3143,7 +3307,7 @@ class WhatsAppBot {
         try {
             const { data, error } = await supabase
                 .from('print_jobs')
-                .select('id, payment_status, job_status, shop_order_number')
+                .select('id, payment_status, job_status, shop_order_number, total_cost, recipe')
                 .in('id', candidates);
             if (error || !Array.isArray(data)) return false;
 
@@ -3619,6 +3783,26 @@ class WhatsAppBot {
         } catch {}
     }
 
+    async _syncCostConfigsFromSupabase(shopId) {
+        if (!shopId) return;
+        try {
+            const { data, error } = await supabase
+                .from('cost_configs')
+                .select('*')
+                .eq('shop_id', shopId);
+            if (!error && Array.isArray(data) && data.length > 0) {
+                const normalized = data.map(c => this._normalizeCostConfig(c)).filter(Boolean);
+                if (normalized.length > 0) {
+                    this.shopConfig.costs = normalized;
+                    this.saveShopConfig();
+                    console.log(`[WA] Loaded ${normalized.length} cost configs directly from Supabase`);
+                }
+            }
+        } catch (e) {
+            console.warn('[WA] Cloud cost config sync skipped:', e?.message || e);
+        }
+    }
+
     /**
      * Called from main.js IPC handler instead of directly assigning shopConfig.
      * Enforces strict per-account session/job isolation when switching accounts.
@@ -3630,6 +3814,17 @@ class WhatsAppBot {
         const shopSwitched = Boolean(config.shopId && prev.shopId && config.shopId !== prev.shopId);
         const ownerSwitched = Boolean(config.ownerId && prev.ownerId && config.ownerId !== prev.ownerId);
         const accountSwitched = shopSwitched || ownerSwitched;
+
+        if (config.authSession?.access_token && config.authSession?.refresh_token) {
+            try {
+                await supabase.auth.setSession({
+                    access_token: config.authSession.access_token,
+                    refresh_token: config.authSession.refresh_token
+                });
+            } catch (authErr) {
+                console.warn('[WA] Auth session sync skipped:', authErr?.message || authErr);
+            }
+        }
 
         this.shopConfig = {
             shopId: config.shopId || (accountSwitched ? '' : (prev.shopId || '')),
@@ -3643,6 +3838,9 @@ class WhatsAppBot {
 
         if (this.shopConfig.shopId && (!Array.isArray(config.printers) || config.printers.length === 0)) {
             this._syncRealPrinterConfigsFromSupabase(this.shopConfig.shopId).catch(() => {});
+        }
+        if (this.shopConfig.shopId && (!Array.isArray(this.shopConfig.costs) || this.shopConfig.costs.length === 0)) {
+            this._syncCostConfigsFromSupabase(this.shopConfig.shopId).catch(() => {});
         }
 
         const targetKey = this._getConnectHistoryKey();
@@ -3671,6 +3869,13 @@ class WhatsAppBot {
             this.jobsFilePath = targetJobsPath;
             this.jobs.clear();
             this.loadJobs();
+            // Always reconcile paid statuses from Supabase BEFORE running/scheduling 2h unpaid expiry!
+            if (this.shopConfig.shopId) {
+                await Promise.race([
+                    this._syncPaidStatusesFromSupabase().catch(() => {}),
+                    new Promise((resolve) => setTimeout(resolve, 4000))
+                ]);
+            }
             this._rescheduleAllUnpaidExpiries();
             this.broadcastStatus();
             this.broadcastJobs();
@@ -4686,50 +4891,107 @@ class WhatsAppBot {
                         || job.status === 'APPEND_WAITING'
                     );
                     if (isFollowUpTarget) {
-                        let targetPdf;
                         if (!fs.existsSync(this.stagingDir)) fs.mkdirSync(this.stagingDir, { recursive: true });
-                        job.pendingAppendPath = job.pendingAppendPath || require('path').join(this.stagingDir, `pending_${job.id}.pdf`);
-                        if (fs.existsSync(job.pendingAppendPath)) {
-                            const existingBytes = fs.readFileSync(job.pendingAppendPath);
-                            targetPdf = await PDFDocument.load(existingBytes, { ignoreEncryption: true });
-                        } else {
-                            targetPdf = await PDFDocument.create();
+                        const incomingBytes = validFiles.reduce((sum, f) => {
+                            try { return sum + (fs.statSync(f.tempFilePath).size || 0); } catch { return sum; }
+                        }, 0);
+                        let existingPendingBytes = 0;
+                        if (Array.isArray(job.pendingBundledFiles)) {
+                            existingPendingBytes = job.pendingBundledFiles.reduce((s, f) => s + (Number(f.fileSizeBytes) || 0), 0);
+                        } else if (job.pendingAppendPath && fs.existsSync(job.pendingAppendPath)) {
+                            try { existingPendingBytes = fs.statSync(job.pendingAppendPath).size || 0; } catch {}
                         }
-                        
+
+                        const useLargeBundleMode =
+                            (Array.isArray(job.pendingBundledFiles) && job.pendingBundledFiles.length > 0) ||
+                            (Array.isArray(job.bundledFiles) && job.bundledFiles.length > 0) ||
+                            (existingPendingBytes + incomingBytes > LARGE_PDF_MERGE_LIMIT_BYTES);
+
                         let additionalPages = 0;
                         let mergedCount = 0;
                         const mergedNames = [];
-                        for (const file of validFiles) {
-                            try {
-                                const fileBytes = fs.readFileSync(file.tempFilePath);
-                                const srcDoc = await PDFDocument.load(fileBytes, { ignoreEncryption: true });
-                                const copiedPages = await targetPdf.copyPages(srcDoc, srcDoc.getPageIndices());
-                                copiedPages.forEach(p => targetPdf.addPage(p));
-                                additionalPages += srcDoc.getPageCount();
-                                mergedCount++;
-                                mergedNames.push(file.originalFileName);
-                            } catch (e) {
-                                console.error('[WA] Failed to merge file into pending batch PDF:', e);
-                                skippedFiles.push(file.originalFileName);
+                        const lockedSkippedFiles = [];
+
+                        if (useLargeBundleMode) {
+                            if (!Array.isArray(job.pendingBundledFiles)) {
+                                job.pendingBundledFiles = [];
+                                if (job.pendingAppendPath && fs.existsSync(job.pendingAppendPath)) {
+                                    job.pendingBundledFiles.push({
+                                        fileName: (job.pendingOriginalFileNames?.[0]) || path.basename(job.pendingAppendPath),
+                                        filePath: job.pendingAppendPath,
+                                        totalPages: job.pendingPagesCount || 1,
+                                        fileSizeBytes: existingPendingBytes,
+                                        fileSizeMB: (existingPendingBytes / (1024 * 1024)).toFixed(1)
+                                    });
+                                    delete job.pendingAppendPath;
+                                }
+                            }
+                            for (let fIdx = 0; fIdx < validFiles.length; fIdx++) {
+                                const file = validFiles[fIdx];
+                                try {
+                                    const entry = await this._saveFileIntoBundle(this.stagingDir, job.id, file, job.pendingBundledFiles.length);
+                                    job.pendingBundledFiles.push(entry);
+                                    additionalPages += entry.totalPages;
+                                    mergedCount++;
+                                    mergedNames.push(entry.fileName);
+                                } catch (e) {
+                                    console.error('[WA] Failed to stage large bundle file:', e);
+                                    this._safeUnlink(file.tempFilePath, 'locked or invalid staged bundle file');
+                                    if (this._isEncryptedPdfError(e)) lockedSkippedFiles.push(file.originalFileName);
+                                    else skippedFiles.push(file.originalFileName);
+                                }
+                            }
+                            cleanupTempFiles(validFiles);
+                        } else {
+                            let targetPdf;
+                            job.pendingAppendPath = job.pendingAppendPath || require('path').join(this.stagingDir, `pending_${job.id}.pdf`);
+                            if (fs.existsSync(job.pendingAppendPath)) {
+                                const existingBytes = fs.readFileSync(job.pendingAppendPath);
+                                targetPdf = await this._loadUnlockedPdfDoc(existingBytes);
+                            } else {
+                                targetPdf = await PDFDocument.create();
+                            }
+
+                            for (const file of validFiles) {
+                                try {
+                                    const fileBytes = fs.readFileSync(file.tempFilePath);
+                                    const srcDoc = await this._loadUnlockedPdfDoc(fileBytes);
+                                    const copiedPages = await targetPdf.copyPages(srcDoc, srcDoc.getPageIndices());
+                                    copiedPages.forEach(p => targetPdf.addPage(p));
+                                    additionalPages += srcDoc.getPageCount();
+                                    mergedCount++;
+                                    mergedNames.push(file.originalFileName);
+                                } catch (e) {
+                                    console.error('[WA] Failed to merge file into pending batch PDF:', e);
+                                    if (this._isEncryptedPdfError(e)) lockedSkippedFiles.push(file.originalFileName);
+                                    else skippedFiles.push(file.originalFileName);
+                                }
+                            }
+                            cleanupTempFiles(validFiles);
+
+                            if (mergedCount > 0) {
+                                const finalBuffer = await targetPdf.save();
+                                fs.writeFileSync(job.pendingAppendPath, finalBuffer);
+                            } else if (!fs.existsSync(job.pendingAppendPath)) {
+                                delete job.pendingAppendPath;
                             }
                         }
-                        cleanupTempFiles(validFiles);
 
                         job.isDownloading = this._hasOtherDownloadingBatchForJob(job.id, batch);
+                        if (lockedSkippedFiles.length > 0) {
+                            await this._sendLockedPdfRejection(batch.senderJid, lockedSkippedFiles, job.lang || 'en_mr');
+                        }
                         if (skippedFiles.length > 0) {
-                            await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Skipped unreadable or password-locked file(s): ${skippedFiles.join(', ')}. Please send an unlocked file.` });
+                            await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Skipped unreadable file(s): ${skippedFiles.join(', ')}. Please resend a valid PDF.` });
                         }
 
                         if (mergedCount === 0) {
-                            if (!fs.existsSync(job.pendingAppendPath)) delete job.pendingAppendPath;
                             this.saveJobs();
                             this.broadcastJobs();
                             batch.resolveDone?.(job.id);
                             return;
                         }
-                        
-                        const finalBuffer = await targetPdf.save();
-                        fs.writeFileSync(job.pendingAppendPath, finalBuffer);
+
                         job.pendingFilesCount = (job.pendingFilesCount || 0) + mergedCount;
                         job.pendingPagesCount = (job.pendingPagesCount || 0) + additionalPages;
                         job.pendingOriginalFileNames = this._appendUniqueFileNames(job.pendingOriginalFileNames, mergedNames);
@@ -4752,84 +5014,162 @@ class WhatsAppBot {
                                 this._scheduleMergeNoticeUpdate(job, batch.senderJid, { refreshConfirmPoll: false, delayMs: 1800 });
                             }
                         } else {
+                            const wasAlreadyConfirming = job.status === 'APPEND_CONFIRMATION';
                             job.status = 'APPEND_CONFIRMATION';
                             this.saveJobs();
                             this.broadcastJobs();
-                            await this._sendFollowUpPoll(job, batch.senderJid);
+                            if (!wasAlreadyConfirming) {
+                                await this._sendFollowUpPoll(job, batch.senderJid);
+                            } else {
+                                this._scheduleMergeNoticeUpdate(job, batch.senderJid, { refreshConfirmPoll: false, delayMs: 1500 });
+                            }
                         }
                         batch.resolveDone?.(job.id);
                         return;
                     }
 
-                    // Append to existing job (safely handle null filePath if parent download finished differently)
-                    let targetPdf;
+                    // Append to active job (keep >25 MB bundles separate on disk with shared edit support!)
                     const hasExistingFile = Boolean(job.filePath && fs.existsSync(job.filePath));
-                    if (hasExistingFile) {
-                        const existingBytes = fs.readFileSync(job.filePath);
-                        targetPdf = await PDFDocument.load(existingBytes, { ignoreEncryption: true });
-                    } else {
-                        targetPdf = await PDFDocument.create();
+                    const incomingBytes = validFiles.reduce((sum, f) => {
+                        try { return sum + (fs.statSync(f.tempFilePath).size || 0); } catch { return sum; }
+                    }, 0);
+                    let existingSize = 0;
+                    if (Array.isArray(job.bundledFiles) && job.bundledFiles.length > 0) {
+                        existingSize = job.bundledFiles.reduce((s, f) => s + (Number(f.fileSizeBytes) || 0), 0);
+                    } else if (hasExistingFile) {
+                        try { existingSize = fs.statSync(job.filePath).size || 0; } catch {}
                     }
-                    
+
+                    const appendAsSeparateBundle =
+                        (Array.isArray(job.bundledFiles) && job.bundledFiles.length > 0) ||
+                        (hasExistingFile && (existingSize + incomingBytes > LARGE_PDF_MERGE_LIMIT_BYTES));
+
                     let mergedCount = 0;
                     const mergedNames = [];
-                    for (const file of validFiles) {
-                        try {
-                            const fileBytes = fs.readFileSync(file.tempFilePath);
-                            const srcDoc = await PDFDocument.load(fileBytes, { ignoreEncryption: true });
-                            const copiedPages = await targetPdf.copyPages(srcDoc, srcDoc.getPageIndices());
-                            copiedPages.forEach(p => targetPdf.addPage(p));
-                            mergedCount++;
-                            mergedNames.push(file.originalFileName);
-                        } catch (e) {
-                            console.error('[WA] Failed to merge file into active batch PDF:', e);
-                            skippedFiles.push(file.originalFileName);
+                    const lockedSkippedFiles = [];
+
+                    if (appendAsSeparateBundle) {
+                        if (!Array.isArray(job.bundledFiles) || job.bundledFiles.length === 0) {
+                            const basePages = hasExistingFile
+                                ? (job._finalizedPages || job.totalPages || await this._countPdfPagesFast(job.filePath).catch(() => 1))
+                                : 0;
+                            job.bundledFiles = hasExistingFile
+                                ? [{
+                                    fileName: (job.originalFileNames?.[0]) || job.fileName || 'Document_1.pdf',
+                                    filePath: job.filePath,
+                                    totalPages: Math.max(1, Number(basePages) || 1),
+                                    fileSizeBytes: existingSize,
+                                    fileSizeMB: (existingSize / (1024 * 1024)).toFixed(1)
+                                }]
+                                : [];
+                        }
+                        for (let fIdx = 0; fIdx < validFiles.length; fIdx++) {
+                            const file = validFiles[fIdx];
+                            try {
+                                const entry = await this._saveFileIntoBundle(this.tempDir, job.id, file, job.bundledFiles.length);
+                                job.bundledFiles.push(entry);
+                                mergedCount++;
+                                mergedNames.push(entry.fileName);
+                            } catch (e) {
+                                console.error('[WA] Failed to add file to active bundle:', e);
+                                this._safeUnlink(file.tempFilePath, 'locked/invalid bundle file');
+                                if (this._isEncryptedPdfError(e)) lockedSkippedFiles.push(file.originalFileName);
+                                else skippedFiles.push(file.originalFileName);
+                            }
+                        }
+                        cleanupTempFiles(validFiles);
+                        if (mergedCount > 0 && job.bundledFiles.length > 0) {
+                            job._finalizedPages = job.bundledFiles.reduce((sum, f) => sum + (Number(f.totalPages) || 1), 0);
+                            job._mergedFilesCount = job.bundledFiles.length;
+                            job.originalFileNames = this._appendUniqueFileNames(job.originalFileNames, mergedNames);
+                            job.filePath = job.bundledFiles[0].filePath;
+                            job.fileName = job.bundledFiles.length > 1
+                                ? `${job.bundledFiles[0].fileName} (+${job.bundledFiles.length - 1} Combined)`
+                                : job.bundledFiles[0].fileName;
+                            const totalBundleBytes = job.bundledFiles.reduce((s, f) => s + (Number(f.fileSizeBytes) || 0), 0);
+                            job.downloadBytes = totalBundleBytes;
+                            job.totalBytes = totalBundleBytes;
+                        }
+                    } else {
+                        let targetPdf;
+                        if (hasExistingFile) {
+                            const existingBytes = fs.readFileSync(job.filePath);
+                            targetPdf = await this._loadUnlockedPdfDoc(existingBytes);
+                        } else {
+                            targetPdf = await PDFDocument.create();
+                        }
+
+                        for (const file of validFiles) {
+                            try {
+                                const fileBytes = fs.readFileSync(file.tempFilePath);
+                                const srcDoc = await this._loadUnlockedPdfDoc(fileBytes);
+                                const copiedPages = await targetPdf.copyPages(srcDoc, srcDoc.getPageIndices());
+                                copiedPages.forEach(p => targetPdf.addPage(p));
+                                mergedCount++;
+                                mergedNames.push(file.originalFileName);
+                            } catch (e) {
+                                console.error('[WA] Failed to merge file into active batch PDF:', e);
+                                if (this._isEncryptedPdfError(e)) lockedSkippedFiles.push(file.originalFileName);
+                                else skippedFiles.push(file.originalFileName);
+                            }
+                        }
+                        cleanupTempFiles(validFiles);
+
+                        if (mergedCount > 0) {
+                            job._finalizedPages = targetPdf.getPageCount();
+                            const prevMerged = hasExistingFile ? (job._mergedFilesCount ?? job.filesCount ?? 1) : 0;
+                            job._mergedFilesCount = prevMerged + mergedCount;
+                            job.originalFileNames = this._appendUniqueFileNames(job.originalFileNames, mergedNames);
+                            job.fileName = `${job._mergedFilesCount}_Files_Merged.pdf`;
+                            if (!job.filePath) {
+                                job.filePath = require('path').join(this.tempDir, `${job.id}_${job.fileName}`);
+                            }
+                            const finalBuffer = await targetPdf.save();
+                            fs.writeFileSync(job.filePath, finalBuffer);
                         }
                     }
-                    cleanupTempFiles(validFiles);
+
+                    if (lockedSkippedFiles.length > 0) {
+                        await this._sendLockedPdfRejection(batch.senderJid, lockedSkippedFiles, job.lang || 'en_mr');
+                    }
 
                     if (mergedCount === 0) {
                         job.isDownloading = this._hasOtherDownloadingBatchForJob(job.id, batch);
                         this.saveJobs();
                         this.broadcastJobs();
-                        await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Could not read ${skippedFiles.join(', ')}. If the PDF has a password, please unlock it and send again.` });
+                        if (skippedFiles.length > 0) {
+                            await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Could not read ${skippedFiles.join(', ')}. Please send a valid, unlocked PDF.` });
+                        }
                         batch.resolveDone?.(job.id);
                         return;
                     }
-                    
-                    job._finalizedPages = targetPdf.getPageCount();
-                    const prevMerged = hasExistingFile ? (job._mergedFilesCount ?? job.filesCount ?? 1) : 0;
-                    job._mergedFilesCount = prevMerged + mergedCount;
-                    job.originalFileNames = this._appendUniqueFileNames(job.originalFileNames, mergedNames);
-                    job.fileName = `${job._mergedFilesCount}_Files_Merged.pdf`;
-                    if (!job.filePath) {
-                        job.filePath = require('path').join(this.tempDir, `${job.id}_${job.fileName}`);
-                    }
-                    const finalBuffer = await targetPdf.save();
-                    fs.writeFileSync(job.filePath, finalBuffer);
+
                     job.isDownloading = this._hasOtherDownloadingBatchForJob(job.id, batch);
-                    if (!job.isDownloading) {
+                    if (!job.isDownloading && (!Array.isArray(job.bundledFiles) || job.bundledFiles.length === 0)) {
                         let mergedSize = 0;
                         try { mergedSize = fs.statSync(job.filePath).size || 0; } catch {}
                         job.downloadProgress = 100;
                         job.downloadBytes = mergedSize;
                         job.totalBytes = mergedSize;
+                    } else if (!job.isDownloading) {
+                        job.downloadProgress = 100;
                     }
                     this._refreshLiveJobMetrics(job);
                     job.updatedAt = Date.now();
 
                     const alreadyPaidJob = this._isLocallyPaid(job);
                     if (this.shopConfig && this.shopConfig.shopId) {
+                        const recipeJson = this._buildSupabaseRecipeJson(job);
                         const patchPayload = alreadyPaidJob
                             ? { filename: job.fileName }
-                            : { total_pages: job.totalPages, filename: job.fileName };
+                            : { total_pages: job.totalPages, filename: job.fileName, ...(recipeJson ? { recipe: recipeJson } : {}) };
                         this._enqueueSupabaseJobOp(job.id, () =>
                             supabase.from('print_jobs').update(patchPayload).eq('id', job.id)
                         ).catch(() => {});
                     }
 
                     if (skippedFiles.length > 0) {
-                        await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Skipped unreadable or password-locked file(s): ${skippedFiles.join(', ')}` });
+                        await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Skipped unreadable file(s): ${skippedFiles.join(', ')}` });
                     }
                     
                     const stillReceiving = job.isDownloading || Boolean(this._getPendingBatchForSender(batch.senderJid));
@@ -4879,8 +5219,11 @@ class WhatsAppBot {
             let mergedCount = 0;
             const finalizedNames = [];
 
+            let bundledEntries = null;
+            const lockedSkippedFiles = [];
+
             if (validFiles.length === 1) {
-                // Move streamed single file directly and count pages with bounded memory for large PDFs
+                // Move streamed single file directly and count pages cleanly (strictly rejecting locked PDFs)
                 const singlePath = validFiles[0].tempFilePath;
                 try {
                     totalPages = await this._countPdfPagesFast(singlePath, validFiles[0].reportedPages || 0);
@@ -4893,54 +5236,115 @@ class WhatsAppBot {
                         this.jobs.delete(batch.earlyJobId);
                         this.broadcastJobs();
                     }
-                    await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Could not read "${validFiles[0].originalFileName}". If it is password-locked or corrupted, please send an unlocked PDF.` });
+                    if (this._isEncryptedPdfError(e)) {
+                        await this._sendLockedPdfRejection(batch.senderJid, [validFiles[0].originalFileName], 'en_mr');
+                    } else {
+                        await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Could not read "${validFiles[0].originalFileName}". Please send an unlocked, valid PDF.` });
+                    }
                     batch.resolveDone?.(null);
                     return;
                 }
                 fs.renameSync(singlePath, filePath);
             } else {
-                finalFileName = `${validFiles.length}_Files_Merged.pdf`;
-                filePath = require('path').join(this.tempDir, `${jobId}_${finalFileName}`);
-                const mergedPdf = await PDFDocument.create();
-                
-                for (const file of validFiles) {
-                    try {
-                        const fileBytes = fs.readFileSync(file.tempFilePath);
-                        const srcDoc = await PDFDocument.load(fileBytes, { ignoreEncryption: true });
-                        const copiedPages = await mergedPdf.copyPages(srcDoc, srcDoc.getPageIndices());
-                        copiedPages.forEach(p => mergedPdf.addPage(p));
-                        mergedCount++;
-                        finalizedNames.push(file.originalFileName);
-                    } catch (e) {
-                        console.error('[WA] Failed to merge a file into batch PDF:', e);
-                        skippedFiles.push(file.originalFileName);
-                    }
-                }
-                cleanupTempFiles(validFiles);
+                const incomingBytes = validFiles.reduce((sum, f) => {
+                    try { return sum + (fs.statSync(f.tempFilePath).size || 0); } catch { return sum; }
+                }, 0);
 
-                if (mergedCount === 0) {
-                    if (batch.earlyJobId && this.jobs.has(batch.earlyJobId)) {
-                        this.jobs.delete(batch.earlyJobId);
-                        this.broadcastJobs();
+                if (incomingBytes > LARGE_PDF_MERGE_LIMIT_BYTES) {
+                    // Keep large multi-PDF batches separate on disk to prevent RAM exhaustion, priced together
+                    bundledEntries = [];
+                    for (let fIdx = 0; fIdx < validFiles.length; fIdx++) {
+                        const file = validFiles[fIdx];
+                        try {
+                            const entry = await this._saveFileIntoBundle(this.tempDir, jobId, file, fIdx);
+                            bundledEntries.push(entry);
+                            mergedCount++;
+                            finalizedNames.push(entry.fileName);
+                            totalPages += entry.totalPages;
+                        } catch (e) {
+                            console.error('[WA] Failed to prepare large bundle PDF:', e);
+                            this._safeUnlink(file.tempFilePath, 'locked/invalid bundle file');
+                            if (this._isEncryptedPdfError(e)) lockedSkippedFiles.push(file.originalFileName);
+                            else skippedFiles.push(file.originalFileName);
+                        }
                     }
-                    await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Could not read your PDF files (${skippedFiles.join(', ')}). If they are password-protected, please unlock and resend.` });
-                    batch.resolveDone?.(null);
-                    return;
+                    cleanupTempFiles(validFiles);
+
+                    if (lockedSkippedFiles.length > 0) {
+                        await this._sendLockedPdfRejection(batch.senderJid, lockedSkippedFiles, 'en_mr');
+                    }
+
+                    if (mergedCount === 0) {
+                        if (batch.earlyJobId && this.jobs.has(batch.earlyJobId)) {
+                            this.jobs.delete(batch.earlyJobId);
+                            this.broadcastJobs();
+                        }
+                        if (skippedFiles.length > 0) {
+                            await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Could not read your PDF files (${skippedFiles.join(', ')}).` });
+                        }
+                        batch.resolveDone?.(null);
+                        return;
+                    }
+
+                    filePath = bundledEntries[0].filePath;
+                    finalFileName = bundledEntries.length > 1
+                        ? `${bundledEntries[0].fileName} (+${bundledEntries.length - 1} Combined)`
+                        : bundledEntries[0].fileName;
+                } else {
+                    finalFileName = `${validFiles.length}_Files_Merged.pdf`;
+                    filePath = require('path').join(this.tempDir, `${jobId}_${finalFileName}`);
+                    const mergedPdf = await PDFDocument.create();
+
+                    for (const file of validFiles) {
+                        try {
+                            const fileBytes = fs.readFileSync(file.tempFilePath);
+                            const srcDoc = await this._loadUnlockedPdfDoc(fileBytes);
+                            const copiedPages = await mergedPdf.copyPages(srcDoc, srcDoc.getPageIndices());
+                            copiedPages.forEach(p => mergedPdf.addPage(p));
+                            mergedCount++;
+                            finalizedNames.push(file.originalFileName);
+                        } catch (e) {
+                            console.error('[WA] Failed to merge a file into batch PDF:', e);
+                            if (this._isEncryptedPdfError(e)) lockedSkippedFiles.push(file.originalFileName);
+                            else skippedFiles.push(file.originalFileName);
+                        }
+                    }
+                    cleanupTempFiles(validFiles);
+
+                    if (lockedSkippedFiles.length > 0) {
+                        await this._sendLockedPdfRejection(batch.senderJid, lockedSkippedFiles, 'en_mr');
+                    }
+
+                    if (mergedCount === 0) {
+                        if (batch.earlyJobId && this.jobs.has(batch.earlyJobId)) {
+                            this.jobs.delete(batch.earlyJobId);
+                            this.broadcastJobs();
+                        }
+                        if (skippedFiles.length > 0) {
+                            await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Could not read your PDF files (${skippedFiles.join(', ')}). Please send unlocked PDFs.` });
+                        }
+                        batch.resolveDone?.(null);
+                        return;
+                    }
+                    if (mergedCount !== validFiles.length) {
+                        finalFileName = `${mergedCount}_Files_Merged.pdf`;
+                    }
+                    totalPages = mergedPdf.getPageCount();
+                    const finalBuffer = await mergedPdf.save();
+                    fs.writeFileSync(filePath, finalBuffer);
                 }
-                if (mergedCount !== validFiles.length) {
-                    finalFileName = `${mergedCount}_Files_Merged.pdf`;
-                }
-                totalPages = mergedPdf.getPageCount();
-                const finalBuffer = await mergedPdf.save();
-                fs.writeFileSync(filePath, finalBuffer);
             }
 
             if (skippedFiles.length > 0) {
-                await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Skipped unreadable/locked file(s): ${skippedFiles.join(', ')}` });
+                await this.sendMessageWithTyping(batch.senderJid, { text: `Note: Skipped unreadable file(s): ${skippedFiles.join(', ')}` });
             }
 
             let actualSize = 0;
-            try { actualSize = fs.statSync(filePath).size || 0; } catch {}
+            if (Array.isArray(bundledEntries) && bundledEntries.length > 0) {
+                actualSize = bundledEntries.reduce((s, f) => s + (Number(f.fileSizeBytes) || 0), 0);
+            } else {
+                try { actualSize = fs.statSync(filePath).size || 0; } catch {}
+            }
 
             const existingEarlyJob = this.jobs.get(jobId);
             const alreadyPolledEarly = Boolean(existingEarlyJob?.earlyPollSent);
@@ -4966,6 +5370,9 @@ class WhatsAppBot {
             job.fileName = finalFileName;
             job.originalFileNames = this._appendUniqueFileNames(job.originalFileNames, finalizedNames);
             job.filePath = filePath;
+            if (Array.isArray(bundledEntries) && bundledEntries.length > 1) {
+                job.bundledFiles = bundledEntries;
+            }
             job._finalizedPages = totalPages;
             job._mergedFilesCount = mergedCount;
             job.isDownloading = this._hasOtherDownloadingBatchForJob(jobId, batch);
@@ -5107,40 +5514,117 @@ class WhatsAppBot {
 
             if (isMergeChoice) {
                 if (!paid) {
-                    // Unpaid order -> merge staged files directly into previous job and send ONLY updated payment link
+                    // Unpaid order -> merge staged files (or combine as separate bundle entries if >25 MB) & issue updated link
                     try {
-                        const { PDFDocument } = require('pdf-lib');
-                        let targetPdf;
-                        if (job.filePath && fs.existsSync(job.filePath)) {
-                            const existingBytes = fs.readFileSync(job.filePath);
-                            targetPdf = await PDFDocument.load(existingBytes, { ignoreEncryption: true });
+                        const pendingBundled = Array.isArray(job.pendingBundledFiles) ? job.pendingBundledFiles.filter(f => f?.filePath && fs.existsSync(f.filePath)) : [];
+                        const hasPendingSingle = Boolean(job.pendingAppendPath && fs.existsSync(job.pendingAppendPath));
+                        const hasExistingFile = Boolean(job.filePath && fs.existsSync(job.filePath));
+                        let existingSize = 0;
+                        if (Array.isArray(job.bundledFiles) && job.bundledFiles.length > 0) {
+                            existingSize = job.bundledFiles.reduce((s, f) => s + (Number(f.fileSizeBytes) || 0), 0);
+                        } else if (hasExistingFile) {
+                            try { existingSize = fs.statSync(job.filePath).size || 0; } catch {}
+                        }
+                        let pendingSize = pendingBundled.reduce((s, f) => s + (Number(f.fileSizeBytes) || 0), 0);
+                        if (hasPendingSingle) {
+                            try { pendingSize += fs.statSync(job.pendingAppendPath).size || 0; } catch {}
+                        }
+
+                        const combineAsBundle =
+                            pendingBundled.length > 0 ||
+                            (Array.isArray(job.bundledFiles) && job.bundledFiles.length > 0) ||
+                            (existingSize + pendingSize > LARGE_PDF_MERGE_LIMIT_BYTES);
+
+                        if (combineAsBundle) {
+                            if (!Array.isArray(job.bundledFiles) || job.bundledFiles.length === 0) {
+                                job.bundledFiles = hasExistingFile
+                                    ? [{
+                                        fileName: (job.originalFileNames?.[0]) || job.fileName || 'Document_1.pdf',
+                                        filePath: job.filePath,
+                                        totalPages: job.totalPages || 1,
+                                        fileSizeBytes: existingSize,
+                                        fileSizeMB: (existingSize / (1024 * 1024)).toFixed(1)
+                                    }]
+                                    : [];
+                            }
+                            if (pendingBundled.length > 0) {
+                                for (let i = 0; i < pendingBundled.length; i++) {
+                                    const bf = pendingBundled[i];
+                                    const safeBase = path.basename(bf.fileName || `Part_${i + 1}.pdf`).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60);
+                                    const destPath = path.join(this.tempDir, `${job.id}_b${Date.now().toString(36)}_${i}_${safeBase}`);
+                                    try { fs.renameSync(bf.filePath, destPath); } catch {
+                                        fs.copyFileSync(bf.filePath, destPath);
+                                        this._safeUnlink(bf.filePath, 'merged pending bundle');
+                                    }
+                                    job.bundledFiles.push({
+                                        fileName: bf.fileName,
+                                        filePath: destPath,
+                                        totalPages: bf.totalPages || 1,
+                                        fileSizeBytes: bf.fileSizeBytes || 0,
+                                        fileSizeMB: bf.fileSizeMB || ((bf.fileSizeBytes || 0) / (1024 * 1024)).toFixed(1)
+                                    });
+                                }
+                                delete job.pendingBundledFiles;
+                            } else if (hasPendingSingle) {
+                                const safeBase = path.basename((job.pendingOriginalFileNames?.[0]) || `Added_${job.bundledFiles.length + 1}.pdf`).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60);
+                                const destPath = path.join(this.tempDir, `${job.id}_b${Date.now().toString(36)}_${safeBase}`);
+                                try { fs.renameSync(job.pendingAppendPath, destPath); } catch {
+                                    fs.copyFileSync(job.pendingAppendPath, destPath);
+                                    this._safeUnlink(job.pendingAppendPath, 'merged pending into bundle');
+                                }
+                                delete job.pendingAppendPath;
+                                job.bundledFiles.push({
+                                    fileName: (job.pendingOriginalFileNames?.[0]) || safeBase,
+                                    filePath: destPath,
+                                    totalPages: job.pendingPagesCount || 1,
+                                    fileSizeBytes: pendingSize,
+                                    fileSizeMB: (pendingSize / (1024 * 1024)).toFixed(1)
+                                });
+                            }
+
+                            job.filePath = job.bundledFiles[0].filePath;
+                            job.totalPages = job.bundledFiles.reduce((s, f) => s + (Number(f.totalPages) || 1), 0);
+                            job._mergedFilesCount = job.bundledFiles.length;
+                            job.filesCount = job.bundledFiles.length;
+                            job.fileName = job.bundledFiles.length > 1
+                                ? `${job.bundledFiles[0].fileName} (+${job.bundledFiles.length - 1} Combined)`
+                                : job.bundledFiles[0].fileName;
+                            const totalBytes = job.bundledFiles.reduce((s, f) => s + (Number(f.fileSizeBytes) || 0), 0);
+                            job.downloadBytes = totalBytes;
+                            job.totalBytes = totalBytes;
                         } else {
-                            targetPdf = await PDFDocument.create();
-                        }
+                            let targetPdf;
+                            if (hasExistingFile) {
+                                const existingBytes = fs.readFileSync(job.filePath);
+                                targetPdf = await this._loadUnlockedPdfDoc(existingBytes);
+                            } else {
+                                targetPdf = await PDFDocument.create();
+                            }
 
-                        if (job.pendingAppendPath && fs.existsSync(job.pendingAppendPath)) {
-                            const existingPendingBytes = fs.readFileSync(job.pendingAppendPath);
-                            const srcDoc = await PDFDocument.load(existingPendingBytes, { ignoreEncryption: true });
-                            const copiedPages = await targetPdf.copyPages(srcDoc, srcDoc.getPageIndices());
-                            copiedPages.forEach(p => targetPdf.addPage(p));
-                            this._safeUnlink(job.pendingAppendPath, 'merged into unpaid job');
-                            delete job.pendingAppendPath;
-                        }
+                            if (hasPendingSingle) {
+                                const existingPendingBytes = fs.readFileSync(job.pendingAppendPath);
+                                const srcDoc = await this._loadUnlockedPdfDoc(existingPendingBytes);
+                                const copiedPages = await targetPdf.copyPages(srcDoc, srcDoc.getPageIndices());
+                                copiedPages.forEach(p => targetPdf.addPage(p));
+                                this._safeUnlink(job.pendingAppendPath, 'merged into unpaid job');
+                                delete job.pendingAppendPath;
+                            }
 
-                        const addedFiles = job.pendingFilesCount || 1;
-                        const prevMerged = job._mergedFilesCount ?? job.filesCount ?? 1;
-                        job._mergedFilesCount = prevMerged + addedFiles;
-                        job.filesCount = job._mergedFilesCount;
-                        job.fileName = `${job.filesCount}_Files_Merged.pdf`;
-                        job.totalPages = targetPdf.getPageCount();
-                        if (!job.filePath) {
-                            job.filePath = path.join(this.tempDir, `${job.id}_${job.fileName}`);
-                        }
+                            const addedFiles = job.pendingFilesCount || 1;
+                            const prevMerged = job._mergedFilesCount ?? job.filesCount ?? 1;
+                            job._mergedFilesCount = prevMerged + addedFiles;
+                            job.filesCount = job._mergedFilesCount;
+                            job.fileName = `${job.filesCount}_Files_Merged.pdf`;
+                            job.totalPages = targetPdf.getPageCount();
+                            if (!job.filePath) {
+                                job.filePath = path.join(this.tempDir, `${job.id}_${job.fileName}`);
+                            }
 
-                        const finalBuffer = await targetPdf.save();
-                        fs.writeFileSync(job.filePath, finalBuffer);
-                        job.downloadBytes = finalBuffer.length;
-                        job.totalBytes = finalBuffer.length;
+                            const finalBuffer = await targetPdf.save();
+                            fs.writeFileSync(job.filePath, finalBuffer);
+                            job.downloadBytes = finalBuffer.length;
+                            job.totalBytes = finalBuffer.length;
+                        }
 
                         delete job.pendingPagesCount;
                         delete job.pendingFilesCount;
@@ -5153,11 +5637,15 @@ class WhatsAppBot {
                         this._recordJobInSharedFilesHistory(job);
                         this.saveJobs();
                         this.broadcastJobs();
-                        console.log(`[WA] Merged follow-up files into unpaid job ${job.id}, sending updated payment link`);
+                        console.log(`[WA] Combined follow-up files into unpaid job ${job.id}, sending updated payment link`);
                         await this._sendPaymentLinkDirect(job, sender);
                     } catch (err) {
                         console.error('[WA] Failed to process unpaid follow-up merge:', err);
-                        await this.sendMessageWithTyping(sender, { text: "Unable to add files to the order right now. Please try again." });
+                        if (this._isEncryptedPdfError(err)) {
+                            await this._sendLockedPdfRejection(sender, job.pendingOriginalFileNames || [], job.lang || 'en_mr');
+                        } else {
+                            await this.sendMessageWithTyping(sender, { text: "Unable to add files to the order right now. Please try again." });
+                        }
                     }
                 } else {
                     // Already Paid -> preserve paid job untouched; create new order with same print settings and send new bill
@@ -5718,12 +6206,37 @@ class WhatsAppBot {
             return;
         }
 
+        const filesCountFinal = job._mergedFilesCount || job.filesCount || 1;
+        const quoteId = 'q' + Date.now().toString(36) + require('crypto').randomUUID().slice(0, 4);
+        if (!job.waQuotes || typeof job.waQuotes !== 'object') {
+            job.waQuotes = {};
+        }
+        job.waQuotes[quoteId] = {
+            quoteId,
+            expectedCost: finalCost,
+            amount: finalCost,
+            pages: job.totalPages || 1,
+            totalPages: job.totalPages || 1,
+            totalSheetPages,
+            filesCount: filesCountFinal,
+            fileName: job.fileName || 'image.pdf',
+            coveredFiles: Array.isArray(job.bundledFiles) && job.bundledFiles.length > 1
+                ? job.bundledFiles.map(bf => ({ fileName: bf.fileName, filename: bf.fileName, totalPages: bf.totalPages }))
+                : [{ fileName: job.fileName || 'image.pdf', filename: job.fileName || 'image.pdf', totalPages: job.totalPages || 1 }],
+            ...(Array.isArray(job.bundledFiles) && job.bundledFiles.length > 1
+                ? { bundledFiles: job.bundledFiles.map(bf => ({ fileName: bf.fileName, totalPages: bf.totalPages })) }
+                : {}),
+            createdAt: Date.now()
+        };
+
         job.totalCost = finalCost;
         job.updatedAt = Date.now();
         this.broadcastJobs();
-        console.log(`[WA-PAY] 💰 Cost calculated: Rs ${finalCost.toFixed(2)} (time: ${Date.now() - startTime}ms)`);
+        console.log(`[WA-PAY] 💰 Cost calculated: Rs ${finalCost.toFixed(2)} (quote ${quoteId}, time: ${Date.now() - startTime}ms)`);
 
-        // Serialized SUPABASE UPSERT so rows created while large files still download exist immediately with order number
+        const recipeJson = this._buildSupabaseRecipeJson(job);
+
+        // Serialized SUPABASE UPSERT so quote snapshots + bundled files match payment verification & dashboard cleanly
         if (this.shopConfig && this.shopConfig.shopId) {
             try {
                 const upsertPayload = {
@@ -5741,7 +6254,8 @@ class WhatsAppBot {
                     copies: parseInt(job.settings?.copies) || 1,
                     pages_per_sheet: job.settings?.pages_per_sheet || 1,
                     has_edits: job.settings?.needsEdit === true,
-                    total_pages: job.totalPages || 1
+                    total_pages: job.totalPages || 1,
+                    ...(recipeJson ? { recipe: recipeJson } : {})
                 };
                 const { data, error } = await this._enqueueSupabaseJobOp(job.id, () =>
                     supabase.from('print_jobs').upsert(upsertPayload).select('shop_order_number').single()
@@ -5781,12 +6295,11 @@ class WhatsAppBot {
         const editNote = needsEdit
             ? (isHindi ? "नोट: एडिट रिक्वेस्ट दुकान तक भेज दी गई है।\n\n" : "Note: Your edit request has been shared with the shop.\n\n")
             : "";
-        const rUrl = `https://printget.in/api/wa-pay?jobId=${job.id}&t=${Date.now()}`;
-        const filesCountFinal = job._mergedFilesCount || job.filesCount || 1;
+        const rUrl = `https://printget.in/api/wa-pay?jobId=${job.id}&q=${quoteId}&t=${Date.now()}`;
 
         const msg = isHindi
-            ? `✓ *ऑर्डर कन्फर्म*   ·   ${displayId}\n\n${editNote}*ऑर्डर विवरण*\n• फ़ाइलें: ${filesCountFinal}\n• कुल पेज: ${totalSheetPages}\n• कुल राशि: *Rs ${finalCost.toFixed(2)}*\n\nपेमेंट होते ही आपका प्रिंट शुरू हो जाएगा और आप पेमेंट पेज पर लाइव स्टेटस देख सकते हैं।`
-            : `✓ *Order Confirmed*   ·   ${displayId}\n\n${editNote}*Order Details*\n• Files: ${filesCountFinal}\n• Pages: ${totalSheetPages}\n• Total Cost: *Rs ${finalCost.toFixed(2)}*\n\nAfter payment, your printing will start and you can track your live print status on the payment page.\n\nपेमेंट पूर्ण होताच तुमची प्रिंटिंग सुरू होईल आणि पेमेंट पेजवर लाईव्ह स्टेटस पाहता येईल.`;
+            ? `✓ *ऑर्डर कन्फर्म*   ·   ${displayId}\n\n${editNote}*ऑर्डर विवरण*\n• फ़ाइलें: ${filesCountFinal}\n• कुल पेज: ${totalSheetPages}\n• कुल राशि: *Rs ${finalCost.toFixed(2)}*\n\nपेमेंट लिंक:\n${rUrl}\n\nपेमेंट होते ही आपका प्रिंट शुरू हो जाएगा और आप पेमेंट पेज पर लाइव स्टेटस देख सकते हैं।`
+            : `✓ *Order Confirmed*   ·   ${displayId}\n\n${editNote}*Order Details*\n• Files: ${filesCountFinal}\n• Pages: ${totalSheetPages}\n• Total Cost: *Rs ${finalCost.toFixed(2)}*\n\nPayment Link:\n${rUrl}\n\nAfter payment, your printing will start and you can track your live print status on the payment page.\n\nपेमेंट पूर्ण होताच तुमची प्रिंटिंग सुरू होईल आणि पेमेंट पेजवर लाईव्ह स्टेटस पाहता येईल.`;
 
         const linkPreview = await this._buildPaymentBannerLinkPreview(rUrl, displayId, finalCost, job.lang || 'en_mr');
 

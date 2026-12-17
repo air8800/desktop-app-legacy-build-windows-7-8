@@ -10,17 +10,15 @@ const {
     degrees,
     PDFName,
     PDFNumber,
-    PDFArray,
     PDFOperator,
-    PDFContentStream,
+    pushGraphicsState,
+    popGraphicsState,
     asPDFNumber
 } = require('pdf-lib');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const https = require('https');
-const http = require('http');
 
 const TEMP_DIR = path.join(os.tmpdir(), 'xerox-processed-pdfs');
 
@@ -97,182 +95,244 @@ function calculateTransformMatrix(rotation, scale, crop, origW, origH, pageW, pa
 }
 
 /**
- * Apply transformations directly to the page using CTM (Current Transformation Matrix)
- * This modifies the existing content stream.
+ * Renders an edited page into outputDoc via an isolated vector Form XObject so:
+ * - Non-zero CropBox / MediaBox (x, y) origins & bounds are honored accurately
+ * - Intrinsic page /Rotate (90, 180, 270) is normalized cleanly into UI upright space
+ * - CTM stacking never leaks into/out of unbalanced source content streams
  */
-function applyPageTransforms(page, recipePage, doc) {
-    const transforms = recipePage.transforms || {};
-    const mediaBox = page.getMediaBox();
-    const origW = mediaBox.width;
-    const origH = mediaBox.height;
-    const pageX = mediaBox.x;
-    const pageY = mediaBox.y;
+async function buildTransformedPageCopy(outputDoc, srcPage, transforms) {
+    const cropBox = typeof srcPage.getCropBox === 'function' ? srcPage.getCropBox() : srcPage.getMediaBox();
+    const rawX = cropBox.x || 0;
+    const rawY = cropBox.y || 0;
+    const rawW = Math.max(1, cropBox.width);
+    const rawH = Math.max(1, cropBox.height);
+    const intrinsicAngle = (((srcPage.getRotation()?.angle || 0) % 360) + 360) % 360;
 
-    const rotation = transforms.rotation || 0;
-    const scale = (transforms.scale || 100) / 100;
-    const offsetX = transforms.offsetX || 0;
-    const offsetY = transforms.offsetY || 0;
-    const crop = transforms.crop;
-    const fitCropToPage = recipePage.fitCropToPage !== false;
+    const visW = (intrinsicAngle === 90 || intrinsicAngle === 270) ? rawH : rawW;
+    const visH = (intrinsicAngle === 90 || intrinsicAngle === 270) ? rawW : rawH;
 
-    console.log(`📄 Applying Transforms (In-Place) to Page ${recipePage.pageNumber}:`, {
-        rotation, scale, offsetX, offsetY, crop, fitCropToPage
-    });
+    const bounds = {
+        left: rawX,
+        bottom: rawY,
+        right: rawX + rawW,
+        top: rawY + rawH
+    };
 
-    // Calculate Matrix
-    const matrix = calculateTransformMatrix(rotation, scale, crop, origW, origH, origW, origH, pageX, pageY, offsetX, offsetY, fitCropToPage);
+    let cleanEmbedded;
+    if (intrinsicAngle !== 0) {
+        // Normalize intrinsic rotation first so UI crop/rotation/offset map 1:1 in upright screen coordinates
+        const normDoc = await PDFDocument.create();
+        const [uEmb] = await normDoc.embedPages([srcPage], [bounds]);
+        const uPage = normDoc.addPage([visW, visH]);
+        if (intrinsicAngle === 90) {
+            uPage.drawPage(uEmb, { x: 0, y: visH, width: rawW, height: rawH, rotate: degrees(270) });
+        } else if (intrinsicAngle === 180) {
+            uPage.drawPage(uEmb, { x: visW, y: visH, width: rawW, height: rawH, rotate: degrees(180) });
+        } else if (intrinsicAngle === 270) {
+            uPage.drawPage(uEmb, { x: visW, y: 0, width: rawW, height: rawH, rotate: degrees(90) });
+        }
+        const [reEmb] = await outputDoc.embedPages([uPage]);
+        cleanEmbedded = reEmb;
+    } else {
+        const [directEmb] = await outputDoc.embedPages([srcPage], [bounds]);
+        cleanEmbedded = directEmb;
+    }
 
-    const ops = [];
+    await cleanEmbedded.embed();
 
-    // 1. CTM Injection (cm)
-    console.log(`  🔄 Injecting Matrix: [${matrix.join(', ')}]`);
-    ops.push(PDFOperator.of('cm', matrix.map(n => PDFNumber.of(n))));
+    const rotation = Number(transforms.rotation || 0);
+    const scale = Number(transforms.scale !== undefined ? transforms.scale : 100) / 100;
+    const offsetX = Number(transforms.offsetX || 0);
+    const offsetY = Number(transforms.offsetY || 0);
+    const crop = transforms.crop || null;
+    const fitCropToPage = transforms.fitCropToPage !== false;
 
-    // 2. Clipping Path (for Crop)
+    const matrix = calculateTransformMatrix(
+        rotation,
+        scale,
+        crop,
+        visW,
+        visH,
+        visW,
+        visH,
+        0,
+        0,
+        offsetX,
+        offsetY,
+        fitCropToPage
+    );
+
+    const outPage = outputDoc.addPage([visW, visH]);
+    const xobjName = outPage.node.newXObject('XPage', cleanEmbedded.ref);
+    const ops = [
+        pushGraphicsState(),
+        PDFOperator.of('cm', matrix.map(n => PDFNumber.of(n)))
+    ];
+
     if (crop) {
-        // Crop Rect in ORIGINAL coordinates
-        const cropX = crop.x * origW;
-        const cropY = (1 - crop.y - crop.height) * origH; // Flip Y? Usually yes.
-        const cropW = crop.width * origW;
-        const cropH = crop.height * origH;
-
-        console.log(`  ✂️ Injecting Clip: x=${cropX.toFixed(1)}, y=${cropY.toFixed(1)}, w=${cropW.toFixed(1)}, h=${cropH.toFixed(1)}`);
-
+        const cropX = crop.x * visW;
+        const cropY = (1 - crop.y - crop.height) * visH;
+        const cropW = crop.width * visW;
+        const cropH = crop.height * visH;
         ops.push(PDFOperator.of('re', [
             asPDFNumber(cropX), asPDFNumber(cropY), asPDFNumber(cropW), asPDFNumber(cropH)
         ]));
-        ops.push(PDFOperator.of('W')); // Clip
-        ops.push(PDFOperator.of('n')); // End path (no stroke/fill)
+        ops.push(PDFOperator.of('W'));
+        ops.push(PDFOperator.of('n'));
     }
 
-    // Prepend operators to the page content stream
-    const contentStream = PDFContentStream.of(doc.context.obj({}), ops);
-    const streamRef = doc.context.register(contentStream);
-    const pageNode = page.node;
-    const contents = pageNode.Contents();
-
-    if (!contents) {
-        pageNode.set(PDFName.of('Contents'), streamRef);
-    } else if (contents instanceof PDFArray) {
-        contents.insert(0, streamRef);
-    } else {
-        const newContents = doc.context.obj([streamRef, contents]);
-        pageNode.set(PDFName.of('Contents'), newContents);
-    }
+    ops.push(PDFOperator.of('Do', [xobjName]));
+    ops.push(popGraphicsState());
+    outPage.pushOperators(...ops);
 }
 
 async function processPdfWithRecipe(pdfBytes, recipe) {
+    console.log('🔄 Processing PDF (Direct Mode - Vector XObject)...');
+
+    if (typeof recipe === 'string') {
+        try { recipe = JSON.parse(recipe); } catch (e) { }
+    }
+
+    let doc;
     try {
-        console.log('🔄 Processing PDF (Direct Mode - No Normalization)...');
-
-        if (typeof recipe === 'string') {
-            try { recipe = JSON.parse(recipe); } catch (e) { }
+        doc = await PDFDocument.load(pdfBytes);
+    } catch (loadErr) {
+        const msg = String(loadErr?.message || '').toLowerCase();
+        if (msg.includes('encrypt') || msg.includes('password')) {
+            throw new Error('PDF_ENCRYPTED: This PDF is password-protected or locked and cannot be edited.');
         }
+        throw loadErr;
+    }
 
-        const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-        const pageCount = doc.getPageCount();
+    try {
+        doc.getForm().flatten();
+    } catch {
+        // Non-form PDF or flattened cleanly already
+    }
 
-        // Process only pages with edits
-        if (recipe && recipe.pages) {
-            for (const recipePage of recipe.pages) {
-                if (!recipePage.hasEdits) continue;
+    const pageCount = doc.getPageCount();
+    const perPageTransformMap = new Map();
 
-                const idx = recipePage.pageNumber - 1;
-                if (idx >= 0 && idx < pageCount) {
-                    const page = doc.getPage(idx);
-                    applyPageTransforms(page, recipePage, doc);
-                }
-            }
+    // 1. Collect explicit per-page edits first
+    if (recipe && Array.isArray(recipe.pages)) {
+        for (const recipePage of recipe.pages) {
+            if (!recipePage?.hasEdits) continue;
+            const pNum = Number(recipePage.pageNumber);
+            if (!Number.isInteger(pNum) || pNum < 1 || pNum > pageCount) continue;
+            const t = recipePage.transforms || {};
+            perPageTransformMap.set(pNum, {
+                rotation: t.rotation || 0,
+                scale: t.scale !== undefined ? t.scale : 100,
+                offsetX: t.offsetX || 0,
+                offsetY: t.offsetY || 0,
+                crop: t.crop || null,
+                fitCropToPage: recipePage.fitCropToPage !== false
+            });
         }
+    }
 
-        // Apply transformations if there are any settings (global or overrides)
-        const checkTransform = (setting, defaultValue) => {
-            if (!setting) return false;
+    // 2. Apply legacy/global content* settings ONLY to pages not already handled by recipe.pages
+    const checkTransform = (setting, defaultValue) => {
+        if (!setting) return false;
+        if (typeof setting === 'object' && 'global' in setting) {
+            if (setting.global !== defaultValue) return true;
+            if (setting.overrides && Object.keys(setting.overrides).length > 0) return true;
+            return false;
+        }
+        return setting !== defaultValue;
+    };
+
+    const hasGlobalOrOverrideTransforms = recipe && (
+        checkTransform(recipe.contentScale, 1.0) ||
+        checkTransform(recipe.contentRotation, 0) ||
+        checkTransform(recipe.contentOffsetX, 0) ||
+        checkTransform(recipe.contentOffsetY, 0) ||
+        checkTransform(recipe.contentCrop, null)
+    );
+
+    if (hasGlobalOrOverrideTransforms) {
+        const getPageSetting = (setting, defaultValue, pageNum) => {
+            if (!setting) return defaultValue;
             if (typeof setting === 'object' && 'global' in setting) {
-                if (setting.global !== defaultValue) return true;
-                if (setting.overrides && Object.keys(setting.overrides).length > 0) return true;
-                return false;
+                return setting.overrides && setting.overrides[pageNum] !== undefined
+                    ? setting.overrides[pageNum]
+                    : setting.global;
             }
-            return setting !== defaultValue;
+            return setting;
         };
 
-        const hasTransformations = recipe && (
-            checkTransform(recipe.contentScale, 1.0) ||
-            checkTransform(recipe.contentRotation, 0) ||
-            checkTransform(recipe.contentOffsetX, 0) ||
-            checkTransform(recipe.contentOffsetY, 0) ||
-            checkTransform(recipe.contentCrop, null)
-        );
+        for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
+            if (perPageTransformMap.has(pageNum)) continue; // Avoid double transformation!
+            const rotation = getPageSetting(recipe.contentRotation, 0, pageNum);
+            const scaleFactor = getPageSetting(recipe.contentScale, 1.0, pageNum);
+            const offsetX = getPageSetting(recipe.contentOffsetX, 0, pageNum);
+            const offsetY = getPageSetting(recipe.contentOffsetY, 0, pageNum);
+            const crop = getPageSetting(recipe.contentCrop, null, pageNum);
 
-        if (hasTransformations) {
-            console.log('🔄 Applying recipe transformations');
-
-            const currentPages = doc.getPages();
-            for (let i = 0; i < currentPages.length; i++) {
-                const pageNum = i + 1;
-                const page = currentPages[i];
-                
-                const getPageSetting = (setting, defaultValue) => {
-                    if (!setting) return defaultValue;
-                    if (typeof setting === 'object' && 'global' in setting) {
-                        return setting.overrides && setting.overrides[pageNum] !== undefined 
-                            ? setting.overrides[pageNum] 
-                            : setting.global;
-                    }
-                    return setting;
-                };
-
-                const recipePage = {
-                    pageNumber: pageNum,
-                    fitCropToPage: true,
-                    transforms: {
-                        rotation: getPageSetting(recipe.contentRotation, 0),
-                        scale: getPageSetting(recipe.contentScale, 1.0) * 100,
-                        offsetX: getPageSetting(recipe.contentOffsetX, 0),
-                        offsetY: getPageSetting(recipe.contentOffsetY, 0),
-                        crop: getPageSetting(recipe.contentCrop, null)
-                    }
-                };
-                applyPageTransforms(page, recipePage, doc);
-                if (i % 8 === 7) {
-                    await new Promise((resolve) => setImmediate(resolve));
-                }
+            if (rotation || Math.abs(scaleFactor - 1.0) > 0.001 || offsetX || offsetY || crop) {
+                perPageTransformMap.set(pageNum, {
+                    rotation,
+                    scale: scaleFactor * 100,
+                    offsetX,
+                    offsetY,
+                    crop,
+                    fitCropToPage: true
+                });
             }
         }
+    }
 
-        // Remove excluded pages or keep only selectedPages (must remove from highest index to lowest)
-        const pagesToRemoveSet = new Set();
-        if (recipe && recipe.excludedPages && Array.isArray(recipe.excludedPages)) {
-            for (const p of recipe.excludedPages) {
-                const idx = Number(p) - 1;
-                if (idx >= 0 && idx < pageCount) pagesToRemoveSet.add(idx);
+    // 3. Determine excluded/selected pages up front
+    const pagesToRemoveSet = new Set();
+    if (recipe && Array.isArray(recipe.excludedPages)) {
+        for (const p of recipe.excludedPages) {
+            const idx = Number(p) - 1;
+            if (idx >= 0 && idx < pageCount) pagesToRemoveSet.add(idx);
+        }
+    }
+    const rawSelected = recipe?.selectedPages || recipe?.selected_pages;
+    if (Array.isArray(rawSelected) && rawSelected.length > 0) {
+        const keepSet = new Set(rawSelected.map(Number).filter((p) => Number.isInteger(p) && p >= 1 && p <= pageCount));
+        if (keepSet.size > 0) {
+            for (let p = 1; p <= pageCount; p++) {
+                if (!keepSet.has(p)) pagesToRemoveSet.add(p - 1);
             }
         }
-        const rawSelected = recipe?.selectedPages || recipe?.selected_pages;
-        if (Array.isArray(rawSelected) && rawSelected.length > 0) {
-            const keepSet = new Set(rawSelected.map(Number).filter((p) => Number.isInteger(p) && p >= 1 && p <= pageCount));
-            if (keepSet.size > 0) {
-                for (let p = 1; p <= pageCount; p++) {
-                    if (!keepSet.has(p)) pagesToRemoveSet.add(p - 1);
-                }
-            }
-        }
+    }
 
-        if (pagesToRemoveSet.size > 0 && pagesToRemoveSet.size < pageCount) {
-            const pagesToRemove = Array.from(pagesToRemoveSet).sort((a, b) => b - a);
-            for (const idx of pagesToRemove) {
-                doc.removePage(idx);
-            }
-        }
+    // Guard against removing every page accidentally
+    if (pagesToRemoveSet.size >= pageCount) {
+        pagesToRemoveSet.clear();
+    }
 
-        const resultBytes = await doc.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
-        console.log(`✅ Processed PDF size (compressed): ${(resultBytes.length / 1024).toFixed(1)}KB`);
-        return resultBytes;
-
-    } catch (e) {
-        console.error('❌ Processing failed:', e);
+    // Fast path if zero edits & zero removals
+    if (perPageTransformMap.size === 0 && pagesToRemoveSet.size === 0) {
         return pdfBytes;
     }
+
+    const outDoc = await PDFDocument.create();
+    const srcPages = doc.getPages();
+
+    for (let idx = 0; idx < pageCount; idx++) {
+        if (pagesToRemoveSet.has(idx)) continue;
+        const pageNum = idx + 1;
+        const transform = perPageTransformMap.get(pageNum);
+
+        if (transform) {
+            await buildTransformedPageCopy(outDoc, srcPages[idx], transform);
+        } else {
+            const [copied] = await outDoc.copyPages(doc, [idx]);
+            outDoc.addPage(copied);
+        }
+
+        if (idx % 8 === 7) {
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+    }
+
+    const resultBytes = await outDoc.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
+    console.log(`✅ Processed PDF size: ${(resultBytes.length / 1024).toFixed(1)}KB`);
+    return resultBytes;
 }
 
 async function processRemotePdfWithRecipe(pdfSource, recipe) {
