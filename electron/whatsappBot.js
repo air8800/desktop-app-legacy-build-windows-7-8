@@ -1591,6 +1591,10 @@ class WhatsAppBot {
                 browser: Browsers.macOS('Desktop'),
                 printQRInTerminal: false,
                 logger: createSilentPinoLogger(),
+                // Keep each pairing code alive for 3 minutes. The default follow-up
+                // codes last 20 seconds, so a photo of the code is already dead by
+                // the time someone opens it.
+                qrTimeout: 180000,
                 connectTimeoutMs: QR_CONNECT_TIMEOUT_MS,
                 defaultQueryTimeoutMs: 60000,
                 keepAliveIntervalMs: 30000,
@@ -1650,7 +1654,12 @@ class WhatsAppBot {
                 this.statusDetail = null;
                 try {
                     this.lastError = null;
-                    this.qrCode = await qrcode.toDataURL(qr);
+                    this.qrCode = await qrcode.toDataURL(qr, {
+                        errorCorrectionLevel: 'H',
+                        margin: 4,
+                        width: 640,
+                        color: { dark: '#000000', light: '#ffffff' }
+                    });
                     this.broadcastQR();
                     this.broadcastStatus();
                 } catch (err) {
