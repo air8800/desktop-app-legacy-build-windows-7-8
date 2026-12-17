@@ -5793,13 +5793,15 @@ class WhatsAppBot {
         const rUrl = `https://printget.in/api/wa-pay?jobId=${job.id}&t=${Date.now()}`;
         const filesCountFinal = job._mergedFilesCount || job.filesCount || 1;
 
-        const msg = isHindi
+        const msgBody = isHindi
             ? `✓ *ऑर्डर कन्फर्म*   ·   ${displayId}\n\n${editNote}*ऑर्डर विवरण*\n• फ़ाइलें: ${filesCountFinal}\n• कुल पेज: ${totalSheetPages}\n• कुल राशि: *Rs ${finalCost.toFixed(2)}*\n\nपेमेंट होते ही आपका प्रिंट शुरू हो जाएगा और आप पेमेंट पेज पर लाइव स्टेटस देख सकते हैं।`
             : `✓ *Order Confirmed*   ·   ${displayId}\n\n${editNote}*Order Details*\n• Files: ${filesCountFinal}\n• Pages: ${totalSheetPages}\n• Total Cost: *Rs ${finalCost.toFixed(2)}*\n\nAfter payment, your printing will start and you can track your live print status on the payment page.\n\nपेमेंट पूर्ण होताच तुमची प्रिंटिंग सुरू होईल आणि पेमेंट पेजवर लाईव्ह स्टेटस पाहता येईल.`;
+        // WhatsApp hides the payment card unless this exact address is inside the text.
+        const msg = `${msgBody}\n\n${rUrl}`;
 
         const linkPreview = await this._buildPaymentBannerLinkPreview(rUrl, displayId, finalCost, job.lang || 'en_mr');
 
-        console.log(`[WA-PAY] 🚀 Dispatching verified payment link message for ${displayId} (time: ${Date.now() - startTime}ms)`);
+        console.log(`[WA-PAY] 🚀 Dispatching verified payment link message for ${displayId} (time: ${Date.now() - startTime}ms, banner=${Boolean(linkPreview)}, hq=${Boolean(linkPreview && linkPreview.highQualityThumbnail)})`);
         await this.sendMessageWithTyping(
             sender,
             { text: msg, ...(linkPreview ? { linkPreview } : {}) },
