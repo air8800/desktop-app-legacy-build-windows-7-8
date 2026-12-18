@@ -223,7 +223,9 @@ const Printers: React.FC = () => {
     }
   ];
 
-  const readyCount = printers.filter((p) => p.status === 'Ready').length;
+  const readyCount = printers.filter((p) => !p.isVirtual && p.status === 'Ready').length;
+  const notReadyCount = printers.filter((p) => !p.isVirtual && p.status !== 'Ready').length;
+  const virtualCount = printers.filter((p) => p.isVirtual).length;
 
   return (
     <div className="container-max-space animate-fade-in">
@@ -241,7 +243,7 @@ const Printers: React.FC = () => {
                 {printers.length > 0 && (
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800/60">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                    {readyCount} Ready / {printers.length} Total
+                    {readyCount} Ready · {notReadyCount} Not ready · {virtualCount} Virtual
                   </span>
                 )}
               </div>
@@ -326,6 +328,7 @@ const Printers: React.FC = () => {
               customSizes={customSizes}
               costConfigs={costConfigs}
               onCostConfigUpdate={handleCostConfigUpdate}
+              printers={printers}
             />
           </div>
         )}

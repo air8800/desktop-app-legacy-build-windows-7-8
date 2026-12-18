@@ -1754,6 +1754,10 @@ class WhatsAppBot {
                 browser: opts.forPairingCode
                     ? Browsers.windows('Chrome')
                     : Browsers.macOS('Desktop'),
+                // Keep each pairing code alive for 3 minutes. The default follow-up
+                // codes last 20 seconds, so a photo of the code is already dead by
+                // the time someone opens it.
+                qrTimeout: 180000,
                 connectTimeoutMs: QR_CONNECT_TIMEOUT_MS,
                 defaultQueryTimeoutMs: 60000,
                 keepAliveIntervalMs: 30000,
@@ -1820,9 +1824,9 @@ class WhatsAppBot {
                     this._qrIndexInBatch += 1;
                     this._qrExpiresAt = Date.now() + qrCodeLifetimeMs(this._qrIndexInBatch);
                     this.qrCode = await qrcode.toDataURL(qr, {
-                        errorCorrectionLevel: 'M',
-                        margin: 2,
-                        width: 360,
+                        errorCorrectionLevel: 'H',
+                        margin: 4,
+                        width: 640,
                         color: { dark: '#000000', light: '#ffffff' }
                     });
                     this.broadcastQR();
@@ -6368,13 +6372,13 @@ class WhatsAppBot {
             : "";
         const rUrl = `https://printget.in/api/wa-pay?jobId=${job.id}&q=${quoteId}&t=${Date.now()}`;
 
+        // WhatsApp hides the payment card unless this exact address is inside the text.
         const msg = isHindi
             ? `✓ *ऑर्डर कन्फर्म*   ·   ${displayId}\n\n${editNote}*ऑर्डर विवरण*\n• फ़ाइलें: ${filesCountFinal}\n• कुल पेज: ${totalSheetPages}\n• कुल राशि: *Rs ${finalCost.toFixed(2)}*\n\nपेमेंट लिंक:\n${rUrl}\n\nपेमेंट होते ही आपका प्रिंट शुरू हो जाएगा और आप पेमेंट पेज पर लाइव स्टेटस देख सकते हैं।`
             : `✓ *Order Confirmed*   ·   ${displayId}\n\n${editNote}*Order Details*\n• Files: ${filesCountFinal}\n• Pages: ${totalSheetPages}\n• Total Cost: *Rs ${finalCost.toFixed(2)}*\n\nPayment Link:\n${rUrl}\n\nAfter payment, your printing will start and you can track your live print status on the payment page.\n\nपेमेंट पूर्ण होताच तुमची प्रिंटिंग सुरू होईल आणि पेमेंट पेजवर लाईव्ह स्टेटस पाहता येईल.`;
-
         const linkPreview = await this._buildPaymentBannerLinkPreview(rUrl, displayId, finalCost, job.lang || 'en_mr');
 
-        console.log(`[WA-PAY] 🚀 Dispatching verified payment link message for ${displayId} (time: ${Date.now() - startTime}ms)`);
+        console.log(`[WA-PAY] 🚀 Dispatching verified payment link message for ${displayId} (time: ${Date.now() - startTime}ms, banner=${Boolean(linkPreview)}, hq=${Boolean(linkPreview && linkPreview.highQualityThumbnail)})`);
         await this.sendMessageWithTyping(
             sender,
             { text: msg, ...(linkPreview ? { linkPreview } : {}) },

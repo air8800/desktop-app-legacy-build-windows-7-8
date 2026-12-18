@@ -1212,14 +1212,15 @@ ipcMain.handle('get-printers', async () => {
         ];
 
         const isVirtualByPort = (portName) => {
-          if (!portName) return true; // no port = virtual
+          if (!portName) return false;
           const up = portName.toUpperCase().trim();
-          // Known physical port prefixes → NOT virtual
+          if (!up) return false;
           if (PHYSICAL_PORT_PREFIXES.some(p => up.startsWith(p))) return false;
-          // Network share paths (\\server\printer) → NOT virtual
           if (up.startsWith('\\\\')) return false;
-          // Everything else (PORTPROMPT, FILE, NUL, TS*, MSFAX, etc.) → virtual
-          return true;
+          if (/^\d{1,3}(\.\d{1,3}){3}/.test(up)) return false;
+          if (/^TS\d+/i.test(up)) return true;
+          const markers = ['PORTPROMPT', 'FILE', 'NUL', 'XPSPORT', 'SHRFAX', 'PDF', 'ONENOTE', 'FAX'];
+          return markers.some(m => up.includes(m));
         };
 
         const isVirtualByName = (name) => {
@@ -1243,7 +1244,9 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
             $wmiCaps[$_.Name] = ($_.Capabilities -and ($_.Capabilities -contains 2))
         }
     } catch {}
+    $seen = @{}
     foreach ($p in $printers) {
+        $seen[$p.Name] = $true
         $sizes = @()
         $supportsColor = $false
         if ($wmiCaps.ContainsKey($p.Name) -and $wmiCaps[$p.Name]) {
@@ -1276,6 +1279,18 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
         $sizesJoined = ($sizes -join ',')
         Write-Output ("PRINTER" + $tab + (ToB64 $p.Name) + $tab + $statusVal + $tab + $defVal + $tab + (ToB64 $p.PortName) + $tab + (ToB64 $sizesJoined) + $tab + $colVal + $tab + (ToB64 $p.DriverName))
     }
+    try {
+        Get-WmiObject -Class Win32_Printer -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($seen.ContainsKey($_.Name)) { return }
+            $isReady = ($_.PrinterStatus -eq 3 -or $_.PrinterStatus -eq 4 -or ($_.WorkOffline -eq $false -and $_.PrinterState -eq 0))
+            $supportsColor = $false
+            try { if ($_.Capabilities -and ($_.Capabilities -contains 2)) { $supportsColor = $true } } catch {}
+            $statusVal = if ($isReady) { 1 } else { 0 }
+            $defVal = if ($_.Default) { '1' } else { '0' }
+            $colVal = if ($supportsColor) { '1' } else { '0' }
+            Write-Output ("PRINTER" + $tab + (ToB64 $_.Name) + $tab + $statusVal + $tab + $defVal + $tab + (ToB64 $_.PortName) + $tab + "" + $tab + $colVal + $tab + (ToB64 $_.DriverName))
+        }
+    } catch {}
 } else {
     $wmiPrinters = Get-WmiObject -Class Win32_Printer -ErrorAction SilentlyContinue
     foreach ($p in $wmiPrinters) {
@@ -1307,9 +1322,18 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
             const rawSizes = fromB64(parts[5]);
             const supportsColor = parts[6] === '1';
             const driverName = fromB64(parts[7]);
+            const physicalPort = portName && !isVirtualByPort(portName) && (
+              PHYSICAL_PORT_PREFIXES.some(p => portName.toUpperCase().trim().startsWith(p)) ||
+              portName.trim().startsWith('\\\\') ||
+              /^\d{1,3}(\.\d{1,3}){3}/.test(portName.trim())
+            );
             const isVirtual = nativePrintEngine?.isVirtualPrinter
               ? nativePrintEngine.isVirtualPrinter(name, driverName, portName)
-              : (isVirtualByPort(portName) || isVirtualByName(driverName) || isVirtualByName(name));
+              : (
+                isVirtualByPort(portName) ||
+                isVirtualByName(driverName) ||
+                (!physicalPort && !driverName && isVirtualByName(name))
+              );
             return {
               name,
               driverName,
@@ -1359,13 +1383,51 @@ if (Get-Command Get-Printer -ErrorAction SilentlyContinue) {
       }
     }
 
-    // If no printers were found, add default virtual printer
-    if (printers.length === 0) {
-      printers.push({
-        name: 'Microsoft Print to PDF',
-        status: 'Ready',
-        default: true
-      });
+    // A failed full scan must not invent a single "Microsoft Print to PDF" queue.
+    // Ask WMI for every installed queue, including custom names, before giving up.
+    if (printers.length === 0 && process.platform === 'win32') {
+      try {
+        const fallbackScript = `
+$tab = [char]9
+function ToB64([string]$s) {
+    if ([string]::IsNullOrEmpty($s)) { return "" }
+    return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))
+}
+Get-WmiObject -Class Win32_Printer -ErrorAction SilentlyContinue | ForEach-Object {
+    $isReady = ($_.PrinterStatus -eq 3 -or $_.PrinterStatus -eq 4 -or ($_.WorkOffline -eq $false -and $_.PrinterState -eq 0))
+    $supportsColor = $false
+    try { if ($_.Capabilities -and ($_.Capabilities -contains 2)) { $supportsColor = $true } } catch {}
+    $statusVal = if ($isReady) { 1 } else { 0 }
+    $defVal = if ($_.Default) { '1' } else { '0' }
+    $colVal = if ($supportsColor) { '1' } else { '0' }
+    Write-Output ("PRINTER" + $tab + (ToB64 $_.Name) + $tab + $statusVal + $tab + $defVal + $tab + (ToB64 $_.PortName) + $tab + "" + $tab + $colVal + $tab + (ToB64 $_.DriverName))
+}
+`;
+        const encodedFallback = Buffer.from(fallbackScript, 'utf16le').toString('base64');
+        const { stdout: fbOut } = await execPromise(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedFallback}`, { timeout: 20000 });
+        const fromB64 = (s) => (s ? Buffer.from(s, 'base64').toString('utf8') : '');
+        const lines = String(fbOut || '').split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith('PRINTER\t'));
+        printers = lines.map(line => {
+          const parts = line.split('\t');
+          const name = fromB64(parts[1]);
+          const portName = fromB64(parts[4]);
+          const driverName = fromB64(parts[7]);
+          return {
+            name,
+            driverName,
+            portName,
+            status: Number(parts[2] || 0) === 1 ? 'Ready' : 'Not Ready',
+            isVirtual: nativePrintEngine?.isVirtualPrinter
+              ? nativePrintEngine.isVirtualPrinter(name, driverName, portName)
+              : false,
+            default: parts[3] === '1',
+            supportedPaperSizes: [],
+            supportsColor: parts[6] === '1'
+          };
+        }).filter(p => p.name);
+      } catch (error) {
+        console.error('WMI printer fallback failed:', error);
+      }
     }
 
     // For non-Windows platforms or fallback, assign all sizes if missing
