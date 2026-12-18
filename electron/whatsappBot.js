@@ -1751,7 +1751,7 @@ class WhatsAppBot {
                 // Pairing codes are rejected when the client name is "Desktop".
                 // WhatsApp accepts a normal Chrome client for "link with phone number".
                 browser: opts.forPairingCode
-                    ? ['Windows', 'Chrome', 'Chrome 114.0.5735.198']
+                    ? Browsers.macOS('Chrome')
                     : Browsers.macOS('Desktop'),
                 connectTimeoutMs: QR_CONNECT_TIMEOUT_MS,
                 defaultQueryTimeoutMs: 60000,
