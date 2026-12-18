@@ -18,16 +18,72 @@ function getMode(mark = {}) {
 
 const K = (v) => rgb(v, v, v);
 
-async function fetchImageBytes(url) {
+async function fetchImageBytes(url, timeoutMs = 4000) {
   if (!url || typeof url !== 'string') return null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    const res = await fetch(url, { redirect: 'follow' });
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: controller ? controller.signal : undefined
+    });
     if (!res.ok) return null;
     const buf = await res.arrayBuffer();
     return new Uint8Array(buf);
   } catch (e) {
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+}
+
+// Phonetic transliteration table for Devanagari (Hindi / Marathi) -> WinAnsi-safe ASCII
+const DEVANAGARI_MAP = {
+  '\u0905': 'a', '\u0906': 'aa', '\u0907': 'i', '\u0908': 'ee', '\u0909': 'u', '\u090A': 'oo',
+  '\u090B': 'ri', '\u090F': 'e', '\u0910': 'ai', '\u0913': 'o', '\u0914': 'au',
+  '\u0902': 'n', '\u0903': 'h', '\u0901': 'n',
+  '\u0915': 'ka', '\u0916': 'kha', '\u0917': 'ga', '\u0918': 'gha', '\u0919': 'nga',
+  '\u091A': 'cha', '\u091B': 'chha', '\u091C': 'ja', '\u091D': 'jha', '\u091E': 'nya',
+  '\u091F': 'ta', '\u0920': 'tha', '\u0921': 'da', '\u0922': 'dha', '\u0923': 'na',
+  '\u0924': 'ta', '\u0925': 'tha', '\u0926': 'da', '\u0927': 'dha', '\u0928': 'na',
+  '\u092A': 'pa', '\u092B': 'pha', '\u092C': 'ba', '\u092D': 'bha', '\u092E': 'ma',
+  '\u092F': 'ya', '\u0930': 'ra', '\u0931': 'ra', '\u0932': 'la', '\u0933': 'la', '\u0935': 'va',
+  '\u0936': 'sha', '\u0937': 'sha', '\u0938': 'sa', '\u0939': 'ha',
+  '\u093E': 'aa', '\u093F': 'i', '\u0940': 'ee', '\u0941': 'u', '\u0942': 'oo',
+  '\u0947': 'e', '\u0948': 'ai', '\u094B': 'o', '\u094C': 'au', '\u094D': '',
+  '\u0966': '0', '\u0967': '1', '\u0968': '2', '\u0969': '3', '\u096A': '4',
+  '\u096B': '5', '\u096C': '6', '\u096D': '7', '\u096E': '8', '\u096F': '9'
+};
+const DEVANAGARI_VOWELS = /[\u093E-\u094C\u094D]/;
+
+function toWinAnsiSafe(input) {
+  const raw = String(input || '');
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const mapped = DEVANAGARI_MAP[ch];
+    if (mapped !== undefined) {
+      // Trim trailing inherent 'a' if next char is a matra/halant
+      const nextCh = raw[i + 1] || '';
+      if (mapped.endsWith('a') && mapped.length > 1 && DEVANAGARI_VOWELS.test(nextCh)) {
+        out += mapped.slice(0, -1);
+      } else {
+        out += mapped;
+      }
+      continue;
+    }
+    const code = ch.charCodeAt(0);
+    if ((code >= 0x20 && code <= 0x7E) || (code >= 0xA0 && code <= 0xFF)) {
+      out += ch;
+    } else if (code === 0x2013 || code === 0x2014) {
+      out += '-';
+    } else if (code === 0x2018 || code === 0x2019) {
+      out += "'";
+    } else if (code === 0x201C || code === 0x201D) {
+      out += '"';
+    }
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 function truncateToWidth(text, font, size, maxWidth) {
@@ -82,14 +138,15 @@ async function drawBrandedSlipPage(pdfDoc, slip, w, h, label, branding) {
   // White page
   slip.drawRectangle({ x: 0, y: 0, width: w, height: h, color: K(1), borderWidth: 0 });
 
-  const shopName   = ((branding.shopName   || 'Shop').trim()) || 'Shop';
+  const rawShopName = ((branding.shopName || 'Shop').trim()) || 'Shop';
+  const shopName   = toWinAnsiSafe(rawShopName) || 'Printing Partner';
   const shopWebUrl = (branding.shopWebUrl  || '').trim();
   const qrImageUrl = (branding.qrImageUrl  || '').trim();
 
-  // Generate QR code - ASCII-safe URL
+  // Generate QR code - ASCII-safe URL, 4s timeout fallback to local QR
   let qrBytes = null;
   if (qrImageUrl) {
-    try { qrBytes = await fetchImageBytes(qrImageUrl); } catch (e) {}
+    try { qrBytes = await fetchImageBytes(qrImageUrl, 4000); } catch (e) {}
   }
   if (!qrBytes && shopWebUrl) {
     try {
@@ -276,7 +333,7 @@ async function applyOrderIdentificationToDoc(pdfDoc, mark, paperSize) {
   }
 
   const mode  = getMode(mark);
-  const label = getDisplayId(mark);
+  const label = toWinAnsiSafe(getDisplayId(mark)) || 'ID - ORDER';
 
   if (!label || label === 'ID - ??') {
     return false;
@@ -289,6 +346,13 @@ async function applyOrderIdentificationToDoc(pdfDoc, mark, paperSize) {
     const [w, h] = [dim.width, dim.height];
     const slip = pdfDoc.insertPage(0, [w, h]);
     await drawBrandedSlipPage(pdfDoc, slip, w, h, label, mark.slipBranding || {});
+
+    // When printing double-sided, insert 1 blank reverse page (Page 2) behind the slip so
+    // Page 1 of the customer's actual document starts on a clean separate sheet!
+    if (mark.isDoubleSided) {
+      const blankBack = pdfDoc.insertPage(1, [w, h]);
+      blankBack.drawRectangle({ x: 0, y: 0, width: w, height: h, color: K(1), borderWidth: 0 });
+    }
   } else {
     const pages    = pdfDoc.getPages();
     const fontSize = 8;
@@ -303,6 +367,18 @@ async function applyOrderIdentificationToDoc(pdfDoc, mark, paperSize) {
     }
   }
   return true;
+}
+
+async function createStandaloneSlipPdfBytes(mark, paperSize) {
+  mark = mark || {};
+  paperSize = paperSize || 'A4';
+  const label = toWinAnsiSafe(getDisplayId(mark)) || 'ID - ORDER';
+  const pdfDoc = await PDFDocument.create();
+  const dim = getPaperDimensionsInPoints(paperSize);
+  const [w, h] = [dim.width, dim.height];
+  const slip = pdfDoc.addPage([w, h]);
+  await drawBrandedSlipPage(pdfDoc, slip, w, h, label, mark.slipBranding || {});
+  return await pdfDoc.save({ useObjectStreams: true });
 }
 
 /**
@@ -325,7 +401,7 @@ async function applyOrderIdentificationToPdfBytes(pdfBytes, mark, paperSize) {
     return pdfBytes;
   }
 
-  const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const pdfDoc = await PDFDocument.load(pdfBytes);
   await applyOrderIdentificationToDoc(pdfDoc, mark, paperSize);
 
   return pdfDoc.save({ useObjectStreams: pdfBytes.length <= 5 * 1024 * 1024 });
@@ -354,5 +430,7 @@ module.exports = {
   applyOrderIdentificationToFile,
   applyOrderIdentificationToPdfBytes,
   applyOrderIdentificationToDoc,
+  createStandaloneSlipPdfBytes,
+  toWinAnsiSafe,
   getDisplayId,
 };

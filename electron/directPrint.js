@@ -22,9 +22,13 @@ const createPrintBatchFile = (filePath, printerName, paperSize, copies = 1, colo
   
   let batchContent = '';
   
+  const safePrinterName = String(printerName || '').replace(/'/g, "''");
+  const safeFilePath = String(filePath || '').replace(/'/g, "''");
+  const safePaperSize = String(paperSize || 'A4').replace(/'/g, "''");
+
   // Different commands based on file type
   if (['.jpg', '.jpeg', '.png', '.bmp', '.gif'].includes(fileExt)) {
-    // For images, use mspaint with /pt command and explicit paper size
+    // For images, print via .NET PrintDocument (Win7+ compatible) with fallback to rundll32 / mspaint
     batchContent = `@echo off
 echo ===============================================================
 echo PRINTING IMAGE FILE: ${filePath}
@@ -36,61 +40,31 @@ echo PRINT TYPE: ${printType}
 echo PAGES PER SHEET: ${nupPages}
 echo ===============================================================
 
-REM Set printer paper size first using PowerShell
-echo Setting printer paper size to ${paperSize}...
-powershell.exe -Command "$ErrorActionPreference = 'Stop'; try { $printer = Get-Printer -Name '${printerName}'; Set-PrintConfiguration -PrinterName '${printerName}' -PaperSize ${paperSize} -ErrorAction SilentlyContinue; Write-Host 'Paper size set to ${paperSize} successfully' } catch { Write-Host 'Error setting paper size: ' $_.Exception.Message }"
-
-REM Set color mode
-echo Setting color mode to ${colorMode}...
-powershell.exe -Command "$ErrorActionPreference = 'Stop'; try { Set-PrintConfiguration -PrinterName '${printerName}' -Color ${colorMode === 'Color'} -ErrorAction SilentlyContinue; Write-Host 'Color mode set to ${colorMode} successfully' } catch { Write-Host 'Error setting color mode: ' $_.Exception.Message }"
-
-REM Set duplex mode
-echo Setting print type to ${printType}...
-powershell.exe -Command "$ErrorActionPreference = 'Stop'; try { Set-PrintConfiguration -PrinterName '${printerName}' -DuplexingMode ${printType === 'Double' ? 'TwoSidedLongEdge' : 'OneSided'} -ErrorAction SilentlyContinue; Write-Host 'Print type set to ${printType} successfully' } catch { Write-Host 'Error setting print type: ' $_.Exception.Message }"
+REM Optional Windows 8+ PrintManagement config (gracefully skipped on Windows 7)
+powershell.exe -NoProfile -Command "if (Get-Command Set-PrintConfiguration -ErrorAction SilentlyContinue) { try { Set-PrintConfiguration -PrinterName '${safePrinterName}' -PaperSize '${safePaperSize}' -Color $${colorMode === 'Color'} -DuplexingMode ${printType === 'Double' ? 'TwoSidedLongEdge' : 'OneSided'} -ErrorAction SilentlyContinue } catch {} }"
 
 echo.
-echo METHOD 1: Trying MSPaint method...
+echo METHOD 1: Trying .NET System.Drawing PrintDocument (Win7/8/10/11 compatible)...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; try { Add-Type -AssemblyName System.Drawing; $image = [System.Drawing.Image]::FromFile('${safeFilePath}'); $ps = New-Object System.Drawing.Printing.PrinterSettings; $ps.PrinterName = '${safePrinterName}'; $ps.Copies = ${Math.max(1, Number(copies) || 1)}; $doc = New-Object System.Drawing.Printing.PrintDocument; $doc.PrinterSettings = $ps; $doc.DefaultPageSettings.Color = $${colorMode === 'Color'}; $doc.add_PrintPage({ param($s,$e); $e.Graphics.DrawImage($image, $e.MarginBounds) }); $doc.Print(); $image.Dispose(); Write-Host 'PowerShell PrintDocument successful!'; exit 0 } catch { Write-Host 'PrintDocument failed: ' $_.Exception.Message; exit 1 }"
+if %ERRORLEVEL% EQU 0 (
+  exit /b 0
+)
+
 echo.
+echo METHOD 2: Trying MSPaint method...
 mspaint /pt "${filePath}" "${printerName}"
 if %ERRORLEVEL% EQU 0 (
-  echo MSPaint printing successful!
   exit /b 0
 )
 
 echo.
-echo METHOD 2: MSPaint failed, trying PowerShell method...
-echo.
-powershell.exe -Command "$ErrorActionPreference = 'Stop'; try { Add-Type -AssemblyName System.Drawing; Add-Type -AssemblyName System.Printing; $image = [System.Drawing.Image]::FromFile('${filePath}'); $printerSettings = New-Object System.Drawing.Printing.PrinterSettings; $printerSettings.PrinterName = '${printerName}'; $printerSettings.Copies = ${copies}; $pageSettings = New-Object System.Drawing.Printing.PageSettings($printerSettings); $pageSettings.PaperSize = New-Object System.Drawing.Printing.PaperSize('${paperSize}', 0, 0); $doc = New-Object System.Drawing.Printing.PrintDocument; $doc.PrinterSettings = $printerSettings; $doc.DefaultPageSettings = $pageSettings; $doc.Print(); $image.Dispose(); Write-Host 'PowerShell printing successful!'; exit 0 } catch { Write-Host 'PowerShell printing failed: ' $_.Exception.Message; exit 1 }"
-
-if %ERRORLEVEL% EQU 0 (
-  echo PowerShell print successful!
-  exit /b 0
-)
-
-echo.
-echo METHOD 3: Trying rundll32 method...
-echo.
+echo METHOD 3: Trying rundll32 image print...
 rundll32 shimgvw.dll,ImageView_PrintTo /pt "${filePath}" "${printerName}"
 if %ERRORLEVEL% EQU 0 (
-  echo rundll32 printing successful!
   exit /b 0
 )
 
-echo.
-echo METHOD 4: All image-specific methods failed, trying generic print command...
-echo.
-print /d:"${printerName}" "${filePath}"
-if %ERRORLEVEL% EQU 0 (
-  echo Generic print successful!
-  exit /b 0
-)
-
-echo All printing methods failed!
-echo Please try printing manually by opening the file.
-echo File location: ${filePath}
-echo.
-echo Press any key to close this window...
-pause > nul
+echo All image printing methods failed!
 exit /b 1`;
   } else if (fileExt === '.pdf') {
     // For PDFs, try multiple methods with explicit paper size

@@ -7,6 +7,7 @@ const { applyOrderIdentificationToPdfBytes, applyOrderIdentificationToDoc } = re
 const {
   normalizePaperSizeKey,
   getPaperDimensionsInPoints,
+  addCustomPaperSize,
 } = require('./paperSizeConfig');
 
 const TEMP_DIR = path.join(os.tmpdir(), 'xerox-print-jobs');
@@ -115,8 +116,17 @@ const buildNupPagesIntoDoc = async (
   const cellWidth = (targetSize.width - (2 * outerMargin) - ((cols - 1) * cellGap)) / cols;
   const cellHeight = (targetSize.height - (2 * outerMargin) - ((rows - 1) * cellGap)) / rows;
 
-  // Batch-embed all active source pages ONCE across all N-up sheets & copy repeats (zero font/image bloat)
-  const embeddedPages = await newPdf.embedPages(sourcePages);
+  // Batch-embed all active source pages ONCE respecting explicit CropBox bounds & zero double-bloat
+  const cropBoxes = sourcePages.map((sp) => {
+    const box = typeof sp.getCropBox === 'function' ? sp.getCropBox() : sp.getMediaBox();
+    return {
+      left: box.x || 0,
+      bottom: box.y || 0,
+      right: (box.x || 0) + box.width,
+      top: (box.y || 0) + box.height
+    };
+  });
+  const embeddedPages = await newPdf.embedPages(sourcePages, cropBoxes);
 
   for (let copyIdx = 0; copyIdx < repeatCount; copyIdx++) {
     for (let i = 0; i < pageCount; i += nupPages) {
@@ -217,7 +227,16 @@ const buildResizedPagesIntoDoc = async (
   const dimInfo = getPaperDimensionsInPoints(targetPaperSize);
   const finalTargetWidth = dimInfo.width;
   const finalTargetHeight = dimInfo.height;
-  const embeddedPages = await newPdf.embedPages(sourcePages);
+  const cropBoxes = sourcePages.map((sp) => {
+    const box = typeof sp.getCropBox === 'function' ? sp.getCropBox() : sp.getMediaBox();
+    return {
+      left: box.x || 0,
+      bottom: box.y || 0,
+      right: (box.x || 0) + box.width,
+      top: (box.y || 0) + box.height
+    };
+  });
+  const embeddedPages = await newPdf.embedPages(sourcePages, cropBoxes);
 
   for (let copyIdx = 0; copyIdx < repeatCount; copyIdx++) {
     for (let i = 0; i < sourcePages.length; i++) {
@@ -310,17 +329,31 @@ const compilePrintPdf = async (inputPath, options = {}) => {
       margin = undefined,
       selectedPages = null,
       routingContext = null,
+      customPaperSizes = null,
     } = options;
+
+    if (Array.isArray(customPaperSizes)) {
+      customPaperSizes.forEach(addCustomPaperSize);
+    }
 
     const normalizedPaperSize = normalizePaperSizeKey(paperSize);
     const dimInfo = getPaperDimensionsInPoints(normalizedPaperSize);
     const copyCount = Math.max(1, Number(copies) || 1);
     const marginFactor = resolveMarginFactor(margin, nupPages > 1 ? 0.92 : 1.0);
 
-    // SINGLE FILE READ + SINGLE PDF PARSE
+    // SINGLE FILE READ + SINGLE PDF PARSE (strictly reject password-protected PDFs!)
     const originalBuffer = await fs.promises.readFile(inputPath);
     const rawFileSize = originalBuffer.length;
-    const sourcePdf = await PDFDocument.load(originalBuffer, { ignoreEncryption: true });
+    let sourcePdf;
+    try {
+      sourcePdf = await PDFDocument.load(originalBuffer);
+    } catch (loadErr) {
+      const msg = String(loadErr?.message || '').toLowerCase();
+      if (msg.includes('encrypt') || msg.includes('password')) {
+        throw new Error('PDF_ENCRYPTED: This PDF is password-protected or locked. Please ask the customer for an unlocked file.');
+      }
+      throw loadErr;
+    }
     const metadata = inspectLoadedPdf(sourcePdf, rawFileSize);
     const allPages = sourcePdf.getPages();
     const totalPages = allPages.length;
@@ -354,12 +387,15 @@ const compilePrintPdf = async (inputPath, options = {}) => {
         needsSumatraForPaperChange = false,
       } = routingContext;
 
+      const needsColorEnforcement =
+        String(colorMode).toLowerCase() !== 'color' && routingContext.supportsColor !== false;
       const exceedsPreDupCap = copyCount > 1 && (rawFileSize > 30 * 1024 * 1024 || effectivePageCount * copyCount > 150);
       const needsSumatraFeatures =
         preferEngine === 'sumatra' ||
         isDoubleSided ||
         !isPdfToPrinterStandardSize ||
         needsSumatraForPaperChange ||
+        needsColorEnforcement ||
         (isDoubleSided && copyCount > 1) ||
         exceedsPreDupCap;
 
@@ -370,6 +406,7 @@ const compilePrintPdf = async (inputPath, options = {}) => {
       ? options.skipDuplication
       : (useSumatraPrimary || Boolean(routingContext?.isVirtual));
 
+    const isDoubleSided = Boolean(routingContext?.isDoubleSided);
     const shouldStampOrderMark = Boolean(
       orderMark &&
       orderMark.enabled !== false &&
@@ -384,6 +421,18 @@ const compilePrintPdf = async (inputPath, options = {}) => {
       outPagesPerCopy * copyCount <= 150;
     const repeatCount = canPreDuplicate ? copyCount : 1;
     const preDuplicated = copyCount > 1 ? canPreDuplicate : false;
+
+    // For multi-copy physical prints using SEPARATE_SLIP, print 1 cover slip separately once
+    // instead of printing N duplicate cover slips!
+    const splitSeparateSlipMultiCopy = Boolean(
+      shouldStampOrderMark &&
+      orderMark.orderIdentification === 'SEPARATE_SLIP' &&
+      copyCount > 1 &&
+      !preDuplicated
+    );
+    const docOrderMark = splitSeparateSlipMultiCopy
+      ? null
+      : (shouldStampOrderMark ? { ...orderMark, isDoubleSided } : null);
 
     const needsResize = nupPages <= 1 && checkPagesNeedResize(
       activePages,
@@ -410,8 +459,8 @@ const compilePrintPdf = async (inputPath, options = {}) => {
         marginFactor,
         repeatCount
       );
-      if (shouldStampOrderMark) {
-        await applyOrderIdentificationToDoc(newPdf, orderMark, normalizedPaperSize);
+      if (docOrderMark) {
+        await applyOrderIdentificationToDoc(newPdf, docOrderMark, normalizedPaperSize);
       }
       outBytes = await newPdf.save({ useObjectStreams });
       modified = true;
@@ -426,8 +475,8 @@ const compilePrintPdf = async (inputPath, options = {}) => {
         marginFactor,
         repeatCount
       );
-      if (shouldStampOrderMark) {
-        await applyOrderIdentificationToDoc(newPdf, orderMark, normalizedPaperSize);
+      if (docOrderMark) {
+        await applyOrderIdentificationToDoc(newPdf, docOrderMark, normalizedPaperSize);
       }
       outBytes = await newPdf.save({ useObjectStreams });
       modified = true;
@@ -438,8 +487,8 @@ const compilePrintPdf = async (inputPath, options = {}) => {
         copied.forEach((p) => newPdf.addPage(p));
         await yieldToEventLoop();
       }
-      if (shouldStampOrderMark) {
-        await applyOrderIdentificationToDoc(newPdf, orderMark, normalizedPaperSize);
+      if (docOrderMark) {
+        await applyOrderIdentificationToDoc(newPdf, docOrderMark, normalizedPaperSize);
       }
       outBytes = await newPdf.save({ useObjectStreams });
       modified = true;
@@ -454,8 +503,8 @@ const compilePrintPdf = async (inputPath, options = {}) => {
         }
         modified = true;
       }
-      if (shouldStampOrderMark) {
-        stamped = await applyOrderIdentificationToDoc(sourcePdf, orderMark, normalizedPaperSize);
+      if (docOrderMark) {
+        stamped = await applyOrderIdentificationToDoc(sourcePdf, docOrderMark, normalizedPaperSize);
         if (stamped) modified = true;
       }
       if (modified) {
@@ -467,10 +516,12 @@ const compilePrintPdf = async (inputPath, options = {}) => {
       success: true,
       originalPath: inputPath,
       preDuplicated,
+      printSeparateSlipOnce: splitSeparateSlipMultiCopy,
       metadata: {
         ...metadata,
         effectivePageCount,
-        nupLayoutOrientation: resolvedNupOrientation
+        nupLayoutOrientation: resolvedNupOrientation,
+        compiledWithMargins: Boolean(nupPages > 1 || marginFactor < 0.999)
       },
       routing: {
         useSumatraPrimary,

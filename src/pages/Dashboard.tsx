@@ -183,7 +183,10 @@ const Dashboard: React.FC = () => {
         job_status: jobStatus,
         shop_order_number: wj.shopOrderNumber ? Number(wj.shopOrderNumber) : undefined,
         has_edits: wj.settings?.needsEdit || false,
-        order_identification: 'ON_PAGE',
+        order_identification: wj.orderIdentification || 'ON_PAGE',
+        recipe: (wj.recipe || wj.bundledFiles?.length)
+          ? { ...(wj.recipe || {}), ...(wj.bundledFiles?.length ? { bundledFiles: wj.bundledFiles } : {}) }
+          : undefined,
         created_at: wj.timestamp ? new Date(wj.timestamp).toISOString() : new Date().toISOString(),
         updated_at: wj.updatedAt ? new Date(wj.updatedAt).toISOString() : new Date().toISOString(),
         completed_at: wj.printedAt ? new Date(wj.printedAt).toISOString() : undefined
@@ -290,7 +293,10 @@ const Dashboard: React.FC = () => {
                   job_status: jobStatus,
                   shop_order_number: wj.shopOrderNumber ? Number(wj.shopOrderNumber) : undefined,
                   has_edits: wj.settings?.needsEdit || false,
-                  order_identification: 'ON_PAGE',
+                  order_identification: wj.orderIdentification || 'ON_PAGE',
+                  recipe: (wj.recipe || wj.bundledFiles?.length)
+                    ? { ...(wj.recipe || {}), ...(wj.bundledFiles?.length ? { bundledFiles: wj.bundledFiles } : {}) }
+                    : undefined,
                   created_at: wj.timestamp ? new Date(wj.timestamp).toISOString() : new Date().toISOString(),
                   updated_at: wj.updatedAt ? new Date(wj.updatedAt).toISOString() : new Date().toISOString(),
                   completed_at: wj.printedAt ? new Date(wj.printedAt).toISOString() : undefined
@@ -1053,19 +1059,23 @@ const Dashboard: React.FC = () => {
         // Map Supabase type to App type
         const mappedData = jobsData.map((job: any) => {
           let totalPages = job.total_pages;
+          let parsedRecipe = job.recipe;
 
-          // If total_pages is missing, try to parse from recipe
-          if (!totalPages && job.recipe) {
+          if (typeof job.recipe === 'string' && job.recipe.trim()) {
             try {
-              const recipe = typeof job.recipe === 'string' ? JSON.parse(job.recipe) : job.recipe;
-              totalPages = recipe.source?.totalPages || recipe.totalPages;
+              parsedRecipe = JSON.parse(job.recipe);
             } catch (e) {
-              console.warn('Failed to parse recipe for total_pages', e);
+              console.warn('Failed to parse recipe JSON', e);
             }
+          }
+
+          if (!totalPages && parsedRecipe && typeof parsedRecipe === 'object') {
+            totalPages = parsedRecipe.source?.totalPages || parsedRecipe.totalPages;
           }
 
           return {
             ...job,
+            recipe: parsedRecipe,
             total_pages: totalPages || 1,
             pages_per_sheet: job.nup_pages || job.pages_per_sheet || 1,
             nup_orientation: job.nup_orientation || 'portrait'

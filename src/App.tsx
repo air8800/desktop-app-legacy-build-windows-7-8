@@ -82,10 +82,20 @@ function App() {
           }
 
           if (shopId) {
+            const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+            const activeSession = sessionData?.session;
             window.electron?.whatsappSetShopConfig?.({
               shopId,
               ownerId: currentUser?.id || '',
               userEmail: currentUser?.email || '',
+              ...(activeSession?.access_token && activeSession?.refresh_token
+                ? {
+                    authSession: {
+                      access_token: activeSession.access_token,
+                      refresh_token: activeSession.refresh_token,
+                    }
+                  }
+                : {}),
             }).catch(() => {});
 
             let result = await getPrintJobs(shopId);

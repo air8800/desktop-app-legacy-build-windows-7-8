@@ -134,8 +134,15 @@ class DownloadManager {
     }
 
     async _performDownload(info, resumeFrom = 0) {
+        const partialPath = info.partialPath || (info.filePath + '.partial');
+        info.partialPath = partialPath;
+        let writeStream = null;
+
         try {
             console.log('📥 Starting download:', info.filename, resumeFrom > 0 ? `(resuming from ${resumeFrom})` : '');
+
+            const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            info.controller = abortController;
 
             // Use Range header if resuming
             const headers = {};
@@ -143,20 +150,26 @@ class DownloadManager {
                 headers['Range'] = `bytes=${resumeFrom}-`;
             }
 
-            const response = await fetch(info.fileUrl, { headers });
+            const fetchOpts = { headers };
+            if (abortController) fetchOpts.signal = abortController.signal;
+
+            const response = await fetch(info.fileUrl, fetchOpts);
 
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}`);
             }
 
-            // For resumed downloads, the content-length is the remaining size
+            // If server ignored Range (200 instead of 206), restart file from 0 cleanly instead of corrupting
+            const isResumedAppend = resumeFrom > 0 && response.status === 206;
+            const effectiveStart = isResumedAppend ? resumeFrom : 0;
+
             const contentLength = parseInt(response.headers.get('content-length') || '0', 10);
-            const total = resumeFrom > 0 ? resumeFrom + contentLength : contentLength;
+            const total = isResumedAppend ? effectiveStart + contentLength : contentLength;
             info.total = total;
 
-            const chunks = [];
-            let loaded = resumeFrom; // Start from resume point
-            let lastLoaded = resumeFrom;
+            writeStream = fs.createWriteStream(partialPath, { flags: isResumedAppend ? 'a' : 'w' });
+            let loaded = effectiveStart;
+            let lastLoaded = effectiveStart;
             let lastTime = Date.now();
 
             for await (const chunk of response.body) {
@@ -164,24 +177,20 @@ class DownloadManager {
                     throw new Error('Cancelled');
                 }
                 if (info.status === 'paused') {
-                    // Save partial data to disk for resume
-                    if (chunks.length > 0) {
-                        const partialBuffer = Buffer.concat(chunks);
-                        const partialPath = info.filePath + '.partial';
-                        fs.writeFileSync(partialPath, partialBuffer);
-                        info.partialPath = partialPath;
-                        info.partialSize = loaded;
-                    }
+                    await new Promise((resolve) => writeStream.end(resolve));
+                    writeStream = null;
+                    info.partialSize = loaded;
                     console.log('⏸️ Paused download:', info.filename, 'at', loaded, 'bytes');
                     return;
                 }
 
-                chunks.push(chunk);
+                if (!writeStream.write(chunk)) {
+                    await new Promise((resolve) => writeStream.once('drain', resolve));
+                }
                 loaded += chunk.length;
                 info.loaded = loaded;
                 info.progress = total > 0 ? Math.round((loaded / total) * 100) : 0;
 
-                // Calculate speed
                 const now = Date.now();
                 const timeDiff = (now - lastTime) / 1000;
                 if (timeDiff >= 0.5) {
@@ -193,23 +202,21 @@ class DownloadManager {
                 this.emitUpdate();
             }
 
-            // Combine with any existing partial data
-            let finalBuffer;
-            if (resumeFrom > 0 && info.partialPath && fs.existsSync(info.partialPath)) {
-                const existingData = fs.readFileSync(info.partialPath);
-                const newData = Buffer.concat(chunks);
-                finalBuffer = Buffer.concat([existingData, newData]);
-                // Clean up partial file
-                fs.unlinkSync(info.partialPath);
-            } else {
-                finalBuffer = Buffer.concat(chunks);
+            await new Promise((resolve, reject) => {
+                writeStream.on('error', reject);
+                writeStream.end(resolve);
+            });
+            writeStream = null;
+
+            if (fs.existsSync(info.filePath)) {
+                fs.unlinkSync(info.filePath);
             }
-            fs.writeFileSync(info.filePath, finalBuffer);
+            fs.renameSync(partialPath, info.filePath);
 
             info.status = 'completed';
             info.progress = 100;
+            info.controller = null;
 
-            // Move to downloaded files
             this.downloadedFiles.set(info.jobId, {
                 jobId: info.jobId,
                 filename: info.filename,
@@ -225,6 +232,15 @@ class DownloadManager {
             this.emitUpdate();
             console.log('✅ Download complete:', info.filename);
         } catch (error) {
+            if (writeStream) {
+                try { writeStream.destroy(); } catch {}
+            }
+            info.controller = null;
+            if (info.status === 'paused') {
+                info.partialSize = fs.existsSync(partialPath) ? fs.statSync(partialPath).size : (info.partialSize || 0);
+                console.log('⏸️ Download stream paused cleanly:', info.filename, 'at', info.partialSize);
+                return;
+            }
             console.error('❌ Download failed:', info.filename, error.message);
             throw error;
         }
@@ -235,7 +251,7 @@ class DownloadManager {
         if (info && info.status === 'downloading') {
             info.status = 'paused';
             if (info.controller) {
-                info.controller.destroy();
+                try { info.controller.abort(); } catch {}
             }
             this.emitUpdate();
             return { success: true };
@@ -249,8 +265,9 @@ class DownloadManager {
             info.status = 'downloading';
             this.emitUpdate();
 
-            // Resume from where we left off
-            const resumeFrom = info.partialSize || 0;
+            const resumeFrom = info.partialPath && fs.existsSync(info.partialPath)
+                ? fs.statSync(info.partialPath).size
+                : (info.partialSize || 0);
 
             this._performDownload(info, resumeFrom).then(() => {
                 console.log('✅ Resume completed:', info.filename);
@@ -270,13 +287,11 @@ class DownloadManager {
         if (info) {
             info.status = 'cancelled';
             if (info.controller) {
-                info.controller.destroy();
+                try { info.controller.abort(); } catch {}
             }
-            // Remove partial file
             try {
-                if (fs.existsSync(info.filePath)) {
-                    fs.unlinkSync(info.filePath);
-                }
+                if (fs.existsSync(info.filePath)) fs.unlinkSync(info.filePath);
+                if (info.partialPath && fs.existsSync(info.partialPath)) fs.unlinkSync(info.partialPath);
             } catch (e) { }
             this.downloads.delete(jobId);
             this.emitUpdate();

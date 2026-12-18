@@ -1,4 +1,4 @@
-const { BrowserWindow } = require('electron');
+const { BrowserWindow, shell } = require('electron');
 const { OAUTH_PORT, CALLBACK_PATH, stopOAuthCallbackServer } = require('./oauthCallbackServer');
 
 let oauthWindow = null;
@@ -43,10 +43,18 @@ function tryFinishOAuth(url, onTokens) {
 }
 
 /**
- * Google sign-in inside the app — no switching to Chrome/Edge required.
+ * Opens Google OAuth in the system browser (Google blocks embedded Electron webviews
+ * with 403 disallowed_useragent), falling back cleanly only for non-HTTP URLs.
  */
 function openOAuthSignInWindow(parentWindow, startUrl, onTokens) {
   closeOAuthWindow();
+
+  if (typeof startUrl === 'string' && /^https?:\/\//i.test(startUrl)) {
+    shell.openExternal(startUrl).catch((err) => {
+      console.error('Failed to open external OAuth URL:', err);
+    });
+    return null;
+  }
 
   oauthWindow = new BrowserWindow({
     width: 520,

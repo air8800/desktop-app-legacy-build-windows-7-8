@@ -257,6 +257,47 @@ export const upsertPrintJob = async (jobData: Partial<PrintJob>) => {
   return { data, error }
 }
 
+const PRINT_FILES_PATH_RE = /\/storage\/v1\/object\/(?:public|authenticated)\/print-files\/([^?#]+)/i
+
+const attachSignedUrlsToJobs = async (rows: any[]) => {
+  if (!Array.isArray(rows) || rows.length === 0) return rows
+  try {
+    const pathToIndexes = new Map<string, number[]>()
+    rows.forEach((row, idx) => {
+      const url = typeof row?.file_url === 'string' ? row.file_url : ''
+      if (!url || url.startsWith('__') || url.startsWith('local-pdf:')) return
+      const match = url.match(PRINT_FILES_PATH_RE)
+      if (!match || !match[1]) return
+      const objectPath = decodeURIComponent(match[1])
+      if (!objectPath) return
+      const list = pathToIndexes.get(objectPath) || []
+      list.push(idx)
+      pathToIndexes.set(objectPath, list)
+    })
+
+    const uniquePaths = Array.from(pathToIndexes.keys())
+    if (uniquePaths.length === 0) return rows
+
+    const { data: signedList, error: signErr } = await supabase.storage
+      .from('print-files')
+      .createSignedUrls(uniquePaths, 3600)
+
+    if (signErr || !Array.isArray(signedList)) return rows
+
+    const upgraded = [...rows]
+    signedList.forEach((entry: any) => {
+      if (!entry?.signedUrl || !entry?.path) return
+      const idxs = pathToIndexes.get(entry.path) || []
+      for (const idx of idxs) {
+        upgraded[idx] = { ...upgraded[idx], file_url: entry.signedUrl, original_file_url: upgraded[idx].file_url }
+      }
+    })
+    return upgraded
+  } catch {
+    return rows
+  }
+}
+
 export const getPrintJobs = async (shopId: string) => {
   const { data, error } = await supabase
     .from('print_jobs')
@@ -266,7 +307,12 @@ export const getPrintJobs = async (shopId: string) => {
     .neq('file_url', '__uploading__')
     .order('created_at', { ascending: false })
 
-  return { data, error }
+  if (error || !Array.isArray(data)) {
+    return { data, error }
+  }
+
+  const enriched = await attachSignedUrlsToJobs(data)
+  return { data: enriched, error }
 }
 
 export const updatePrintJob = async (jobId: string, updates: Partial<PrintJob>) => {

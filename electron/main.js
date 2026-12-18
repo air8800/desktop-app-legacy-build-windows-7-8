@@ -881,6 +881,16 @@ ipcMain.handle('app-quit-confirmed', async () => {
 // Auto-updater IPC handlers — called by the renderer UI
 ipcMain.handle('updater-install-now', async () => {
   try {
+    const activePrints = nativePrintEngine?.getActivePrintCount ? nativePrintEngine.getActivePrintCount() : 0;
+    const activeDownloads = downloadManager?.getActiveDownloads ? downloadManager.getActiveDownloads().length : 0;
+    if (activePrints > 0 || activeDownloads > 0) {
+      return {
+        success: false,
+        busy: true,
+        error: 'A print job or download is currently in progress. Please wait for it to finish before installing the update.'
+      };
+    }
+
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('updater-event', { event: 'installing' });
     }
@@ -1571,8 +1581,14 @@ async function downloadFile(fileUrl, filename) {
       processedUrl = encodeURI(decodeURI(fileUrl));
     }
 
-    // Use fetch API instead of curl for better reliability
-    const response = await fetch(processedUrl);
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 90000) : null;
+    let response;
+    try {
+      response = await fetch(processedUrl, controller ? { signal: controller.signal } : undefined);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
 
     if (!response.ok) {
       throw new Error(`HTTP error! Status: ${response.status}`);
@@ -1681,7 +1697,8 @@ ipcMain.handle('download-and-print-file', async (event, fileUrl, filename, print
         orderMark: orderMark || null,
         margin: printPrefs?.margin,
         selectedPages: printPrefs?.selectedPages || null,
-        preferEngine: printPrefs?.preferEngine || null
+        preferEngine: printPrefs?.preferEngine || null,
+        allowRawFallback: Boolean(printPrefs?.allowRawFallback)
       }, isDev);
     } else {
       // Use direct printing for non-PDF files
@@ -2057,7 +2074,8 @@ ipcMain.handle('direct-print-windows', async (event, filePath, printerName, pape
         orderMark: orderMark || null,
         margin: printPrefs?.margin,
         selectedPages: printPrefs?.selectedPages || null,
-        preferEngine: printPrefs?.preferEngine || null
+        preferEngine: printPrefs?.preferEngine || null,
+        allowRawFallback: Boolean(printPrefs?.allowRawFallback)
       }, isDev);
     }
 
