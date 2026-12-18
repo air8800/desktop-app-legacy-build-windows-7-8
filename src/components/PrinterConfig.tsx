@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Printer, PaperSize, PrinterConfigItem, PrinterColorProfile, PrinterColorRole, HybridRoutingMode } from '../types';
-import { Trash2, Plus, X, Settings, CheckCircle, Monitor, FileText, FileImage, Sparkles, Palette } from 'lucide-react';
+import { Trash2, Plus, X, CheckCircle, Monitor, FileText, FileImage, Sparkles, Palette } from 'lucide-react';
+import { PrinterGroupNav, VirtualPrinterFold } from './PrinterGroupNav';
+import { PrinterGroup, countPrinterGroups, preferredPrinterGroup, printerGroup, printersInGroup } from '../utils/printerGroups';
 import { syncPrinterConfigs } from '../utils/supabase';
 import { getStoredSession } from '../utils/sessionStorage';
 import {
@@ -88,6 +90,19 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
   const [colorProfiles, setColorProfiles] = useState<Record<string, PrinterColorProfile>>(() =>
     loadPrinterColorProfiles()
   );
+  const [printerGroupTab, setPrinterGroupTab] = useState<PrinterGroup>('ready');
+  const [printerGroupTouched, setPrinterGroupTouched] = useState(false);
+
+  useEffect(() => {
+    if (printerGroupTouched || printers.length === 0) return;
+    setPrinterGroupTab(preferredPrinterGroup(printers));
+  }, [printers, printerGroupTouched]);
+
+  const printerGroupCounts = countPrinterGroups(printers);
+  const visiblePrinters = useMemo(
+    () => printersInGroup(printers, printerGroupTab),
+    [printers, printerGroupTab]
+  );
 
   const updatePrinterProfile = (
     printerName: string,
@@ -108,28 +123,29 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
 
   // Unconfirmed Windows-detected color/hybrid printers prompting shop confirmation
   const unconfirmedDetectedHybrids = useMemo(() => {
-    return printers.filter((p) => {
+    return visiblePrinters.filter((p) => {
       if (p.isVirtual) return false;
       const profile = getEffectivePrinterProfile(p.name, colorProfiles, printers);
       return Boolean(p.supportsColor) && !profile.hybridConfirmed && !colorProfiles[p.name];
     });
-  }, [printers, colorProfiles]);
+  }, [visiblePrinters, printers, colorProfiles]);
 
-  // Assigned or non-virtual connected printers for Color Role management
   const manageablePrinters = useMemo(() => {
     const assignedNames = new Set<string>();
     configs.forEach((c) => c.printers.forEach((p) => assignedNames.add(p)));
     const list: string[] = [];
-    printers.forEach((p) => {
-      if (!p.isVirtual || assignedNames.has(p.name)) {
-        list.push(p.name);
-      }
-    });
+    visiblePrinters.forEach((p) => list.push(p.name));
     assignedNames.forEach((name) => {
-      if (!list.includes(name)) list.push(name);
+      if (list.includes(name)) return;
+      const printer = printers.find((p) => p.name === name);
+      if (!printer) {
+        if (printerGroupTab === 'ready') list.push(name);
+        return;
+      }
+      if (printerGroup(printer) === printerGroupTab) list.push(name);
     });
     return list;
-  }, [printers, configs]);
+  }, [visiblePrinters, printers, configs, printerGroupTab]);
 
   const customSizeKeys = customSizes.map(s => s.key || s);
   const allPaperSizes = [...DEFAULT_PAPER_SIZES, ...customSizeKeys];
@@ -591,6 +607,20 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
         </div>
       </div>
 
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 px-4 pt-2 shadow-sm">
+        <PrinterGroupNav
+          value={printerGroupTab}
+          counts={printerGroupCounts}
+          onChange={(next) => {
+            setPrinterGroupTouched(true);
+            setPrinterGroupTab(next);
+          }}
+        />
+        <p className="text-xs text-gray-500 dark:text-gray-400 py-3">
+          Paper assignment uses the printers in this group. Virtual queues stay in one list so a custom name is not dropped.
+        </p>
+      </div>
+
       {/* Test Print Panel */}
       {showTestPrintPanel && (
         <div className="bg-white dark:bg-gray-800 rounded-xl border border-emerald-200 dark:border-emerald-800/70 p-5 shadow-sm">
@@ -632,7 +662,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                   className="input cursor-pointer border-green-300 dark:border-green-600 focus:ring-green-500"
                 >
                   <option value="">Select a printer</option>
-                  {printers.map(printer => (
+                  {visiblePrinters.map(printer => (
                     <option key={printer.name} value={printer.name}>
                       {printer.name}{printer.isVirtual ? ' (Virtual)' : ''}
                     </option>
@@ -868,6 +898,8 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
             </p>
           </div>
 
+          {(() => {
+            const roleCards = (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {manageablePrinters.map((printerName) => {
               const printerObj = printers.find((p) => p.name === printerName);
@@ -886,7 +918,11 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                       <div className="flex items-center gap-2">
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${
-                            printerObj?.status === 'Ready' ? 'bg-emerald-500' : 'bg-amber-500'
+                            printerObj?.isVirtual
+                              ? 'bg-purple-500'
+                              : printerObj?.status === 'Ready'
+                                ? 'bg-emerald-500'
+                                : 'bg-amber-500'
                           }`}
                         />
                         <p className="text-sm font-medium text-gray-900 dark:text-white truncate" title={printerName}>
@@ -1016,6 +1052,11 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
               );
             })}
           </div>
+            );
+            return printerGroupTab === 'virtual'
+              ? <VirtualPrinterFold count={manageablePrinters.length}>{roleCards}</VirtualPrinterFold>
+              : roleCards;
+          })()}
         </div>
       )}
 
@@ -1046,7 +1087,7 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                 className="input cursor-pointer"
               >
                 <option value="">Select a printer...</option>
-                {printers.map(printer => (
+                {visiblePrinters.map(printer => (
                   <option key={printer.name} value={printer.name}>
                     {printer.name}{printer.isVirtual ? ' (Virtual)' : ''}
                   </option>
@@ -1329,14 +1370,14 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                         >
                           <div className="flex items-center flex-1 min-w-0">
                             <div className={`w-2 h-2 rounded-full mr-2 flex-shrink-0 ${
-                              printer?.status === 'Ready' ? 'bg-emerald-500' : 'bg-amber-500'
+                              printer?.isVirtual ? 'bg-purple-500' : printer?.status === 'Ready' ? 'bg-emerald-500' : 'bg-amber-500'
                             }`} />
                             <div className="flex-1 min-w-0">
                               <p className="font-medium text-gray-900 dark:text-white text-xs truncate" title={printerName}>
                                 {printerName}
                               </p>
                               <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
-                                {printer?.status || 'Unknown'}
+                                {printer?.isVirtual ? 'Virtual' : (printer?.status || 'Unknown')}
                                 {printer?.default && ' · Default'}
                               </p>
                             </div>
@@ -1420,11 +1461,11 @@ const PrinterConfig: React.FC<PrinterConfigProps> = ({
                     }}
                   >
                     <option value="" disabled hidden>+ Assign Printer...</option>
-                    {printers.filter(p => !sizeConfig.printers.includes(p.name)).length === 0 ? (
-                      <option disabled>No printers available</option>
+                    {visiblePrinters.filter(p => !sizeConfig.printers.includes(p.name)).length === 0 ? (
+                      <option disabled>No printers in this group</option>
                     ) : (
-                      printers.filter(p => !sizeConfig.printers.includes(p.name)).map(p => (
-                        <option key={p.name} value={p.name}>{p.name}</option>
+                      visiblePrinters.filter(p => !sizeConfig.printers.includes(p.name)).map(p => (
+                        <option key={p.name} value={p.name}>{p.name}{p.isVirtual ? ' (Virtual)' : ''}</option>
                       ))
                     )}
                   </select>
