@@ -262,9 +262,15 @@ const isVirtualPrinterName = (printerName) => {
 };
 
 const isVirtualPrinter = (printerName, driverName = '', portName = '') => {
-  if (isVirtualPort(portName)) return true;
-  if (isVirtualDriverName(driverName)) return true;
-  if (isVirtualPrinterName(printerName)) return true;
+  // Software port or software driver is virtual even when the shop renamed the queue
+  // ("asim" on PORTPROMPT:, "toshal" on nul:).
+  if (isVirtualPort(portName) || isVirtualDriverName(driverName)) return true;
+  // A physical port is a real printer. The custom display name must not reclassify it.
+  if (isPhysicalPort(portName)) return false;
+  // No port and no driver yet: only then fall back to the queue name.
+  if (!String(portName || '').trim() && !String(driverName || '').trim()) {
+    return isVirtualPrinterName(printerName);
+  }
   return false;
 };
 

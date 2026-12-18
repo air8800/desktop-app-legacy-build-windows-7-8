@@ -1,13 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { PaperSize, CostConfigItem, CostTier, AdvancedCostPricing } from '../types';
+import { PaperSize, CostConfigItem, CostTier, AdvancedCostPricing, Printer } from '../types';
 import { Plus, Trash2, IndianRupee, Calculator, AlertTriangle, TrendingUp, Target, CheckCircle, Edit3, Save, X, RefreshCw, ChevronDown, ChevronRight } from 'lucide-react';
 import { syncCostConfigs } from '../utils/supabase';
 import { getStoredSession } from '../utils/sessionStorage';
+import { PrinterGroupNav, VirtualPrinterFold } from './PrinterGroupNav';
+import { PrinterGroup, countPrinterGroups, preferredPrinterGroup, printersInGroup } from '../utils/printerGroups';
 
 interface CostConfigProps {
   customSizes: any[];
   costConfigs: CostConfigItem[];
   onCostConfigUpdate: (configs: CostConfigItem[]) => void;
+  printers?: Printer[];
 }
 
 const DEFAULT_PAPER_SIZES: PaperSize[] = ['A3', 'A4', 'A5', 'Letter', 'Legal', 'Executive'];
@@ -15,7 +18,8 @@ const DEFAULT_PAPER_SIZES: PaperSize[] = ['A3', 'A4', 'A5', 'Letter', 'Legal', '
 const CostConfig: React.FC<CostConfigProps> = ({ 
   customSizes, 
   costConfigs, 
-  onCostConfigUpdate 
+  onCostConfigUpdate,
+  printers = []
 }) => {
   const [selectedSize, setSelectedSize] = useState<PaperSize>('A4');
   const [selectedColorMode, setSelectedColorMode] = useState<'Color' | 'BW'>('BW');
@@ -41,6 +45,16 @@ const CostConfig: React.FC<CostConfigProps> = ({
     6: '',
     9: ''
   });
+  const [printerGroupTab, setPrinterGroupTab] = useState<PrinterGroup>('ready');
+  const [printerGroupTouched, setPrinterGroupTouched] = useState(false);
+
+  useEffect(() => {
+    if (printerGroupTouched || printers.length === 0) return;
+    setPrinterGroupTab(preferredPrinterGroup(printers));
+  }, [printers, printerGroupTouched]);
+
+  const printerGroupCounts = countPrinterGroups(printers);
+  const visiblePrinters = printersInGroup(printers, printerGroupTab);
 
   const customSizeKeys = customSizes.map((s: any) => typeof s === 'string' ? s : (s.key || s.name));
   const allPaperSizes = [...DEFAULT_PAPER_SIZES, ...customSizeKeys];
@@ -537,6 +551,41 @@ const CostConfig: React.FC<CostConfigProps> = ({
             <RefreshCw className="h-4 w-4 mr-1.5" />
             Sync All Pricing
           </button>
+        )}
+      </div>
+
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 px-4 pt-2 pb-4 shadow-sm space-y-3">
+        <PrinterGroupNav
+          value={printerGroupTab}
+          counts={printerGroupCounts}
+          onChange={(next) => {
+            setPrinterGroupTouched(true);
+            setPrinterGroupTab(next);
+          }}
+        />
+        <p className="text-xs text-gray-500 dark:text-gray-400">
+          Prices stay shop-wide. These tabs show which scanned printers are ready, not ready, or virtual.
+        </p>
+        {visiblePrinters.length === 0 ? (
+          <p className="text-sm text-gray-500 dark:text-gray-400">No printers in this group.</p>
+        ) : printerGroupTab === 'virtual' ? (
+          <VirtualPrinterFold count={visiblePrinters.length}>
+            <div className="flex flex-wrap gap-2">
+              {visiblePrinters.map((printer) => (
+                <span key={printer.name} className="px-2.5 py-1 rounded-full text-xs font-medium bg-white text-purple-800 border border-purple-200 dark:bg-gray-800 dark:text-purple-200 dark:border-purple-800">
+                  {printer.name}
+                </span>
+              ))}
+            </div>
+          </VirtualPrinterFold>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {visiblePrinters.map((printer) => (
+              <span key={printer.name} className="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700 dark:bg-gray-700 dark:text-gray-200">
+                {printer.name}
+              </span>
+            ))}
+          </div>
         )}
       </div>
 
