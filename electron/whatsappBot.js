@@ -6742,8 +6742,8 @@ class WhatsAppBot {
         const started = Date.now();
         while (Date.now() - started < 20000) {
             const ws = this.sock?.ws;
-            const open = Boolean(ws && ws.readyState === 1 && typeof this.sock.requestPairingCode === 'function');
-            if (open && (this.qrCode || Date.now() - started > 8000)) return true;
+            const open = Boolean(ws && ws.isOpen && typeof this.sock.requestPairingCode === 'function');
+            if (open) return true;
             await new Promise((resolve) => setTimeout(resolve, 200));
         }
         return false;
