@@ -1691,6 +1691,7 @@ class WhatsAppBot {
         this._pairingCode = null;
         this._pairingCodePhone = null;
         this._pairingCodeAt = 0;
+        this._pairingOfferReady = false;
         if (force) {
             this._safeCloseSocket();
         }
@@ -1751,7 +1752,7 @@ class WhatsAppBot {
                 // Pairing codes are rejected when the client name is "Desktop".
                 // WhatsApp accepts a normal Chrome client for "link with phone number".
                 browser: opts.forPairingCode
-                    ? Browsers.macOS('Chrome')
+                    ? Browsers.windows('Chrome')
                     : Browsers.macOS('Desktop'),
                 connectTimeoutMs: QR_CONNECT_TIMEOUT_MS,
                 defaultQueryTimeoutMs: 60000,
@@ -1807,6 +1808,7 @@ class WhatsAppBot {
             const { connection, lastDisconnect, qr } = update;
 
             if (qr) {
+                this._pairingOfferReady = true;
                 if (this._qrTimeoutTimer) {
                     clearTimeout(this._qrTimeoutTimer);
                     this._qrTimeoutTimer = null;
@@ -6745,12 +6747,11 @@ class WhatsAppBot {
         return `${raw.slice(0, 4)}-${raw.slice(4)}`;
     }
 
-    async _waitForPairingSocket() {
+    async _waitForPairingOffer() {
         const started = Date.now();
         while (Date.now() - started < 20000) {
             const ws = this.sock?.ws;
-            const open = Boolean(ws && ws.isOpen && typeof this.sock.requestPairingCode === 'function');
-            if (open) return true;
+            if (this._pairingOfferReady && ws && ws.isOpen) return true;
             await new Promise((resolve) => setTimeout(resolve, 200));
         }
         return false;
@@ -6765,30 +6766,21 @@ class WhatsAppBot {
         if (customCode && providedCode.length !== 8) {
             return { success: false, error: 'The WhatsApp code must be 8 characters.' };
         }
-        const sameLiveCode = this._pairingCode
-            && this._pairingCodePhone === digits
-            && this._pairingCodeGen === this._connectionGen
-            && this._pairingCodeBrowser === 'chrome'
-            && Date.now() - this._pairingCodeAt < 50000;
-        if (sameLiveCode) {
-            return { success: true, code: this._formatPairingCode(this._pairingCode) };
-        }
         if (this.status !== 'DISCONNECTED') {
             await this.disconnect();
         }
         await this.connect(true, { forPairingCode: true });
-        const ready = await this._waitForPairingSocket();
+        const ready = await this._waitForPairingOffer();
         if (!ready) {
             return { success: false, error: 'WhatsApp did not open a pairing session. Try again.' };
         }
         let code;
         try {
-            code = providedCode
-                ? await this._sendAcceptedPairingCode(digits, providedCode)
-                : await this.sock.requestPairingCode(digits);
+            code = await this._sendAcceptedPairingCode(digits, providedCode);
         } catch (err) {
             const message = err?.output?.payload?.message || err?.message || String(err);
-            this._logConnection(`Pairing code rejected for +${digits}: ${message}`);
+            const detail = err?.data != null ? ` code=${err.data}` : '';
+            this._logConnection(`Pairing code rejected for +${digits}: ${message}${detail}`);
             return { success: false, error: message };
         }
         this._pairingCode = String(code || '').toUpperCase();
@@ -6803,10 +6795,12 @@ class WhatsAppBot {
     async _sendAcceptedPairingCode(digits, providedCode) {
         const { randomBytes } = require('crypto');
         const { derivePairingCodeKey, aesEncryptCTR } = require('@whiskeysockets/baileys/lib/Utils/crypto');
-        const { bytesToCrockford, getPlatformId } = require('@whiskeysockets/baileys/lib/Utils/generics');
+        const { bytesToCrockford } = require('@whiskeysockets/baileys/lib/Utils/generics');
         const creds = this.sock.authState.creds;
         const code = providedCode || bytesToCrockford(randomBytes(5)).toUpperCase();
         const asBuffer = (value) => Buffer.isBuffer(value) ? value : Buffer.from(value);
+        const previousMe = creds.me;
+        const previousCode = creds.pairingCode;
         creds.pairingCode = code;
         creds.me = { id: `${digits}@s.whatsapp.net`, name: '~' };
         this.sock.ev.emit('creds.update', creds);
@@ -6836,16 +6830,17 @@ class WhatsAppBot {
                     content: [
                         { tag: 'link_code_pairing_wrapped_companion_ephemeral_pub', attrs: {}, content: wrapped },
                         { tag: 'companion_server_auth_key_pub', attrs: {}, content: asBuffer(creds.noiseKey.public) },
-                        { tag: 'companion_platform_id', attrs: {}, content: getPlatformId('Chrome') },
-                        { tag: 'companion_platform_display', attrs: {}, content: 'Chrome (Mac OS)' },
-                        { tag: 'link_code_pairing_nonce', attrs: {}, content: '0' }
+                        { tag: 'companion_platform_id', attrs: {}, content: '1' },
+                        { tag: 'companion_platform_display', attrs: {}, content: 'Chrome (Windows)' },
+                        { tag: 'link_code_pairing_nonce', attrs: {}, content: Buffer.alloc(1) }
                     ]
                 }]
-            });
+            }, 20000);
         } catch (err) {
-            const message = err?.output?.payload?.message || err?.message || String(err);
-            if (!/timed out/i.test(message)) throw err;
-            this._logConnection(`Pairing hello for +${digits} was sent; WhatsApp did not ack it`);
+            creds.me = previousMe;
+            creds.pairingCode = previousCode;
+            this.sock.ev.emit('creds.update', creds);
+            throw err;
         }
         return code;
     }
