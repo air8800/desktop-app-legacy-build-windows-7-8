@@ -1321,6 +1321,7 @@ class WhatsAppBot {
             if (myGen !== this._connectionGen) return;
             this.connect(true, {
                 preservePairingWindow: true,
+                forPairingCode: this._pairingCodeBrowser === 'chrome',
                 forceVersionRefresh: Boolean(opts.forceVersionRefresh),
                 statusDetail
             });
@@ -1745,9 +1746,13 @@ class WhatsAppBot {
             this.sock = makeWASocket({
                 version,
                 auth: state,
-                browser: Browsers.macOS('Desktop'),
                 printQRInTerminal: false,
                 logger: createSilentPinoLogger(),
+                // Pairing codes are rejected when the client name is "Desktop".
+                // WhatsApp accepts a normal Chrome client for "link with phone number".
+                browser: opts.forPairingCode
+                    ? ['Windows', 'Chrome', 'Chrome 114.0.5735.198']
+                    : Browsers.macOS('Desktop'),
                 connectTimeoutMs: QR_CONNECT_TIMEOUT_MS,
                 defaultQueryTimeoutMs: 60000,
                 keepAliveIntervalMs: 30000,
@@ -6660,9 +6665,11 @@ class WhatsAppBot {
             const credsFile = path.join(this.authDir, 'creds.json');
             if (!fs.existsSync(credsFile)) return false;
             const parsed = JSON.parse(fs.readFileSync(credsFile, 'utf8'));
-            // Note: QR-linked multi-device creds.json can keep `registered: false` even after pairing,
-            // while `creds.me.id` is populated immediately once WhatsApp links the device.
-            return Boolean(parsed && parsed.me?.id);
+            // A finished link has me.id. requestPairingCode also writes me.id before the
+            // phone confirms, together with pairingCode, so that file is not linked yet.
+            if (parsed.registered === true) return true;
+            if (parsed.pairingCode) return false;
+            return Boolean(parsed.me?.id);
         } catch {
             return false;
         }
@@ -6757,13 +6764,15 @@ class WhatsAppBot {
         const sameLiveCode = this._pairingCode
             && this._pairingCodePhone === digits
             && this._pairingCodeGen === this._connectionGen
+            && this._pairingCodeBrowser === 'chrome'
             && Date.now() - this._pairingCodeAt < 50000;
         if (sameLiveCode) {
             return { success: true, code: this._formatPairingCode(this._pairingCode) };
         }
-        if (this.status !== 'CONNECTING' || !this.sock) {
-            await this.connect(true);
+        if (this.status !== 'DISCONNECTED') {
+            await this.disconnect();
         }
+        await this.connect(true, { forPairingCode: true });
         const ready = await this._waitForPairingSocket();
         if (!ready) {
             return { success: false, error: 'WhatsApp did not open a pairing session. Try again.' };
@@ -6773,6 +6782,7 @@ class WhatsAppBot {
         this._pairingCodePhone = digits;
         this._pairingCodeAt = Date.now();
         this._pairingCodeGen = this._connectionGen;
+        this._pairingCodeBrowser = 'chrome';
         this._logConnection(`Pairing code issued for +${digits}`);
         return { success: true, code: this._formatPairingCode(this._pairingCode) };
     }
