@@ -60,7 +60,10 @@ const CostConfig: React.FC<CostConfigProps> = ({
   const allPaperSizes = [...DEFAULT_PAPER_SIZES, ...customSizeKeys];
 
   useEffect(() => {
-    // Save configs to localStorage for persistence
+    if (costConfigs.length === 0) {
+      const existing = localStorage.getItem('cost-configs');
+      if (existing && existing !== '[]') return;
+    }
     localStorage.setItem('cost-configs', JSON.stringify(costConfigs));
   }, [costConfigs]);
 

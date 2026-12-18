@@ -354,6 +354,11 @@ export const syncCostConfigs = async (shopId: string, configs: any[]) => {
   try {
     console.log('🔄 Starting cost config sync...', { shopId, configCount: configs.length })
 
+    if (!Array.isArray(configs) || configs.length === 0) {
+      console.warn('Refusing to replace shop prices with an empty list.')
+      return { success: false, error: 'Refusing to delete prices when the new list is empty.' }
+    }
+
     // First, delete existing configs for this shop
     const { error: deleteError } = await supabase
       .from('cost_configs')
