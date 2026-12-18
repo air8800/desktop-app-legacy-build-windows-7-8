@@ -270,6 +270,36 @@ class WhatsAppBot {
             this.runMaintenanceCycle();
         }, 60000);
         if (maintenanceTimer.unref) maintenanceTimer.unref();
+        this._startStayAwakeLoop();
+    }
+
+    _startStayAwakeLoop() {
+        if (this._stayAwakeTimer) return;
+        this._stayAwakeTimer = setInterval(() => {
+            this._nudgeWhatsApp('stay-awake');
+        }, 20000);
+        this._logConnection('Stay-awake loop started');
+    }
+
+    _nudgeWhatsApp(reason) {
+        if (this._isSignedOut || !this.hasRegisteredSession()) return;
+        const wsOpen = Boolean(this.sock?.ws && (this.sock.ws.isOpen || this.sock.ws.readyState === 1));
+        const connectingFor = this.status === 'CONNECTING' ? Date.now() - (this._connectStartedAt || Date.now()) : 0;
+        if (this.status === 'CONNECTED' && wsOpen) {
+            if (!this._lastStayAwakeLog || Date.now() - this._lastStayAwakeLog > 10 * 60 * 1000) {
+                this._lastStayAwakeLog = Date.now();
+                this._logConnection(`Stay-awake check: socket open (${reason})`);
+            }
+            return;
+        }
+        if (this.status === 'CONNECTING' && connectingFor < 45000) return;
+        this._logConnection(`Stay-awake reconnect (${reason}) status=${this.status} wsOpen=${wsOpen}`);
+        this.connect(true, {
+            preserveAuth: true,
+            statusDetail: 'Restoring WhatsApp connection...'
+        }).catch((err) => {
+            console.warn('[WA] Stay-awake reconnect failed:', err?.message || err);
+        });
     }
 
     _normalizeBareId(jid) {
@@ -1618,7 +1648,6 @@ class WhatsAppBot {
                 }
             }
         }, 75000);
-        if (this._healthCheckTimer.unref) this._healthCheckTimer.unref();
     }
 
     _clearAuthDirSafely() {
