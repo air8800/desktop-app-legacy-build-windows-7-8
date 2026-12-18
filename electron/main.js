@@ -2,7 +2,7 @@
 
 if (require('electron-squirrel-startup')) return require('electron').app.quit();
 
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, protocol, session, autoUpdater, net, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, protocol, session, autoUpdater, net, powerMonitor, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fetch = require('node-fetch');
@@ -658,7 +658,15 @@ function createWindow() {
   }
 }
 
+let stayAwakeBlockerId = null;
+function keepAppAwake() {
+  if (stayAwakeBlockerId != null && powerSaveBlocker.isStarted(stayAwakeBlockerId)) return;
+  stayAwakeBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+  console.log(`[WA] App suspension blocked (${stayAwakeBlockerId})`);
+}
+
 app.whenReady().then(() => {
+  keepAppAwake();
   const clipboardPermissions = new Set([
     'clipboard-read',
     'clipboard-write',
@@ -764,6 +772,16 @@ app.whenReady().then(() => {
   }
 
   createWindow();
+
+  const restoreWhatsApp = (reason) => {
+    console.log(`[WA] ${reason}, checking WhatsApp socket`);
+    try { whatsappBot?._nudgeWhatsApp(reason); } catch (err) {
+      console.warn('[WA] Wake reconnect failed:', err?.message || err);
+    }
+  };
+  powerMonitor.on('resume', () => restoreWhatsApp('system-resume'));
+  powerMonitor.on('unlock-screen', () => restoreWhatsApp('screen-unlock'));
+  powerMonitor.on('suspend', () => console.log('[WA] System is suspending'));
 
   if (whatsappBot.hasRegisteredSession()) {
     setTimeout(() => {
