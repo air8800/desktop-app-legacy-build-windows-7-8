@@ -6783,7 +6783,9 @@ class WhatsAppBot {
         }
         let code;
         try {
-            code = await this._sendAcceptedPairingCode(digits, providedCode);
+            code = providedCode
+                ? await this._sendAcceptedPairingCode(digits, providedCode)
+                : await this.sock.requestPairingCode(digits);
         } catch (err) {
             const message = err?.output?.payload?.message || err?.message || String(err);
             this._logConnection(`Pairing code rejected for +${digits}: ${message}`);
