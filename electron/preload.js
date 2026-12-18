@@ -133,6 +133,7 @@ contextBridge.exposeInMainWorld(
     whatsappDisconnect: () => ipcRenderer.invoke("whatsapp-disconnect"),
     whatsappPause: (paused) => ipcRenderer.invoke("whatsapp-pause", paused),
     whatsappResetQR: () => ipcRenderer.invoke("whatsapp-reset-qr"),
+    whatsappRequestPairingCode: (phoneNumber) => ipcRenderer.invoke("whatsapp-request-pairing-code", phoneNumber),
     whatsappLogoutAccount: () => ipcRenderer.invoke("whatsapp-logout-account"),
     whatsappStatus: () => ipcRenderer.invoke("whatsapp-status"),
     whatsappEnsureConnected: () => ipcRenderer.invoke("whatsapp-ensure-connected"),

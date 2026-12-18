@@ -1687,6 +1687,9 @@ class WhatsAppBot {
         }
         this._qrIndexInBatch = 0;
         this._qrExpiresAt = null;
+        this._pairingCode = null;
+        this._pairingCodePhone = null;
+        this._pairingCodeAt = 0;
         if (force) {
             this._safeCloseSocket();
         }
@@ -6696,6 +6699,9 @@ class WhatsAppBot {
         this._qrPairingUntil = 0;
         this._qrRefreshCount = 0;
         this._qrIndexInBatch = 0;
+        this._pairingCode = null;
+        this._pairingCodePhone = null;
+        this._pairingCodeAt = 0;
         this.user = null;
         this.ownPhone = null;
         this.ownLid = null;
@@ -6724,6 +6730,51 @@ class WhatsAppBot {
         this.saveBotState();
         this.broadcastStatus();
         this.broadcastJobs();
+    }
+
+    _formatPairingCode(code) {
+        const raw = String(code || '').replace(/[^0-9A-Z]/gi, '').toUpperCase();
+        if (raw.length <= 4) return raw;
+        return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+    }
+
+    async _waitForPairingSocket() {
+        const started = Date.now();
+        while (Date.now() - started < 20000) {
+            const ws = this.sock?.ws;
+            const open = Boolean(ws && ws.readyState === 1 && typeof this.sock.requestPairingCode === 'function');
+            if (open && (this.qrCode || Date.now() - started > 8000)) return true;
+            await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        return false;
+    }
+
+    async requestPhonePairingCode(phoneNumber) {
+        const digits = String(phoneNumber || '').replace(/\D/g, '');
+        if (digits.length < 10 || digits.length > 15) {
+            return { success: false, error: 'Use the WhatsApp number with country code, such as 919766908869.' };
+        }
+        const sameLiveCode = this._pairingCode
+            && this._pairingCodePhone === digits
+            && this._pairingCodeGen === this._connectionGen
+            && Date.now() - this._pairingCodeAt < 50000;
+        if (sameLiveCode) {
+            return { success: true, code: this._formatPairingCode(this._pairingCode) };
+        }
+        if (this.status !== 'CONNECTING' || !this.sock) {
+            await this.connect(true);
+        }
+        const ready = await this._waitForPairingSocket();
+        if (!ready) {
+            return { success: false, error: 'WhatsApp did not open a pairing session. Try again.' };
+        }
+        const code = await this.sock.requestPairingCode(digits);
+        this._pairingCode = String(code || '').toUpperCase();
+        this._pairingCodePhone = digits;
+        this._pairingCodeAt = Date.now();
+        this._pairingCodeGen = this._connectionGen;
+        this._logConnection(`Pairing code issued for +${digits}`);
+        return { success: true, code: this._formatPairingCode(this._pairingCode) };
     }
 
     async resetAndGenerateQR() {
