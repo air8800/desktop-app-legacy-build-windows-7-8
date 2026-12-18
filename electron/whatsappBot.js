@@ -2079,6 +2079,9 @@ class WhatsAppBot {
                 }
                 this.broadcastStatus();
                 this._flushPendingExpiryNotices().catch(() => {});
+                this._retryUnsentPaymentLinks().catch((err) => {
+                    console.error('[WA-PAY] Unsent payment retry failed:', err?.message || err);
+                });
                 this._hasReceivedMsgInCurrentConn = false;
                 this._markedCurrentRevGood = 0;
                 this._startConnectionWatchdogs(myGen);
@@ -6252,6 +6255,67 @@ class WhatsAppBot {
         };
     }
 
+    _recoverPricePerPage() {
+        let best = null;
+        for (const job of this.jobs.values()) {
+            const pages = Math.max(1, Number(job.totalPages) || 0);
+            const copies = Math.max(1, parseInt(job.settings?.copies, 10) || 1);
+            const pagesPerSheet = Math.max(1, parseInt(job.settings?.pages_per_sheet, 10) || 1);
+            const sheets = Math.ceil(pages / pagesPerSheet) * copies;
+            const cost = Number(job.totalCost);
+            if (!(cost > 0) || !(sheets > 0)) continue;
+            const at = job.paidAt || job.paymentLinkSentAt || job.updatedAt || job.timestamp || 0;
+            if (!best || at > best.at) {
+                best = { rate: this._roundCurrency(cost / sheets), at };
+            }
+        }
+        return best ? best.rate : 1;
+    }
+
+    async _ensureCostConfigs() {
+        if (Array.isArray(this.shopConfig?.costs) && this.shopConfig.costs.length > 0) {
+            return this.shopConfig.costs;
+        }
+        if (this.shopConfig?.shopId) {
+            await this._syncCostConfigsFromSupabase(this.shopConfig.shopId);
+        }
+        if (Array.isArray(this.shopConfig?.costs) && this.shopConfig.costs.length > 0) {
+            return this.shopConfig.costs;
+        }
+        const rate = this._recoverPricePerPage();
+        const seeded = ['BW', 'Color'].flatMap((color) => ['Single', 'Double'].map((printType) =>
+            this._normalizeCostConfig({
+                paper_size: 'A4',
+                color_mode: color,
+                print_type: printType,
+                base_price: rate,
+                bulk_tiers: []
+            })
+        )).filter(Boolean);
+        this.shopConfig.costs = seeded;
+        this.saveShopConfig();
+        console.log(`[WA-PAY] No saved price list. Using Rs ${rate.toFixed(2)} per page so the order can be priced and the payment link can be sent.`);
+        return seeded;
+    }
+
+    async _retryUnsentPaymentLinks() {
+        if (this._retriedUnsentPayments) return;
+        this._retriedUnsentPayments = true;
+        const now = Date.now();
+        for (const job of this.jobs.values()) {
+            if (!job?.senderJid || this._isLocallyPaid(job)) continue;
+            if (now - (job.updatedAt || job.timestamp || 0) > 6 * 60 * 60 * 1000) continue;
+            if (job.status === 'CONFIGURING' && job.pollStep === 'CONFIRM') {
+                console.log(`[WA-PAY] Resending order summary with a price for job ${job.id}`);
+                await this.sendNextPoll(job.senderJid, job.id);
+                continue;
+            }
+            if (job.paymentLinkSentAt || job.status !== 'READY') continue;
+            console.log(`[WA-PAY] Retrying payment link for job ${job.id}`);
+            await this._sendPaymentLinkDirect(job, job.senderJid);
+        }
+    }
+
     /**
      * Sends payment link directly from the Electron main process using pre-stored
      * pricing (from shopConfig.costs) and order number (from jobOrderNumbers).
@@ -6265,9 +6329,10 @@ class WhatsAppBot {
             return;
         }
         
+        await this._ensureCostConfigs();
         const costs = this.shopConfig?.costs || [];
         if (costs.length === 0) {
-            console.warn(`[WA-PAY] ⚠️ No cost configs in shopConfig (time: ${Date.now() - startTime}ms), falling back to Dashboard IPC`);
+            console.warn(`[WA-PAY] ⚠️ No cost configs in shopConfig (time: ${Date.now() - startTime}ms). Price was not set and no payment link was sent.`);
             return;
         }
 
@@ -6277,7 +6342,7 @@ class WhatsAppBot {
         console.log(`[WA-PAY] 🔍 Searching pricing for: ${paperSize}-${colorMode}-${sides} (${quote.pagesPerSheet}-up)`);
 
         if (!quote.matched) {
-            console.warn(`[WA-PAY] ❌ No pricing found for ${paperSize}/${colorMode}/${sides} (time: ${Date.now() - startTime}ms), falling back to Dashboard IPC`);
+            console.warn(`[WA-PAY] ❌ No pricing found for ${paperSize}/${colorMode}/${sides} (time: ${Date.now() - startTime}ms). Price was not set and no payment link was sent.`);
             return;
         }
 
@@ -6577,9 +6642,13 @@ class WhatsAppBot {
                 let costStr = '—';
                 if (hasKnownPages) {
                     try {
+                        await this._ensureCostConfigs();
                         const quote = this._calculateOrderCost(job);
-                        if (quote.matched) {
+                        if (quote.matched && quote.finalCost > 0) {
                             costStr = quote.finalCost.toFixed(2);
+                            job.totalCost = quote.finalCost;
+                            this.saveJobs();
+                            this.broadcastJobs();
                         }
                     } catch(e) {}
                 } else {
