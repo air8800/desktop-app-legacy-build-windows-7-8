@@ -363,6 +363,15 @@ ipcMain.handle('whatsapp-pause', async (_event, paused) => {
   return { success: false, error: 'Bot not initialized' };
 });
 
+ipcMain.handle('whatsapp-request-pairing-code', async (_event, phoneNumber, customCode) => {
+  if (!whatsappBot) return { success: false, error: 'Bot not initialized' };
+  try {
+    return await whatsappBot.requestPhonePairingCode(phoneNumber, customCode);
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
 ipcMain.handle('whatsapp-reset-qr', async () => {
   if (whatsappBot) {
       return await whatsappBot.resetAndGenerateQR();

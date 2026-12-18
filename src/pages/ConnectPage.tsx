@@ -41,6 +41,7 @@ interface WhatsappStatusPayload {
   isPaused?: boolean;
   lastError?: string | null;
   statusDetail?: string | null;
+  qrExpiresAt?: number | null;
 }
 
 interface ConnectHistoryEntry {
@@ -101,6 +102,8 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [lastError, setLastError] = useState<string | null>(null);
   const [statusDetail, setStatusDetail] = useState<string | null>(null);
+  const [qrExpiresAt, setQrExpiresAt] = useState<number | null>(null);
+  const [qrSecondsLeft, setQrSecondsLeft] = useState<number | null>(null);
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const [jobs, setJobs] = useState<any[]>([]);
   const [connectHistory, setConnectHistory] = useState<ConnectHistoryEntry[]>([]);
@@ -127,6 +130,7 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
     setIsPaused(Boolean(nextStatus.isPaused));
     setLastError(nextStatus.lastError ?? null);
     setStatusDetail(nextStatus.statusDetail ?? null);
+    setQrExpiresAt(typeof nextStatus.qrExpiresAt === 'number' ? nextStatus.qrExpiresAt : null);
   }, []);
 
   const pushHistoryToCloud = useCallback(async (state?: WhatsAppConnectHistoryState) => {
@@ -327,6 +331,19 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
       document.removeEventListener('keydown', handleKey);
     };
   }, [isCornerCardOpen]);
+
+  useEffect(() => {
+    if (!qrCode || !qrExpiresAt) {
+      setQrSecondsLeft(null);
+      return;
+    }
+    const tick = () => {
+      setQrSecondsLeft(Math.max(0, Math.ceil((qrExpiresAt - Date.now()) / 1000)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [qrCode, qrExpiresAt]);
 
   const runAction = async (action?: () => Promise<any>) => {
     if (!action || isBusy) return;
@@ -953,7 +970,7 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
                 </h2>
                 <p className="text-sm text-gray-500 dark:text-gray-400 mb-6 leading-relaxed">
                   {window.electron?.whatsappConnect
-                    ? 'Generate a QR code and scan it from Linked Devices inside WhatsApp on your phone.'
+                    ? 'Generate a QR code and scan it from the screen with WhatsApp. The code on this page refreshes by itself for 10 minutes.'
                     : 'WhatsApp bot is available only inside the PrintGet Desktop app.'}
                 </p>
                 <div className="w-full space-y-2.5">
@@ -996,9 +1013,19 @@ const ConnectPage: React.FC<ConnectPageProps> = ({ currentUser }) => {
                 </p>
 
                 {qrCode && (
-                  <div className="bg-white p-3 rounded-xl shadow-sm border border-gray-200 mb-5 flex justify-center">
-                    <img src={qrCode} alt="WhatsApp QR Code" className="w-48 h-48 rounded" />
+                  <div className="bg-white p-3 rounded-xl shadow-sm border border-gray-200 mb-3 flex justify-center">
+                    <img src={qrCode} alt="WhatsApp QR Code" className="w-56 h-56 rounded" />
                   </div>
+                )}
+                {qrCode && (
+                  <p
+                    className="text-sm font-medium text-gray-800 dark:text-gray-100 mb-5"
+                    data-qr-seconds={qrSecondsLeft ?? ''}
+                  >
+                    {qrSecondsLeft && qrSecondsLeft > 0
+                      ? `Scan this code on the screen. A new code replaces it in ${qrSecondsLeft}s.`
+                      : 'Replacing this code with a new one.'}
+                  </p>
                 )}
 
                 <div className="w-full space-y-2.5">

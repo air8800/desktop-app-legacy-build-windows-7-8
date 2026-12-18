@@ -10,6 +10,12 @@ const fs = require('fs');
 const os = require('os');
 const https = require('https');
 const qrcode = require('qrcode');
+const {
+    QR_REFRESH_BACKOFF_MS,
+    qrCodeLifetimeMs,
+    pairingWindowDeadline,
+    shouldRefreshQrSession
+} = require('./qrPairingWindow');
 
 const { createClient } = require('@supabase/supabase-js');
 const supabaseUrl = 'https://nnqqdlrarfdjmyjsxxrw.supabase.co';
@@ -163,6 +169,10 @@ class WhatsAppBot {
         this._markedCurrentRevGood = 0;
         this._connectionGen = 0;
         this._qrRetryCount = 0;
+        this._qrPairingUntil = 0;
+        this._qrExpiresAt = null;
+        this._qrIndexInBatch = 0;
+        this._qrRefreshCount = 0;
         this._connectStartedAt = 0;
         this._rejectedWaRevs = new Set();
         this._lastTriedVersion = null;
@@ -1289,6 +1299,37 @@ class WhatsAppBot {
         this._healthFailCount = 0;
     }
 
+    _scheduleLiveQrRefresh(myGen, opts = {}) {
+        if (!shouldRefreshQrSession({
+            now: Date.now(),
+            pairingUntil: this._qrPairingUntil,
+            refreshCount: this._qrRefreshCount,
+            registered: this.hasRegisteredSession()
+        })) {
+            return false;
+        }
+        this._qrRefreshCount += 1;
+        const statusDetail = opts.statusDetail || 'Refreshing QR code...';
+        this._safeCloseSocket();
+        this.status = 'CONNECTING';
+        this.qrCode = null;
+        this._qrExpiresAt = null;
+        this.lastError = null;
+        this.statusDetail = statusDetail;
+        this.broadcastStatus();
+        this._reconnectTimer = setTimeout(() => {
+            if (myGen !== this._connectionGen) return;
+            this.connect(true, {
+                preservePairingWindow: true,
+                forPairingCode: this._pairingCodeBrowser === 'chrome',
+                forceVersionRefresh: Boolean(opts.forceVersionRefresh),
+                statusDetail
+            });
+        }, QR_REFRESH_BACKOFF_MS);
+        if (this._reconnectTimer.unref) this._reconnectTimer.unref();
+        return true;
+    }
+
     _logConnection(msg) {
         try {
             const line = `[${new Date().toISOString()}] ${msg}\n`;
@@ -1641,6 +1682,16 @@ class WhatsAppBot {
             this._qrRetryCount = 0;
         }
         this._clearConnectionTimers();
+        if (!opts.preservePairingWindow) {
+            this._qrRefreshCount = 0;
+            this._qrPairingUntil = this.hasRegisteredSession() ? 0 : pairingWindowDeadline();
+        }
+        this._qrIndexInBatch = 0;
+        this._qrExpiresAt = null;
+        this._pairingCode = null;
+        this._pairingCodePhone = null;
+        this._pairingCodeAt = 0;
+        this._pairingOfferReady = false;
         if (force) {
             this._safeCloseSocket();
         }
@@ -1696,9 +1747,13 @@ class WhatsAppBot {
             this.sock = makeWASocket({
                 version,
                 auth: state,
-                browser: Browsers.macOS('Desktop'),
                 printQRInTerminal: false,
                 logger: createSilentPinoLogger(),
+                // Pairing codes are rejected when the client name is "Desktop".
+                // WhatsApp accepts a normal Chrome client for "link with phone number".
+                browser: opts.forPairingCode
+                    ? Browsers.windows('Chrome')
+                    : Browsers.macOS('Desktop'),
                 // Keep each pairing code alive for 3 minutes. The default follow-up
                 // codes last 20 seconds, so a photo of the code is already dead by
                 // the time someone opens it.
@@ -1722,6 +1777,9 @@ class WhatsAppBot {
                 if (this.status === 'CONNECTING' && !this.qrCode) {
                     console.warn('[WA] QR generation timed out after 35s');
                     this._logConnection('QR generation watchdog timeout after 35s');
+                    if (this._scheduleLiveQrRefresh(myGen, { statusDetail: 'Refreshing QR code...' })) {
+                        return;
+                    }
                     this._safeCloseSocket();
                     this._updateCurrentConnectHistoryStatus('DISCONNECTED');
                     this.status = 'DISCONNECTED';
@@ -1754,6 +1812,7 @@ class WhatsAppBot {
             const { connection, lastDisconnect, qr } = update;
 
             if (qr) {
+                this._pairingOfferReady = true;
                 if (this._qrTimeoutTimer) {
                     clearTimeout(this._qrTimeoutTimer);
                     this._qrTimeoutTimer = null;
@@ -1762,6 +1821,8 @@ class WhatsAppBot {
                 this.statusDetail = null;
                 try {
                     this.lastError = null;
+                    this._qrIndexInBatch += 1;
+                    this._qrExpiresAt = Date.now() + qrCodeLifetimeMs(this._qrIndexInBatch);
                     this.qrCode = await qrcode.toDataURL(qr, {
                         errorCorrectionLevel: 'H',
                         margin: 4,
@@ -1798,7 +1859,7 @@ class WhatsAppBot {
                     this.broadcastStatus();
                     this._reconnectTimer = setTimeout(() => {
                         if (myGen !== this._connectionGen) return;
-                        this.connect(true, { preserveAuth: true, statusDetail: 'Completing device link...' });
+                        this.connect(true, { preserveAuth: true, preservePairingWindow: true, statusDetail: 'Completing device link...' });
                     }, 400);
                     return;
                 }
@@ -1837,11 +1898,23 @@ class WhatsAppBot {
                 // Attempting fresh QR link (no linked session yet)
                 if (!isRegistered) {
                     const isQrExpired = errMsg.includes('QR refs attempts ended');
+                    const is405 = statusCode === 405 || errorReason === '405';
+                    if (is405 && this._lastTriedVersion?.[2]) {
+                        this._rejectedWaRevs.add(Number(this._lastTriedVersion[2]));
+                        this._saveWaVersionState({ version: null });
+                    }
+                    if (this._scheduleLiveQrRefresh(myGen, {
+                        forceVersionRefresh: is405,
+                        statusDetail: 'Refreshing QR code...'
+                    })) {
+                        return;
+                    }
                     if (isQrExpired) {
                         this._safeCloseSocket();
                         this._qrRetryCount = 0;
                         this.status = 'DISCONNECTED';
                         this.qrCode = null;
+                        this._qrExpiresAt = null;
                         this.statusDetail = null;
                         this.lastError = 'QR code expired before scanning. Click "Generate QR Code" for a fresh QR.';
                         this.broadcastStatus();
@@ -1850,13 +1923,6 @@ class WhatsAppBot {
 
                     if (this._qrRetryCount < 2) {
                         this._qrRetryCount++;
-                        const is405 = statusCode === 405 || errorReason === '405';
-                        if (is405) {
-                            if (this._lastTriedVersion?.[2]) {
-                                this._rejectedWaRevs.add(Number(this._lastTriedVersion[2]));
-                            }
-                            this._saveWaVersionState({ version: null });
-                        }
                         this._safeCloseSocket();
                         this._clearAuthDirSafely();
                         this.status = 'CONNECTING';
@@ -6605,9 +6671,11 @@ class WhatsAppBot {
             const credsFile = path.join(this.authDir, 'creds.json');
             if (!fs.existsSync(credsFile)) return false;
             const parsed = JSON.parse(fs.readFileSync(credsFile, 'utf8'));
-            // Note: QR-linked multi-device creds.json can keep `registered: false` even after pairing,
-            // while `creds.me.id` is populated immediately once WhatsApp links the device.
-            return Boolean(parsed && parsed.me?.id);
+            // A finished link has me.id. requestPairingCode also writes me.id before the
+            // phone confirms, together with pairingCode, so that file is not linked yet.
+            if (parsed.registered === true) return true;
+            if (parsed.pairingCode) return false;
+            return Boolean(parsed.me?.id);
         } catch {
             return false;
         }
@@ -6640,6 +6708,13 @@ class WhatsAppBot {
         
         this.status = 'DISCONNECTED';
         this.qrCode = null;
+        this._qrExpiresAt = null;
+        this._qrPairingUntil = 0;
+        this._qrRefreshCount = 0;
+        this._qrIndexInBatch = 0;
+        this._pairingCode = null;
+        this._pairingCodePhone = null;
+        this._pairingCodeAt = 0;
         this.user = null;
         this.ownPhone = null;
         this.ownLid = null;
@@ -6668,6 +6743,110 @@ class WhatsAppBot {
         this.saveBotState();
         this.broadcastStatus();
         this.broadcastJobs();
+    }
+
+    _formatPairingCode(code) {
+        const raw = String(code || '').replace(/[^0-9A-Z]/gi, '').toUpperCase();
+        if (raw.length <= 4) return raw;
+        return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+    }
+
+    async _waitForPairingOffer() {
+        const started = Date.now();
+        while (Date.now() - started < 20000) {
+            const ws = this.sock?.ws;
+            if (this._pairingOfferReady && ws && ws.isOpen) return true;
+            await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        return false;
+    }
+
+    async requestPhonePairingCode(phoneNumber, customCode) {
+        const digits = String(phoneNumber || '').replace(/\D/g, '');
+        const providedCode = String(customCode || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+        if (digits.length < 10 || digits.length > 15) {
+            return { success: false, error: 'Use the WhatsApp number with country code, such as 919766908869.' };
+        }
+        if (customCode && providedCode.length !== 8) {
+            return { success: false, error: 'The WhatsApp code must be 8 characters.' };
+        }
+        if (this.status !== 'DISCONNECTED') {
+            await this.disconnect();
+        }
+        await this.connect(true, { forPairingCode: true });
+        const ready = await this._waitForPairingOffer();
+        if (!ready) {
+            return { success: false, error: 'WhatsApp did not open a pairing session. Try again.' };
+        }
+        let code;
+        try {
+            code = await this._sendAcceptedPairingCode(digits, providedCode);
+        } catch (err) {
+            const message = err?.output?.payload?.message || err?.message || String(err);
+            const detail = err?.data != null ? ` code=${err.data}` : '';
+            this._logConnection(`Pairing code rejected for +${digits}: ${message}${detail}`);
+            return { success: false, error: message };
+        }
+        this._pairingCode = String(code || '').toUpperCase();
+        this._pairingCodePhone = digits;
+        this._pairingCodeAt = Date.now();
+        this._pairingCodeGen = this._connectionGen;
+        this._pairingCodeBrowser = 'chrome';
+        this._logConnection(`Pairing code accepted for +${digits}`);
+        return { success: true, code: this._formatPairingCode(this._pairingCode) };
+    }
+
+    async _sendAcceptedPairingCode(digits, providedCode) {
+        const { randomBytes } = require('crypto');
+        const { derivePairingCodeKey, aesEncryptCTR } = require('@whiskeysockets/baileys/lib/Utils/crypto');
+        const { bytesToCrockford } = require('@whiskeysockets/baileys/lib/Utils/generics');
+        const creds = this.sock.authState.creds;
+        const code = providedCode || bytesToCrockford(randomBytes(5)).toUpperCase();
+        const asBuffer = (value) => Buffer.isBuffer(value) ? value : Buffer.from(value);
+        const previousMe = creds.me;
+        const previousCode = creds.pairingCode;
+        creds.pairingCode = code;
+        creds.me = { id: `${digits}@s.whatsapp.net`, name: '~' };
+        this.sock.ev.emit('creds.update', creds);
+        const salt = randomBytes(32);
+        const iv = randomBytes(16);
+        const key = await derivePairingCodeKey(code, salt);
+        const wrapped = Buffer.concat([
+            salt,
+            iv,
+            aesEncryptCTR(asBuffer(creds.pairingEphemeralKeyPair.public), key, iv)
+        ]);
+        try {
+            await this.sock.query({
+                tag: 'iq',
+                attrs: {
+                    to: '@s.whatsapp.net',
+                    type: 'set',
+                    xmlns: 'md'
+                },
+                content: [{
+                    tag: 'link_code_companion_reg',
+                    attrs: {
+                        jid: creds.me.id,
+                        stage: 'companion_hello',
+                        should_show_push_notification: 'true'
+                    },
+                    content: [
+                        { tag: 'link_code_pairing_wrapped_companion_ephemeral_pub', attrs: {}, content: wrapped },
+                        { tag: 'companion_server_auth_key_pub', attrs: {}, content: asBuffer(creds.noiseKey.public) },
+                        { tag: 'companion_platform_id', attrs: {}, content: '1' },
+                        { tag: 'companion_platform_display', attrs: {}, content: 'Chrome (Windows)' },
+                        { tag: 'link_code_pairing_nonce', attrs: {}, content: Buffer.alloc(1) }
+                    ]
+                }]
+            }, 20000);
+        } catch (err) {
+            creds.me = previousMe;
+            creds.pairingCode = previousCode;
+            this.sock.ev.emit('creds.update', creds);
+            throw err;
+        }
+        return code;
     }
 
     async resetAndGenerateQR() {
@@ -6721,7 +6900,8 @@ class WhatsAppBot {
             isPaused: this.isPaused,
             hasSavedSession: this.hasRegisteredSession(),
             lastError: this.lastError,
-            statusDetail: this.statusDetail
+            statusDetail: this.statusDetail,
+            qrExpiresAt: this._qrExpiresAt || null
         };
     }
 
